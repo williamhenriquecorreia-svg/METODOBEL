@@ -1,0 +1,6 @@
+{
+  "name": "Método B.E.L",
+  "description": "Plataforma SaaS modular de gestão, aceleração e mentoria para empresas de Buffet e Eventos.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
