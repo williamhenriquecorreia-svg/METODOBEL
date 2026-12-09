@@ -126,7 +126,7 @@ export function LoginPage() {
         <div className="relative z-10 p-6 sm:p-10 lg:p-14 flex items-center justify-between">
           <BrandLogo variant="full" surface="dark" size="lg" />
           <span className="text-xs text-zinc-300 tracking-wide hidden sm:inline">
-            Plataforma SaaS · Buffets &amp; Eventos
+            Buffets &amp; Eventos
           </span>
         </div>
 
