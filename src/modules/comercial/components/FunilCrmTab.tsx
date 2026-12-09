@@ -1,8 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarDays,
+  CalendarPlus,
   ChevronRight,
   Copy,
+  Download,
   FilePlus2,
   Flame,
   MessageCircle,
@@ -12,9 +14,14 @@ import {
   TrendingUp,
   Users,
 } from 'lucide-react';
+import {
+  WhatsAppCopilotModal,
+  type CopilotContext,
+} from '../../../components/common/WhatsAppCopilotModal';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
 import { useToast } from '../../../contexts/ToastContext';
 import type { EventType } from '../../../types';
+import { buildGoogleCalendarUrl, downloadIcsFile } from '../../../utils/calendarSync';
 import {
   formatCurrencyBRL,
   formatDateBR,
@@ -22,7 +29,6 @@ import {
 } from '../../../utils/formatters';
 import {
   buildPortalPublicUrl,
-  buildWhatsAppLeadUrl,
   computeFunnelMetrics,
   CRM_STAGES,
   TEMPERATURE_META,
@@ -80,6 +86,7 @@ export function FunilCrmTab({
   const [tempFilter, setTempFilter] = useState<'ALL' | LeadTemperature>('ALL');
   const [mobileStage, setMobileStage] = useState<LeadStage>('NOVO_LEAD');
   const [draggedLeadId, setDraggedLeadId] = useState<string | null>(null);
+  const [copilotContext, setCopilotContext] = useState<CopilotContext | null>(null);
 
   // New Lead Modal
   const [modalOpen, setModalOpen] = useState(false);
@@ -159,13 +166,7 @@ export function FunilCrmTab({
     const portal = lead.convertedEventId
       ? portalByEventId.get(lead.convertedEventId)
       : undefined;
-    const waUrl = buildWhatsAppLeadUrl({
-      phone: lead.whatsapp,
-      clientName: lead.clientName,
-      companyName,
-      eventType: lead.eventType,
-      desiredDate: lead.desiredDate,
-    });
+    const currentStageMeta = CRM_STAGES.find((s) => s.id === lead.stage);
 
     return (
       <article
@@ -233,16 +234,27 @@ export function FunilCrmTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label={`Chamar ${lead.clientName} no WhatsApp`}
+            <button
+              type="button"
+              onClick={() =>
+                setCopilotContext({
+                  kind: 'CRM_LEAD',
+                  companyName,
+                  clientName: lead.clientName,
+                  clientWhatsapp: lead.whatsapp,
+                  eventType: lead.eventType,
+                  desiredDateIso: lead.desiredDate,
+                  guests: lead.guests,
+                  estimatedValue: lead.estimatedValue,
+                  stageLabel: currentStageMeta?.label || lead.stage,
+                })
+              }
+              aria-label={`Abrir Copiloto WhatsApp para ${lead.clientName}`}
               className="min-h-[34px] px-2.5 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
             >
               <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
               WhatsApp
-            </a>
+            </button>
 
             {lead.stage !== 'FECHADO_GANHO' && lead.stage !== 'PERDIDO' && (
               <button
@@ -253,6 +265,50 @@ export function FunilCrmTab({
                 <FilePlus2 className="w-3.5 h-3.5" aria-hidden="true" />
                 Proposta
               </button>
+            )}
+
+            {lead.stage === 'DEGUSTACAO_AGENDADA' && (
+              <>
+                <a
+                  href={buildGoogleCalendarUrl({
+                    title: `Degustação · ${lead.clientName} (${companyName})`,
+                    dateIso: lead.desiredDate,
+                    startTime: '19:00',
+                    durationHours: 2,
+                    location: lead.venue || companyName,
+                    description: `Sessão de degustação · ${lead.eventType} (${lead.guests} convidados). Contato: ${lead.whatsapp}`,
+                  })}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title="Adicionar degustação ao Google Agenda"
+                  className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                >
+                  <CalendarPlus className="w-3 h-3 text-amber-600" aria-hidden="true" />
+                  Google Agenda
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadIcsFile(
+                      {
+                        title: `Degustação · ${lead.clientName} (${companyName})`,
+                        dateIso: lead.desiredDate,
+                        startTime: '19:00',
+                        durationHours: 2,
+                        location: lead.venue || companyName,
+                        description: `Sessão de degustação · ${lead.eventType} (${lead.guests} convidados). Contato: ${lead.whatsapp}`,
+                      },
+                      `degustacao-${lead.clientName}`
+                    );
+                    showToast('Arquivo .ics da degustação baixado', { variant: 'success' });
+                  }}
+                  title="Baixar arquivo .ics da degustação"
+                  className="min-h-[34px] px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                >
+                  <Download className="w-3 h-3" aria-hidden="true" />
+                  Baixar .ics
+                </button>
+              </>
             )}
 
             {portal && (
@@ -660,6 +716,12 @@ export function FunilCrmTab({
           </div>
         </form>
       </Modal>
+
+      <WhatsAppCopilotModal
+        open={Boolean(copilotContext)}
+        context={copilotContext}
+        onClose={() => setCopilotContext(null)}
+      />
     </div>
   );
 }

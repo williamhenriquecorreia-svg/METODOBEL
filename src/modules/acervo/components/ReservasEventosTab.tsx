@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Calendar, CheckCircle2, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Calendar, CheckCircle2, FileText, Plus, Trash2 } from 'lucide-react';
+import { AcervoRomaneioPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, StatusBadge } from '../../../components/ui';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import { formatDateBR } from '../../../utils/formatters';
 import { checkAssetOverbooking } from '../acervoEngine';
@@ -27,6 +29,9 @@ export function ReservasEventosTab({
   onUpsertAllocation,
   onRemoveAllocation,
 }: ReservasEventosTabProps) {
+  const { activeCompany, clients } = useWorkspace();
+  const [romaneioPdfOpen, setRomaneioPdfOpen] = useState(false);
+
   const activeEvents = useMemo(
     () =>
       events
@@ -288,10 +293,18 @@ export function ReservasEventosTab({
         />
       ) : (
         <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
-          <div className="px-5 sm:px-6 py-4 border-b border-slate-200">
+          <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <h3 className="text-sm font-semibold text-slate-900">
               Itens Alocados — {currentEvent.title} ({formatDateBR(currentEvent.date)})
             </h3>
+            <button
+              type="button"
+              onClick={() => setRomaneioPdfOpen(true)}
+              className="h-9 px-3.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap self-start sm:self-auto"
+            >
+              <FileText className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              Exportar Romaneio PDF
+            </button>
           </div>
 
           <div className="divide-y divide-slate-100">
@@ -345,6 +358,24 @@ export function ReservasEventosTab({
           </div>
         </section>
       )}
+
+      <PdfReportModal
+        open={romaneioPdfOpen}
+        onClose={() => setRomaneioPdfOpen(false)}
+        title={`Romaneio de Carga/Descarga & Devolução — ${currentEvent.title}`}
+        subtitle={`Evento em ${formatDateBR(currentEvent.date)} · ${eventAllocations.length} item(ns) alocado(s)`}
+        documentCategory="Logística & Controle de Acervo"
+        referencePrefix="ROM"
+        fileName={`Romaneio-Acervo-${currentEvent.title}-${currentEvent.date}`}
+        company={activeCompany}
+      >
+        <AcervoRomaneioPdfTemplate
+          event={currentEvent}
+          clientName={clients.find((c) => c.id === currentEvent.clientId)?.name}
+          assets={assets}
+          allocations={eventAllocations}
+        />
+      </PdfReportModal>
     </div>
   );
 }

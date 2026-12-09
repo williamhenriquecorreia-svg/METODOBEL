@@ -7,13 +7,16 @@ import {
   CheckCircle2,
   CreditCard,
   FileCheck2,
+  FileDown,
   MapPin,
   MessageCircle,
   ShieldCheck,
   Sparkles,
   Users,
 } from 'lucide-react';
+import { CommercialProposalPdfTemplate, PdfReportModal } from '../../components/pdf';
 import { Modal, StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
 import {
   buildWhatsAppLeadUrl,
@@ -71,6 +74,7 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
   const [clientEmail, setClientEmail] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
   const [isApproving, setIsApproving] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -204,7 +208,7 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
             className="min-h-[44px] px-5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-2"
           >
             <ArrowLeft className="w-4 h-4 text-amber-400" aria-hidden="true" />
-            Ir para Método B.E.L
+            Ir para {BRAND_CONFIG.name}
           </button>
         </div>
       </div>
@@ -240,7 +244,7 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-400 font-serif font-bold text-sm flex items-center justify-center shrink-0">
-              B
+              {BRAND_CONFIG.monogram}
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -252,16 +256,27 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
             </div>
           </div>
 
-          <a
-            href={whatsappContactUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[36px] px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-emerald-300 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">Falar com Atendimento</span>
-            <span className="sm:hidden">WhatsApp</span>
-          </a>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPdfOpen(true)}
+              className="min-h-[36px] px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <FileDown className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Baixar Proposta em PDF</span>
+              <span className="sm:hidden">PDF</span>
+            </button>
+            <a
+              href={whatsappContactUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[36px] px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-xs font-medium text-emerald-300 inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">Falar com Atendimento</span>
+              <span className="sm:hidden">WhatsApp</span>
+            </a>
+          </div>
         </div>
       </header>
 
@@ -532,7 +547,8 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
         {/* Quiet Public Footer */}
         <footer className="py-4 text-center space-y-2">
           <p className="text-xs text-slate-500">
-            Proposta comercial interativa · {proposal.companyDisplayName} · Powered by Método B.E.L
+            Proposta comercial interativa · {proposal.companyDisplayName} · Powered by{' '}
+            {BRAND_CONFIG.name}
           </p>
           <button
             type="button"
@@ -662,6 +678,25 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
           </div>
         </form>
       </Modal>
+
+      <PdfReportModal
+        open={pdfOpen}
+        onClose={() => setPdfOpen(false)}
+        title={`Proposta Comercial — ${proposal.title}`}
+        subtitle={`${proposal.clientName} · ${formatDateBR(proposal.eventDate)} · ${proposal.guests} convidados`}
+        documentCategory="Proposta Comercial Executiva"
+        referencePrefix="PROP"
+        referenceCode={proposal.code}
+        fileName={`Proposta-${proposal.code}-${proposal.clientName}`}
+        companyOverride={{
+          displayName: proposal.companyDisplayName,
+          whatsapp: proposal.companyWhatsapp,
+          cityState: proposal.companyCityState,
+          document: 'Cadastro Verificado',
+        }}
+      >
+        <CommercialProposalPdfTemplate proposal={proposal} />
+      </PdfReportModal>
     </div>
   );
 }

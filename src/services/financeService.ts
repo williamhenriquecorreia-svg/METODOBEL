@@ -4,6 +4,7 @@ import {
   DEFAULT_PLATFORM_FEE_RULE,
 } from '../modules/financeiro/financeCalculations';
 import type {
+  AnticipationRequest,
   BillingRuleSettings,
   ExpenseCategory,
   ExpenseStatus,
@@ -20,6 +21,7 @@ interface PersistedFinanceDatabase {
   charges: FinancialCharge[];
   expenses: FinancialExpense[];
   billingRulesByCompany: Record<string, BillingRuleSettings>;
+  anticipationRequests?: AnticipationRequest[];
   seededCompanyIds?: string[];
 }
 
@@ -272,6 +274,7 @@ export const financeService = {
     charges: FinancialCharge[];
     expenses: FinancialExpense[];
     billingRules: BillingRuleSettings;
+    anticipationRequests: AnticipationRequest[];
   }> {
     await delay(30);
     const db = ensureCompanyFinanceSeeded(readDb(), companyId);
@@ -286,8 +289,12 @@ export const financeService = {
     const billingRules = db.billingRulesByCompany[companyId]
       ? { ...db.billingRulesByCompany[companyId] }
       : defaultBillingRules(companyId);
+    const anticipationRequests = (db.anticipationRequests || [])
+      .filter((r) => r.companyId === companyId)
+      .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt))
+      .map((r) => ({ ...r }));
 
-    return { charges, expenses, billingRules };
+    return { charges, expenses, billingRules, anticipationRequests };
   },
 
   async createChargesWithSplit(input: {
@@ -439,6 +446,56 @@ export const financeService = {
     const db = readDb();
     db.expenses = db.expenses.filter((e) => e.id !== expenseId);
     writeDb(db);
+  },
+
+  async createAnticipationRequest(payload: {
+    companyId: string;
+    chargeIds: string[];
+    chargeDescriptions: string[];
+    grossAmount: number;
+    advanceFeeAmount: number;
+    platformSpreadAmount: number;
+    totalFeeAmount: number;
+    netAmount: number;
+    autoApprove?: boolean;
+  }): Promise<AnticipationRequest> {
+    await delay(60);
+    const db = readDb();
+    const now = new Date().toISOString();
+    const created: AnticipationRequest = {
+      id: `ant-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      companyId: payload.companyId,
+      chargeIds: [...payload.chargeIds],
+      chargeDescriptions: [...payload.chargeDescriptions],
+      grossAmount: payload.grossAmount,
+      advanceFeeAmount: payload.advanceFeeAmount,
+      platformSpreadAmount: payload.platformSpreadAmount,
+      totalFeeAmount: payload.totalFeeAmount,
+      netAmount: payload.netAmount,
+      status: payload.autoApprove ? 'APROVADA' : 'EM_ANALISE',
+      requestedAt: now,
+      approvedAt: payload.autoApprove ? now : undefined,
+    };
+    db.anticipationRequests = [created, ...(db.anticipationRequests || [])];
+    writeDb(db);
+    return { ...created };
+  },
+
+  async approveAnticipationRequest(requestId: string): Promise<AnticipationRequest> {
+    await delay(40);
+    const db = readDb();
+    const list = db.anticipationRequests || [];
+    const idx = list.findIndex((r) => r.id === requestId);
+    if (idx === -1) throw new Error('Solicitação de antecipação não encontrada.');
+    const updated: AnticipationRequest = {
+      ...list[idx],
+      status: 'APROVADA',
+      approvedAt: new Date().toISOString(),
+    };
+    list[idx] = updated;
+    db.anticipationRequests = list;
+    writeDb(db);
+    return { ...updated };
   },
 
   async getPlatformFinanceMetrics(): Promise<{

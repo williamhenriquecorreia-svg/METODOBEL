@@ -12,6 +12,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AppRouteId } from '../../types';
 import { BrandLogo } from '../common/BrandLogo';
+import { BRAND_CONFIG } from '../../config/brand';
 import {
   ADDON_NAV_ITEMS,
   ADMIN_NAV_ITEM,
@@ -86,7 +87,7 @@ export function BottomNav() {
           className="lg:hidden fixed inset-0 z-50 bg-zinc-950/60 backdrop-blur-xs flex justify-end"
           role="dialog"
           aria-modal="true"
-          aria-label="Menu completo Método B.E.L"
+          aria-label={`Menu completo ${BRAND_CONFIG.name}`}
           onClick={(e) => {
             if (e.target === e.currentTarget) setDrawerOpen(false);
           }}
@@ -106,7 +107,9 @@ export function BottomNav() {
 
             <div className="flex-1 overflow-y-auto px-4 py-5 space-y-6">
               <div>
-                <p className="px-3 mb-2 text-[11px] font-medium text-zinc-500">Núcleo B.E.L</p>
+                <p className="px-3 mb-2 text-[11px] font-medium text-zinc-500">
+                  Núcleo {BRAND_CONFIG.shortName}
+                </p>
                 <div className="space-y-1">
                   {CORE_NAV_ITEMS.map((item) => {
                     const Icon = item.icon;

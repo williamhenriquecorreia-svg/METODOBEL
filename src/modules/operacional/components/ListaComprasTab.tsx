@@ -4,12 +4,14 @@ import {
   CheckCircle2,
   Circle,
   Copy,
+  FileText,
   MessageCircle,
-  Printer,
   ShoppingBasket,
 } from 'lucide-react';
+import { PdfReportModal, ShoppingListPdfTemplate } from '../../../components/pdf';
 import { EmptyState } from '../../../components/ui';
 import { useToast } from '../../../contexts/ToastContext';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import {
@@ -40,6 +42,8 @@ export function ListaComprasTab({
   onClearChecked,
 }: ListaComprasTabProps) {
   const { showToast } = useToast();
+  const { activeCompany } = useWorkspace();
+  const [pdfOpen, setPdfOpen] = useState(false);
 
   const activeEvents = useMemo(
     () =>
@@ -315,11 +319,11 @@ export function ListaComprasTab({
               </a>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => setPdfOpen(true)}
                 className="h-10 px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
               >
-                <Printer className="w-3.5 h-3.5" aria-hidden="true" />
-                Imprimir
+                <FileText className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                Exportar PDF
               </button>
             </div>
           </div>
@@ -388,6 +392,19 @@ export function ListaComprasTab({
           </div>
         </section>
       )}
+
+      <PdfReportModal
+        open={pdfOpen}
+        onClose={() => setPdfOpen(false)}
+        title="Lista de Compras Consolidada"
+        subtitle={`${summary.totalEventsCount} evento(s) · ${summary.totalGuestsCount} convidados · Custo est. ${formatCurrencyBRL(summary.totalEstimatedCost)}`}
+        documentCategory="Compras & Suprimentos"
+        referencePrefix="CMP"
+        fileName={`Lista-Compras-${companyName}`}
+        company={activeCompany}
+      >
+        <ShoppingListPdfTemplate selectedEvents={selectedEventDetails} summary={summary} />
+      </PdfReportModal>
     </div>
   );
 }

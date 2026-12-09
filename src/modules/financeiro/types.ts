@@ -1,6 +1,7 @@
 export type FinanceTabId =
   | 'visao'
   | 'cobrancas'
+  | 'antecipacao'
   | 'lucro-evento'
   | 'contas-pagar'
   | 'dre';
@@ -134,4 +135,34 @@ export interface DreReport {
   fixedExpenses: number;
   operatingProfit: number;
   operatingMarginPercent: number;
+}
+
+export type AnticipationStatus = 'EM_ANALISE' | 'APROVADA';
+
+export interface AnticipationSimulation {
+  selectedCount: number;
+  grossTotal: number;
+  averageDaysToMaturity: number;
+  monthlyRatePercent: number;
+  platformSpreadPercent: number;
+  advanceFeeAmount: number;
+  platformSpreadAmount: number;
+  totalFeeAmount: number;
+  effectiveFeePercent: number;
+  netDepositAmount: number;
+}
+
+export interface AnticipationRequest {
+  id: string;
+  companyId: string;
+  chargeIds: string[];
+  chargeDescriptions: string[];
+  grossAmount: number;
+  advanceFeeAmount: number;
+  platformSpreadAmount: number;
+  totalFeeAmount: number;
+  netAmount: number;
+  status: AnticipationStatus;
+  requestedAt: string;
+  approvedAt?: string;
 }

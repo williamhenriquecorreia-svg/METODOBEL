@@ -15,6 +15,7 @@ import {
   Wallet,
   type LucideIcon,
 } from 'lucide-react';
+import { BRAND_CONFIG } from '../../config/brand';
 import type { AddonModuleId, AppRouteId, CoreRouteId } from '../../types';
 
 export interface NavItemConfig {
@@ -32,7 +33,12 @@ export const CORE_NAV_ITEMS: NavItemConfig[] = [
     shortLabel: 'Eventos',
     icon: CalendarHeart,
   },
-  { id: 'mentoria', label: 'Mentoria B.E.L', shortLabel: 'Mentoria', icon: GraduationCap },
+  {
+    id: 'mentoria',
+    label: `Mentoria ${BRAND_CONFIG.shortName}`,
+    shortLabel: 'Mentoria',
+    icon: GraduationCap,
+  },
   { id: 'empresas', label: 'Minhas Empresas', shortLabel: 'Empresas', icon: Building2 },
   { id: 'loja-modulos', label: 'Loja de Módulos', shortLabel: 'Módulos', icon: Store },
 ];
@@ -63,7 +69,7 @@ export const SETTINGS_NAV_ITEM: NavItemConfig = {
 export const ROUTE_TITLES: Record<AppRouteId, string> = {
   dashboard: 'Visão Geral',
   'clientes-eventos': 'Clientes & Eventos',
-  mentoria: 'Mentoria B.E.L',
+  mentoria: `Mentoria ${BRAND_CONFIG.shortName}`,
   empresas: 'Minhas Empresas',
   'loja-modulos': 'Loja de Módulos',
   configuracoes: 'Configurações',

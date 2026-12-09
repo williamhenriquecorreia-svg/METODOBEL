@@ -1,21 +1,34 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Copy,
   ExternalLink,
+  FileDown,
   MessageCircle,
   Plus,
   Send,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { CommercialProposalPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { MaskedInput } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
+import { financeService } from '../../../services/financeService';
+import { operacionalService } from '../../../services/operacionalService';
 import type { EventType } from '../../../types';
 import {
   formatCurrencyBRL,
+  formatDateBR,
   maskCurrencyBRLInput,
   parseCurrencyBRL,
 } from '../../../utils/formatters';
+import { calculateProposalMarginGuard } from '../../../utils/intelligenceMetrics';
+import type { FinancialExpense } from '../../financeiro/types';
+import type { IngredientItem, RecipeMenu } from '../../operacional/types';
 import {
   calculateDepositAmount,
   calculateProposalLineTotal,
@@ -70,7 +83,7 @@ const EVENT_TYPES: EventType[] = [
 const DEFAULT_ITEMS: ProposalLineItem[] = [
   {
     id: 'item-1',
-    name: 'Cardápio Ouro B.E.L (Coquetel + Jantar Completo)',
+    name: `Cardápio Ouro ${BRAND_CONFIG.shortName} (Coquetel + Jantar Completo)`,
     category: 'CARDAPIO',
     billingMode: 'POR_CONVIDADO',
     unitPrice: 185,
@@ -105,6 +118,31 @@ export function ConstrutorPropostaTab({
   onGoToProposalsList,
 }: ConstrutorPropostaTabProps) {
   const { showToast } = useToast();
+  const { activeCompany, events } = useWorkspace();
+
+  const [recipes, setRecipes] = useState<RecipeMenu[]>([]);
+  const [ingredients, setIngredients] = useState<IngredientItem[]>([]);
+  const [historicalExpenses, setHistoricalExpenses] = useState<FinancialExpense[]>([]);
+  const [pdfOpen, setPdfOpen] = useState(false);
+
+  useEffect(() => {
+    if (!activeCompany?.id) return;
+    let active = true;
+    Promise.all([
+      operacionalService.getCompanyOperacionalData(activeCompany.id),
+      financeService.getCompanyFinanceData(activeCompany.id),
+    ])
+      .then(([opData, finData]) => {
+        if (!active) return;
+        setRecipes(opData.recipes);
+        setIngredients(opData.ingredients);
+        setHistoricalExpenses(finData.expenses);
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeCompany?.id]);
 
   const [leadId, setLeadId] = useState<string>('');
   const [clientName, setClientName] = useState('');
@@ -160,6 +198,20 @@ export function ConstrutorPropostaTab({
   const depositAmount = useMemo(
     () => calculateDepositAmount(totals.totalValue, depositPercent),
     [totals.totalValue, depositPercent]
+  );
+
+  const marginGuard = useMemo(
+    () =>
+      calculateProposalMarginGuard({
+        perGuestValue: totals.perGuestValue,
+        guests,
+        totalValue: totals.totalValue,
+        recipes,
+        ingredients,
+        historicalEvents: events,
+        historicalExpenses,
+      }),
+    [totals.perGuestValue, totals.totalValue, guests, recipes, ingredients, events, historicalExpenses]
   );
 
   const handleAddItem = () => {
@@ -298,6 +350,15 @@ export function ConstrutorPropostaTab({
             Abrir Proposta Interativa
           </button>
 
+          <button
+            type="button"
+            onClick={() => setPdfOpen(true)}
+            className="min-h-[42px] px-4 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2"
+          >
+            <FileDown className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            Baixar Proposta em PDF
+          </button>
+
           <a
             href={waUrl}
             target="_blank"
@@ -324,6 +385,20 @@ export function ConstrutorPropostaTab({
             Criar nova proposta
           </button>
         </div>
+
+        <PdfReportModal
+          open={pdfOpen}
+          onClose={() => setPdfOpen(false)}
+          title={`Proposta Comercial — ${createdProposal.title}`}
+          subtitle={`${createdProposal.clientName} · ${formatDateBR(createdProposal.eventDate)} · ${createdProposal.guests} convidados`}
+          documentCategory="Proposta Comercial Executiva"
+          referencePrefix="PROP"
+          referenceCode={createdProposal.code}
+          fileName={`Proposta-${createdProposal.code}-${createdProposal.clientName}`}
+          company={activeCompany}
+        >
+          <CommercialProposalPdfTemplate proposal={createdProposal} />
+        </PdfReportModal>
       </div>
     );
   }
@@ -729,6 +804,67 @@ export function ConstrutorPropostaTab({
               {formatCurrencyBRL(depositAmount)}
             </span>
           </div>
+        </div>
+
+        {/* Guardião de Margem em Tempo Real */}
+        <div
+          data-testid="margin-guard-card"
+          data-status={marginGuard.status}
+          className={`p-4 rounded-xl border space-y-2.5 ${
+            marginGuard.status === 'CRITICA'
+              ? 'bg-red-950/70 border-red-500/60 text-red-100'
+              : marginGuard.status === 'ATENCAO'
+                ? 'bg-amber-950/60 border-amber-500/60 text-amber-100'
+                : 'bg-emerald-950/60 border-emerald-500/50 text-emerald-100'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              {marginGuard.status === 'CRITICA' ? (
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : marginGuard.status === 'ATENCAO' ? (
+                <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide opacity-80">
+                  Guardião de Margem
+                </p>
+                <p className="text-xs font-semibold leading-snug mt-0.5">{marginGuard.headline}</p>
+              </div>
+            </div>
+            <span
+              data-testid="margin-guard-percent"
+              className={`font-mono tabular-nums text-base font-bold shrink-0 ${
+                marginGuard.status === 'CRITICA'
+                  ? 'text-red-300'
+                  : marginGuard.status === 'ATENCAO'
+                    ? 'text-amber-300'
+                    : 'text-emerald-300'
+              }`}
+            >
+              {marginGuard.estimatedMarginPercent.toFixed(1).replace('.', ',')}%
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/10 text-[11px]">
+            <div>
+              <span className="opacity-75 block">CMV + Operação/pax</span>
+              <span className="font-mono tabular-nums font-semibold">
+                {formatCurrencyBRL(marginGuard.estimatedTotalCostPerGuest)}
+              </span>
+            </div>
+            <div className="text-right">
+              <span className="opacity-75 block">Lucro Est. Evento</span>
+              <span className="font-mono tabular-nums font-semibold">
+                {formatCurrencyBRL(marginGuard.estimatedNetProfit)}
+              </span>
+            </div>
+          </div>
+
+          <p className="text-[11px] opacity-85 leading-relaxed">{marginGuard.guidance}</p>
+          <p className="text-[10px] opacity-65">Base: {marginGuard.referenceSource}</p>
         </div>
 
         <div className="p-3.5 rounded-xl bg-zinc-900 border border-zinc-800 text-[11px] text-zinc-300 leading-relaxed">

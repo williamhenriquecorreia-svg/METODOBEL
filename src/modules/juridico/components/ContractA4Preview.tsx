@@ -1,4 +1,5 @@
 import { ShieldCheck } from 'lucide-react';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import { formatTimestampBR } from '../contractEngine';
 import type { SignatureCertificate } from '../types';
@@ -214,7 +215,7 @@ export function ContractA4Preview({
 
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 Aceite jurídico confirmado expressamente pelo signatário nos termos da MP 2.200-2/2001
-                e Lei nº 14.063/2020. Documento emitido via Método B.E.L.
+                e Lei nº 14.063/2020. Documento emitido via {BRAND_CONFIG.name}.
               </p>
             </div>
           </div>

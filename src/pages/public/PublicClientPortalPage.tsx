@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import { Modal, StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
 import {
   buildWhatsAppLeadUrl,
@@ -321,7 +322,7 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
             className="min-h-[44px] px-5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-2"
           >
             <ArrowLeft className="w-4 h-4 text-amber-400" aria-hidden="true" />
-            Ir para Método B.E.L
+            Ir para {BRAND_CONFIG.name}
           </button>
         </div>
       </div>
@@ -345,7 +346,7 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-400 font-serif font-bold text-sm flex items-center justify-center shrink-0">
-              B
+              {BRAND_CONFIG.monogram}
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -929,7 +930,8 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
         {/* Quiet Public Footer */}
         <footer className="py-4 text-center space-y-2">
           <p className="text-xs text-slate-500">
-            Portal Exclusivo do Cliente · {portal.companyDisplayName} · Powered by Método B.E.L
+            Portal Exclusivo do Cliente · {portal.companyDisplayName} · Powered by{' '}
+            {BRAND_CONFIG.name}
           </p>
           <button
             type="button"

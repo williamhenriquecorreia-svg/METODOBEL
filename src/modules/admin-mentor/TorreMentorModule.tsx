@@ -8,6 +8,7 @@ import {
   Copy,
   Crown,
   Eye,
+  FileText,
   KeyRound,
   Plus,
   Search,
@@ -15,8 +16,11 @@ import {
 } from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
 import { Modal } from '../../components/common/Modal';
+import { MentorDiagnosisPdfTemplate, PdfReportModal } from '../../components/pdf';
 import { StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
+import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { financeService } from '../../services/financeService';
 import { ADDON_MODULES, SEED_MENTORSHIP_MODULES, SEED_MENTORSHIP_PLAYBOOKS, SEED_ACTION_PLAN } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
@@ -58,6 +62,7 @@ const EMPTY_FINANCE: PlatformFinanceSnapshot = {
 
 export function TorreMentorModule() {
   const { showToast } = useToast();
+  const { activeCompany } = useWorkspace();
 
   const [activeTab, setActiveTab] = useState<MentorTabId>('executiva');
   const [clients, setClients] = useState<ClientAccount[]>([]);
@@ -75,6 +80,7 @@ export function TorreMentorModule() {
   >('ALL');
 
   const [inspectClient, setInspectClient] = useState<ClientAccount | null>(null);
+  const [diagnosisPdfClient, setDiagnosisPdfClient] = useState<ClientAccount | null>(null);
 
   const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [ownerName, setOwnerName] = useState('');
@@ -270,27 +276,38 @@ export function TorreMentorModule() {
     SUSPENSA: { label: 'Suspensa', tone: 'danger' },
   };
 
-  // Derive inspection indicators for selected mentee
-  const inspectMetrics = useMemo(() => {
-    if (!inspectClient) return null;
-    // Map cli-1 (Casa Imperial demo) to real comp-demo-1 or comp-mentor-1 if available, otherwise deterministic operational metrics
-    const companySnapshot =
-      inspectClient.id === 'cli-1'
-        ? financeMetrics.byCompany['comp-demo-1'] || financeMetrics.byCompany['comp-mentor-1']
-        : undefined;
+  // Derive inspection indicators for any mentee
+  const computeMenteeMetrics = useCallback(
+    (target: ClientAccount) => {
+      const companySnapshot =
+        target.id === 'cli-1'
+          ? financeMetrics.byCompany['comp-demo-1'] || financeMetrics.byCompany['comp-mentor-1']
+          : undefined;
 
-    const tpv = companySnapshot?.tpv ?? inspectClient.mrr * 48;
-    const overdue =
-      companySnapshot?.overdueAmount ??
-      (inspectClient.subscriptionStatus === 'ATRASADA' ? Math.round(tpv * 0.14) : 0);
-    const margin =
-      companySnapshot?.marginPercent ??
-      Math.min(48, Math.max(18, Math.round(22 + inspectClient.mentorshipProgress * 0.28)));
-    const eventsCount =
-      inspectClient.id === 'cli-1' ? 5 : Math.max(2, Math.round(inspectClient.mentorshipProgress / 15));
+      const tpv = companySnapshot?.tpv ?? target.mrr * 48;
+      const overdue =
+        companySnapshot?.overdueAmount ??
+        (target.subscriptionStatus === 'ATRASADA' ? Math.round(tpv * 0.14) : 0);
+      const margin =
+        companySnapshot?.marginPercent ??
+        Math.min(48, Math.max(18, Math.round(22 + target.mentorshipProgress * 0.28)));
+      const eventsCount =
+        target.id === 'cli-1' ? 5 : Math.max(2, Math.round(target.mentorshipProgress / 15));
 
-    return { tpv, overdue, margin, eventsCount };
-  }, [inspectClient, financeMetrics]);
+      return { tpv, overdue, margin, eventsCount };
+    },
+    [financeMetrics]
+  );
+
+  const inspectMetrics = useMemo(
+    () => (inspectClient ? computeMenteeMetrics(inspectClient) : null),
+    [inspectClient, computeMenteeMetrics]
+  );
+
+  const diagnosisPdfMetrics = useMemo(
+    () => (diagnosisPdfClient ? computeMenteeMetrics(diagnosisPdfClient) : null),
+    [diagnosisPdfClient, computeMenteeMetrics]
+  );
 
   return (
     <div className="space-y-6">
@@ -504,6 +521,15 @@ export function TorreMentorModule() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => setDiagnosisPdfClient(client)}
+                          title={`Relatório Diagnóstico PDF — ${client.companyName}`}
+                          className="h-9 px-3 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                          PDF
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => handleToggleSuspension(client.id)}
                           className={`flex-1 h-9 px-3 rounded-lg text-xs font-semibold border ${
                             isSuspended
@@ -601,6 +627,15 @@ export function TorreMentorModule() {
                               >
                                 <Eye className="w-3.5 h-3.5" aria-hidden="true" />
                                 Inspecionar
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDiagnosisPdfClient(client)}
+                                title={`Gerar Relatório de Diagnóstico PDF — ${client.companyName}`}
+                                className="h-8 px-2.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <FileText className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                                PDF
                               </button>
                               <button
                                 type="button"
@@ -731,7 +766,7 @@ export function TorreMentorModule() {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-slate-200 flex items-center justify-between gap-3">
+            <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
               <button
                 type="button"
                 onClick={() => handleToggleSuspension(inspectClient.id)}
@@ -743,16 +778,26 @@ export function TorreMentorModule() {
               >
                 {inspectClient.subscriptionStatus === 'SUSPENSA'
                   ? 'Reativar Assinatura'
-                  : 'Suspender Acesso por Inadimplência'}
+                  : 'Suspender Acesso'}
               </button>
 
-              <button
-                type="button"
-                onClick={() => setInspectClient(null)}
-                className="h-10 px-5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold"
-              >
-                Fechar
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDiagnosisPdfClient(inspectClient)}
+                  className="h-10 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                  Relatório Diagnóstico PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInspectClient(null)}
+                  className="h-10 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold"
+                >
+                  Fechar
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -999,6 +1044,31 @@ export function TorreMentorModule() {
           </form>
         )}
       </Modal>
+
+      <PdfReportModal
+        open={Boolean(diagnosisPdfClient && diagnosisPdfMetrics)}
+        onClose={() => setDiagnosisPdfClient(null)}
+        title={
+          diagnosisPdfClient
+            ? `Relatório de Diagnóstico — ${diagnosisPdfClient.companyName}`
+            : 'Relatório de Diagnóstico do Mentorado'
+        }
+        subtitle={`Relatório Executivo de Mentoria (${BRAND_CONFIG.name})`}
+        documentCategory="Torre do Mentor · Diagnóstico Executivo"
+        referencePrefix="MNT"
+        fileName={
+          diagnosisPdfClient ? `Diagnostico-Mentoria-${diagnosisPdfClient.companyName}` : undefined
+        }
+        company={activeCompany}
+      >
+        {diagnosisPdfClient && diagnosisPdfMetrics && (
+          <MentorDiagnosisPdfTemplate
+            client={diagnosisPdfClient}
+            metrics={diagnosisPdfMetrics}
+            actionTasks={catalog.defaultActionTasks}
+          />
+        )}
+      </PdfReportModal>
     </div>
   );
 }

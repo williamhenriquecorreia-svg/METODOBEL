@@ -1,6 +1,8 @@
+import { BRAND_CONFIG } from '../../config/brand';
 import type { EventItem } from '../../types';
 import { formatCurrencyBRL, formatDateBR, onlyDigits } from '../../utils/formatters';
 import type {
+  AnticipationSimulation,
   BillingRuleSettings,
   DreReport,
   EventProfitabilityRow,
@@ -16,9 +18,9 @@ import type {
 } from './types';
 
 export const DEFAULT_PLATFORM_FEE_RULE: PlatformFeeRule = {
-  pixFixedFee: 2.9,
-  boletoFixedFee: 2.9,
-  cardPercentFee: 1.5,
+  pixFixedFee: BRAND_CONFIG.defaultSplitFee.pixFixedFee,
+  boletoFixedFee: BRAND_CONFIG.defaultSplitFee.boletoFixedFee,
+  cardPercentFee: BRAND_CONFIG.defaultSplitFee.cardPercentFee,
 };
 
 export const EXPENSE_CATEGORY_LABELS: Record<ExpenseCategory, string> = {
@@ -83,7 +85,7 @@ export function calculateSplit(
   let feeDescription = '';
   if (method === 'CARTAO') {
     rawFee = roundCurrency(safeGross * (rule.cardPercentFee / 100));
-    feeDescription = `${rule.cardPercentFee.toFixed(1).replace('.', ',')}% (Split B.E.L Cartão)`;
+    feeDescription = `${rule.cardPercentFee.toFixed(1).replace('.', ',')}% (Split ${BRAND_CONFIG.shortName} Cartão)`;
   } else if (method === 'PIX') {
     rawFee = roundCurrency(Math.min(safeGross, rule.pixFixedFee));
     feeDescription = `${formatCurrencyBRL(rule.pixFixedFee)} fixo por Pix`;
@@ -573,4 +575,77 @@ export function buildWhatsAppChargeUrl(
 
   const base = phoneWithDdi ? `https://wa.me/${phoneWithDdi}` : 'https://wa.me/';
   return `${base}?text=${encodeURIComponent(message)}`;
+}
+
+export const ANTICIPATION_MONTHLY_RATE_PERCENT = 2.49;
+export const ANTICIPATION_PLATFORM_SPREAD_PERCENT = 0.85;
+
+function diffDaysIso(fromIso: string, toIso: string): number {
+  const from = new Date(`${fromIso}T00:00:00Z`).getTime();
+  const to = new Date(`${toIso}T00:00:00Z`).getTime();
+  if (!Number.isFinite(from) || !Number.isFinite(to)) return 30;
+  return Math.max(7, Math.round((to - from) / (1000 * 60 * 60 * 24)));
+}
+
+/**
+ * Simula a antecipação de recebíveis de parcelas futuras pendentes.
+ * Calcula taxa pró-rata pelo prazo até o vencimento + spread da plataforma.
+ */
+export function calculateAnticipationSimulation(
+  selectedCharges: FinancialCharge[],
+  referenceDateIso: string
+): AnticipationSimulation {
+  if (selectedCharges.length === 0) {
+    return {
+      selectedCount: 0,
+      grossTotal: 0,
+      averageDaysToMaturity: 0,
+      monthlyRatePercent: ANTICIPATION_MONTHLY_RATE_PERCENT,
+      platformSpreadPercent: ANTICIPATION_PLATFORM_SPREAD_PERCENT,
+      advanceFeeAmount: 0,
+      platformSpreadAmount: 0,
+      totalFeeAmount: 0,
+      effectiveFeePercent: 0,
+      netDepositAmount: 0,
+    };
+  }
+
+  let grossTotal = 0;
+  let advanceFeeAmount = 0;
+  let platformSpreadAmount = 0;
+  let totalDays = 0;
+
+  for (const chg of selectedCharges) {
+    const gross = Math.max(0, roundCurrency(chg.grossAmount));
+    const days = diffDaysIso(referenceDateIso, chg.dueDate);
+    const monthsFactor = Math.max(0.5, days / 30);
+
+    const chgAdvanceFee = roundCurrency(
+      gross * ((ANTICIPATION_MONTHLY_RATE_PERCENT / 100) * monthsFactor)
+    );
+    const chgSpread = roundCurrency(gross * (ANTICIPATION_PLATFORM_SPREAD_PERCENT / 100));
+
+    grossTotal = roundCurrency(grossTotal + gross);
+    advanceFeeAmount = roundCurrency(advanceFeeAmount + chgAdvanceFee);
+    platformSpreadAmount = roundCurrency(platformSpreadAmount + chgSpread);
+    totalDays += days;
+  }
+
+  const totalFeeAmount = roundCurrency(advanceFeeAmount + platformSpreadAmount);
+  const netDepositAmount = roundCurrency(Math.max(0, grossTotal - totalFeeAmount));
+  const effectiveFeePercent =
+    grossTotal > 0 ? Math.round((totalFeeAmount / grossTotal) * 10000) / 100 : 0;
+
+  return {
+    selectedCount: selectedCharges.length,
+    grossTotal,
+    averageDaysToMaturity: Math.round(totalDays / selectedCharges.length),
+    monthlyRatePercent: ANTICIPATION_MONTHLY_RATE_PERCENT,
+    platformSpreadPercent: ANTICIPATION_PLATFORM_SPREAD_PERCENT,
+    advanceFeeAmount,
+    platformSpreadAmount,
+    totalFeeAmount,
+    effectiveFeePercent,
+    netDepositAmount,
+  };
 }

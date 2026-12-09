@@ -1,3 +1,5 @@
+import { BRAND_CONFIG } from '../../config/brand';
+
 interface BrandLogoProps {
   variant?: 'dark' | 'light';
   collapsed?: boolean;
@@ -15,13 +17,21 @@ export function BrandLogo({
   const titleSize =
     size === 'sm' ? 'text-base' : size === 'lg' ? 'text-2xl' : 'text-lg';
 
+  const fullName: string = BRAND_CONFIG.name;
+  const shortName: string = BRAND_CONFIG.shortName;
+  const hasShortSuffix =
+    Boolean(shortName) && fullName.endsWith(shortName) && fullName !== shortName;
+  const prefix = hasShortSuffix
+    ? fullName.slice(0, fullName.length - shortName.length)
+    : fullName;
+
   return (
     <div className="flex items-center gap-3 min-w-0 shrink-0">
       <div
         className={`${markSize} rounded-lg bg-gradient-to-br from-amber-500 to-amber-600 text-zinc-950 font-serif font-bold flex items-center justify-center shrink-0 shadow-xs`}
         aria-hidden="true"
       >
-        B
+        {BRAND_CONFIG.monogram}
       </div>
       {!collapsed && (
         <span
@@ -29,7 +39,14 @@ export function BrandLogo({
             isLightText ? 'text-white' : 'text-slate-900'
           }`}
         >
-          Método <span className="text-amber-500">B.E.L</span>
+          {hasShortSuffix ? (
+            <>
+              {prefix}
+              <span className="text-amber-500">{BRAND_CONFIG.shortName}</span>
+            </>
+          ) : (
+            BRAND_CONFIG.name
+          )}
         </span>
       )}
     </div>

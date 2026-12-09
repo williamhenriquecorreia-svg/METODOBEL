@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowRight, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from '../../components/common/BrandLogo';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
@@ -131,21 +132,21 @@ export function LoginPage() {
 
         <div className="relative z-10 px-6 pb-8 sm:px-10 sm:pb-12 lg:px-14 lg:pb-16 max-w-2xl">
           <p className="text-xs font-medium text-amber-400 tracking-wide mb-3">
-            Gestão, Aceleração e Mentoria Executiva
+            {BRAND_CONFIG.tagline}
           </p>
           <h1 className="font-serif text-3xl sm:text-4xl xl:text-5xl font-semibold text-white leading-[1.14] tracking-tight">
             Transforme seu buffet em uma operação previsível, lucrativa e escalável.
           </h1>
           <p className="mt-4 text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
             Centralize múltiplas empresas PF e PJ, gerencie clientes e eventos em uma base unificada,
-            acompanhe a Mentoria B.E.L e ative módulos sob demanda.
+            acompanhe a Mentoria {BRAND_CONFIG.shortName} e ative módulos sob demanda.
           </p>
 
           <div className="mt-8 pt-6 border-t border-white/15 grid grid-cols-1 sm:grid-cols-3 gap-6">
             <div>
               <p className="font-mono tabular-nums text-2xl font-semibold text-amber-400">+32%</p>
               <p className="text-xs text-zinc-300 mt-1">
-                Margem líquida média após 6 meses de governança B.E.L
+                Margem líquida média após 6 meses de governança {BRAND_CONFIG.shortName}
               </p>
             </div>
             <div>
@@ -174,8 +175,8 @@ export function LoginPage() {
               Acesse sua conta
             </h2>
             <p className="text-sm text-slate-500 mt-1.5 leading-relaxed">
-              Use o e-mail e a senha inicial enviados após a confirmação da sua assinatura no site
-              Método B.E.L.
+              Use o e-mail e a senha inicial enviados após a confirmação da sua assinatura no site{' '}
+              {BRAND_CONFIG.name}.
             </p>
           </div>
 

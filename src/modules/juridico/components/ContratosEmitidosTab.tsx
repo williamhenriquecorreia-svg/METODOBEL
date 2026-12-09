@@ -11,6 +11,7 @@ import {
   Send,
 } from 'lucide-react';
 import { EmptyState, Modal, StatusBadge } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import {
@@ -191,7 +192,7 @@ export function ContratosEmitidosTab({
           <EmptyState
             icon={<FileText className="w-6 h-6" aria-hidden="true" />}
             title="Nenhum contrato encontrado neste filtro"
-            description="Emita um novo contrato usando um modelo blindado do Método B.E.L ou limpe os filtros de busca."
+            description={`Emita um novo contrato usando um modelo blindado do ${BRAND_CONFIG.name} ou limpe os filtros de busca.`}
             actionLabel="Gerar Novo Contrato"
             onAction={onStartNewContract}
           />

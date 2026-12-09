@@ -1,21 +1,34 @@
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  Award,
   Building2,
   CalendarDays,
   CalendarHeart,
   CircleDollarSign,
+  ClipboardCheck,
   GraduationCap,
   Lock,
   Plus,
   Store,
   TrendingUp,
   Wallet,
+  Zap,
 } from 'lucide-react';
 import { EmptyState, StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import type { CrmLead } from '../../modules/comercial/types';
+import { LancarExtraModal } from '../../modules/financeiro/components/LancarExtraModal';
+import type { FinancialCharge, FinancialExpense } from '../../modules/financeiro/types';
+import { EventDayModeView } from '../../modules/operacional/components/EventDayModeView';
+import type { IngredientItem, RecipeMenu } from '../../modules/operacional/types';
+import { comercialService } from '../../services/comercialService';
+import { financeService } from '../../services/financeService';
+import { operacionalService } from '../../services/operacionalService';
 import { ADDON_MODULES } from '../../services/seedData';
-import type { EventStatus } from '../../types';
+import type { EventItem, EventStatus } from '../../types';
 import {
   formatCurrencyBRL,
   getCompanyDisplayName,
@@ -23,6 +36,7 @@ import {
   getEventStatusLabel,
   getTaxRegimeLabel,
 } from '../../utils/formatters';
+import { computeSectorBenchmark } from '../../utils/intelligenceMetrics';
 import { computeDashboardSnapshot, countEnabledAddons } from '../../utils/workspaceMetrics';
 
 function getEventTone(status: EventStatus) {
@@ -51,6 +65,61 @@ export function DashboardPage() {
     hasModuleAccess,
   } = useWorkspace();
 
+  const [extraModalOpen, setExtraModalOpen] = useState(false);
+  const [eventDayEvent, setEventDayEvent] = useState<EventItem | null>(null);
+  const [benchData, setBenchData] = useState<{
+    charges: FinancialCharge[];
+    expenses: FinancialExpense[];
+    recipes: RecipeMenu[];
+    ingredients: IngredientItem[];
+    leads: CrmLead[];
+  }>({
+    charges: [],
+    expenses: [],
+    recipes: [],
+    ingredients: [],
+    leads: [],
+  });
+
+  useEffect(() => {
+    if (!activeCompany?.id) return;
+    let active = true;
+    Promise.all([
+      financeService.getCompanyFinanceData(activeCompany.id),
+      operacionalService.getCompanyOperacionalData(activeCompany.id),
+      comercialService.getCompanyComercialData(activeCompany.id),
+    ])
+      .then(([fin, op, com]) => {
+        if (!active) return;
+        setBenchData({
+          charges: fin.charges,
+          expenses: fin.expenses,
+          recipes: op.recipes,
+          ingredients: op.ingredients,
+          leads: com.leads,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, [activeCompany?.id]);
+
+  const benchmark = useMemo(
+    () =>
+      computeSectorBenchmark({
+        events,
+        charges: benchData.charges,
+        expenses: benchData.expenses,
+        recipes: benchData.recipes,
+        ingredients: benchData.ingredients,
+        leads: benchData.leads,
+      }),
+    [events, benchData]
+  );
+
+  const eventById = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
+
   const snapshot = computeDashboardSnapshot(
     activeCompany,
     mentorshipProgressPercent,
@@ -71,7 +140,11 @@ export function DashboardPage() {
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{activeCompany ? getCompanyDisplayName(activeCompany) : 'Painel B.E.L'}</span>
+            <span>
+              {activeCompany
+                ? getCompanyDisplayName(activeCompany)
+                : `Painel ${BRAND_CONFIG.shortName}`}
+            </span>
             {activeCompany && (
               <>
                 <span aria-hidden="true">·</span>
@@ -89,8 +162,16 @@ export function DashboardPage() {
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            onClick={() => setExtraModalOpen(true)}
+            className="min-h-[42px] px-4 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+          >
+            <Zap className="w-4 h-4 text-amber-400" aria-hidden="true" />
+            Lançar Extra no Evento
+          </button>
+          <button
+            type="button"
             onClick={() => navigate('clientes-eventos')}
-            className="h-10 px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[42px] px-4 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <Plus className="w-4 h-4 text-slate-500" aria-hidden="true" />
             Novo Evento
@@ -98,7 +179,7 @@ export function DashboardPage() {
           <button
             type="button"
             onClick={() => navigate('loja-modulos')}
-            className="h-10 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+            className="min-h-[42px] px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
             <Store className="w-4 h-4" aria-hidden="true" />
             Loja de Módulos ({activeAddonsCount}/{ADDON_MODULES.length})
@@ -250,29 +331,51 @@ export function DashboardPage() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
-                  {snapshot.upcomingEvents.map((ev) => (
-                    <tr key={ev.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="py-3.5 px-6">
-                        <p className="font-medium text-slate-900">{ev.title}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">{ev.clientName}</p>
-                      </td>
-                      <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
-                        {ev.date}
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
-                        {ev.guests} pax
-                      </td>
-                      <td className="py-3.5 px-4 text-right font-mono tabular-nums text-sm font-semibold text-slate-900 whitespace-nowrap">
-                        {formatCurrencyBRL(ev.value)}
-                      </td>
-                      <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                        <StatusBadge
-                          label={getEventStatusLabel(ev.status)}
-                          tone={getEventTone(ev.status)}
-                        />
-                      </td>
-                    </tr>
-                  ))}
+                  {snapshot.upcomingEvents.map((ev) => {
+                    const fullEvent = eventById.get(ev.id);
+                    const canOpenDayMode =
+                      fullEvent &&
+                      (fullEvent.status === 'CONFIRMADO' || fullEvent.status === 'EM_PRODUCAO');
+                    return (
+                      <tr key={ev.id} className="hover:bg-slate-50/80 transition-colors">
+                        <td className="py-3.5 px-6">
+                          <p className="font-medium text-slate-900">{ev.title}</p>
+                          <p className="text-xs text-slate-500 mt-0.5">{ev.clientName}</p>
+                        </td>
+                        <td className="py-3.5 px-4 font-mono tabular-nums text-xs text-slate-600 whitespace-nowrap">
+                          {ev.date}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
+                          {ev.guests} pax
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono tabular-nums text-sm font-semibold text-slate-900 whitespace-nowrap">
+                          {formatCurrencyBRL(ev.value)}
+                        </td>
+                        <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-2">
+                            <StatusBadge
+                              label={getEventStatusLabel(ev.status)}
+                              tone={getEventTone(ev.status)}
+                            />
+                            {canOpenDayMode && (
+                              <button
+                                type="button"
+                                onClick={() => setEventDayEvent(fullEvent)}
+                                title="Abrir Modo Dia do Evento"
+                                className="min-h-[30px] px-2.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-[11px] font-semibold inline-flex items-center gap-1"
+                              >
+                                <ClipboardCheck
+                                  className="w-3 h-3 text-amber-400"
+                                  aria-hidden="true"
+                                />
+                                Dia D
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -415,6 +518,91 @@ export function DashboardPage() {
           </section>
         </div>
       </div>
+
+      {/* Benchmark Anônimo do Setor */}
+      <section
+        aria-label="Benchmark Anônimo do Setor"
+        data-testid="sector-benchmark-card"
+        className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-start gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-zinc-950 text-amber-400 flex items-center justify-center shrink-0">
+              <Award className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-semibold text-slate-900">
+                Benchmark Anônimo do Setor
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">{benchmark.overallHeadline}</p>
+            </div>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500 whitespace-nowrap">
+            Referência: Top 20% da plataforma {BRAND_CONFIG.shortName}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {benchmark.metrics.map((m) => (
+            <div
+              key={m.id}
+              className="p-4 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-700">{m.label}</span>
+                <span
+                  className={`text-[11px] font-semibold ${
+                    m.tone === 'success'
+                      ? 'text-emerald-700'
+                      : m.tone === 'warning'
+                        ? 'text-amber-700'
+                        : 'text-red-600'
+                  }`}
+                >
+                  {m.statusLabel}
+                </span>
+              </div>
+
+              <div className="flex items-baseline justify-between gap-2">
+                <p className="font-mono tabular-nums text-xl font-semibold text-slate-900">
+                  {m.companyValue.toFixed(1).replace('.', ',')}%
+                </p>
+                <p className="text-[11px] text-slate-500 font-mono tabular-nums">
+                  Top 20%: {m.lowerIsBetter ? '≤ ' : '≥ '}
+                  {m.top20Value.toFixed(1).replace('.', ',')}%
+                </p>
+              </div>
+
+              <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    m.tone === 'success'
+                      ? 'bg-emerald-600'
+                      : m.tone === 'warning'
+                        ? 'bg-amber-500'
+                        : 'bg-red-500'
+                  }`}
+                  style={{ width: `${Math.max(6, m.positionPercent)}%` }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <LancarExtraModal
+        open={extraModalOpen}
+        onClose={() => setExtraModalOpen(false)}
+      />
+
+      {eventDayEvent && activeCompany && (
+        <EventDayModeView
+          companyId={activeCompany.id}
+          companyName={getCompanyDisplayName(activeCompany)}
+          event={eventDayEvent}
+          onClose={() => setEventDayEvent(null)}
+        />
+      )}
     </div>
   );
 }

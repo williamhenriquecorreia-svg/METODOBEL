@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { AlertCircle, CheckCircle2, ClipboardCheck } from 'lucide-react';
+import { AlertCircle, CheckCircle2, ClipboardCheck, FileText } from 'lucide-react';
+import { AcervoRomaneioPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, Modal, StatusBadge } from '../../../components/ui';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import { calculateBreakageLoss } from '../acervoEngine';
@@ -24,10 +26,12 @@ export function DevolucoesQuebrasTab({
   allocations,
   onRecordReturn,
 }: DevolucoesQuebrasTabProps) {
+  const { activeCompany, clients } = useWorkspace();
   const eventMap = useMemo(() => new Map(events.map((e) => [e.id, e])), [events]);
   const assetMap = useMemo(() => new Map(assets.map((a) => [a.id, a])), [assets]);
 
   const [selectedEventId, setSelectedEventId] = useState<string>('ALL');
+  const [pdfEventId, setPdfEventId] = useState<string | null>(null);
   const [modalAlloc, setModalAlloc] = useState<EventAssetAllocation | null>(null);
   const [brokenQtyInput, setBrokenQtyInput] = useState('0');
   const [notes, setNotes] = useState('');
@@ -108,11 +112,27 @@ export function DevolucoesQuebrasTab({
           </select>
         </div>
 
-        <div className="sm:text-right">
-          <p className="text-xs text-slate-500">Prejuízo Acumulado de Quebras / Extravios</p>
-          <p className="font-mono tabular-nums text-2xl font-semibold text-red-600 mt-0.5">
-            {formatCurrencyBRL(totalLoss)}
-          </p>
+        <div className="flex flex-col sm:items-end gap-2">
+          <div className="sm:text-right">
+            <p className="text-xs text-slate-500">Prejuízo Acumulado de Quebras / Extravios</p>
+            <p className="font-mono tabular-nums text-2xl font-semibold text-red-600 mt-0.5">
+              {formatCurrencyBRL(totalLoss)}
+            </p>
+          </div>
+          {filteredAllocations.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const targetEvId =
+                  selectedEventId !== 'ALL' ? selectedEventId : filteredAllocations[0]?.eventId;
+                if (targetEvId) setPdfEventId(targetEvId);
+              }}
+              className="h-9 px-3.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap self-start sm:self-end"
+            >
+              <FileText className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+              Exportar Termo / Romaneio PDF
+            </button>
+          )}
         </div>
       </div>
 
@@ -269,6 +289,42 @@ export function DevolucoesQuebrasTab({
           </form>
         )}
       </Modal>
+
+      {(() => {
+        const pdfEvent = pdfEventId ? eventMap.get(pdfEventId) || null : null;
+        const pdfAllocations = pdfEvent
+          ? allocations.filter((al) => al.eventId === pdfEvent.id)
+          : [];
+        return (
+          <PdfReportModal
+            open={Boolean(pdfEvent)}
+            onClose={() => setPdfEventId(null)}
+            title={
+              pdfEvent
+                ? `Termo de Devolução & Quebras — ${pdfEvent.title}`
+                : 'Termo de Devolução & Quebras'
+            }
+            subtitle={
+              pdfEvent
+                ? `Conferência de Acervo · ${formatDateBR(pdfEvent.date)} · ${pdfAllocations.length} item(ns)`
+                : undefined
+            }
+            documentCategory="Termo de Devolução & Quebras"
+            referencePrefix="DEV"
+            fileName={pdfEvent ? `Termo-Acervo-${pdfEvent.title}-${pdfEvent.date}` : undefined}
+            company={activeCompany}
+          >
+            {pdfEvent && (
+              <AcervoRomaneioPdfTemplate
+                event={pdfEvent}
+                clientName={clients.find((c) => c.id === pdfEvent.clientId)?.name}
+                assets={assets}
+                allocations={pdfAllocations}
+              />
+            )}
+          </PdfReportModal>
+        );
+      })()}
     </div>
   );
 }

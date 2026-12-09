@@ -1,13 +1,17 @@
+import { useState } from 'react';
 import {
   CheckCircle2,
   Copy,
   ExternalLink,
+  FileDown,
   FileText,
   MessageCircle,
   Sparkles,
 } from 'lucide-react';
+import { CommercialProposalPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, StatusBadge } from '../../../components/ui';
 import { useToast } from '../../../contexts/ToastContext';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import {
   buildPortalPublicUrl,
@@ -42,6 +46,8 @@ export function PropostasListTab({
   onOpenPublicPortalRoute,
 }: PropostasListTabProps) {
   const { showToast } = useToast();
+  const { activeCompany } = useWorkspace();
+  const [pdfProposal, setPdfProposal] = useState<CommercialProposal | null>(null);
 
   if (proposals.length === 0) {
     return (
@@ -139,6 +145,15 @@ export function PropostasListTab({
 
               <button
                 type="button"
+                onClick={() => setPdfProposal(prop)}
+                className="min-h-[38px] px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <FileDown className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                Baixar Proposta em PDF
+              </button>
+
+              <button
+                type="button"
                 onClick={() => onOpenPublicProposalRoute(prop.publicToken)}
                 className="min-h-[38px] px-3 rounded-lg border border-amber-200 bg-amber-50/70 hover:bg-amber-100 text-amber-800 text-xs font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
               >
@@ -170,6 +185,24 @@ export function PropostasListTab({
           </div>
         );
       })}
+
+      <PdfReportModal
+        open={Boolean(pdfProposal)}
+        onClose={() => setPdfProposal(null)}
+        title={pdfProposal ? `Proposta Comercial — ${pdfProposal.title}` : 'Proposta Comercial'}
+        subtitle={
+          pdfProposal
+            ? `${pdfProposal.clientName} · ${formatDateBR(pdfProposal.eventDate)} · ${pdfProposal.guests} convidados`
+            : undefined
+        }
+        documentCategory="Proposta Comercial Executiva"
+        referencePrefix="PROP"
+        referenceCode={pdfProposal?.code}
+        fileName={pdfProposal ? `Proposta-${pdfProposal.code}-${pdfProposal.clientName}` : undefined}
+        company={activeCompany}
+      >
+        {pdfProposal && <CommercialProposalPdfTemplate proposal={pdfProposal} />}
+      </PdfReportModal>
     </div>
   );
 }

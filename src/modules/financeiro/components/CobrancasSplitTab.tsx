@@ -5,14 +5,21 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  FileCheck2,
   MessageCircle,
   Plus,
   QrCode,
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
+import {
+  WhatsAppCopilotModal,
+  type CopilotContext,
+} from '../../../components/common/WhatsAppCopilotModal';
+import { PaymentReceiptPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
 import { useToast } from '../../../contexts/ToastContext';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { Client, EventItem } from '../../../types';
 import {
   formatCurrencyBRL,
@@ -21,7 +28,6 @@ import {
 } from '../../../utils/formatters';
 import {
   buildInstallmentPlan,
-  buildWhatsAppChargeUrl,
   computeOverduePenalty,
   DEFAULT_PLATFORM_FEE_RULE,
   PAYMENT_METHOD_LABELS,
@@ -136,6 +142,7 @@ export function CobrancasSplitTab({
   onSaveBillingRules,
 }: CobrancasSplitTabProps) {
   const { showToast } = useToast();
+  const { activeCompany } = useWorkspace();
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | ChargeStatus>('ALL');
@@ -155,8 +162,25 @@ export function CobrancasSplitTab({
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
-  // Invoice / QR Code Modal
+  // Invoice / QR Code Modal & Payment Receipt PDF
   const [selectedInvoice, setSelectedInvoice] = useState<FinancialCharge | null>(null);
+  const [receiptCharge, setReceiptCharge] = useState<FinancialCharge | null>(null);
+  const [copilotContext, setCopilotContext] = useState<CopilotContext | null>(null);
+
+  const openWhatsAppCopilotForCharge = (chg: FinancialCharge) => {
+    setCopilotContext({
+      kind: 'COBRANCA',
+      companyName,
+      clientName: chg.clientName,
+      clientWhatsapp: chg.clientWhatsapp,
+      description: chg.description,
+      amount: chg.grossAmount,
+      dueDateIso: chg.dueDate,
+      status: chg.status,
+      paymentLink: chg.paymentLink,
+      pixCopyPaste: chg.pixCopyPaste,
+    });
+  };
 
   const isChargeModalVisible = modalOpen || externalModalOpen;
 
@@ -454,7 +478,6 @@ export function CobrancasSplitTab({
               <tbody className="divide-y divide-slate-100 text-sm">
                 {filteredCharges.map((chg) => {
                   const st = CHARGE_STATUS_META[chg.status];
-                  const waUrl = buildWhatsAppChargeUrl(chg, companyName);
                   return (
                     <tr key={chg.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-4 px-5">
@@ -499,16 +522,28 @@ export function CobrancasSplitTab({
                             <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
                           </button>
 
-                          <a
-                            href={waUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`Enviar cobrança ${chg.description} no WhatsApp`}
-                            title="Enviar Cobrança no WhatsApp"
+                          <button
+                            type="button"
+                            onClick={() => openWhatsAppCopilotForCharge(chg)}
+                            aria-label={`Abrir Copiloto WhatsApp para ${chg.description}`}
+                            title="Copiloto WhatsApp (Cobrança)"
                             className="min-h-[34px] min-w-[34px] rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center transition-colors"
                           >
                             <MessageCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                          </a>
+                          </button>
+
+                          {chg.status === 'PAGO' && (
+                            <button
+                              type="button"
+                              onClick={() => setReceiptCharge(chg)}
+                              aria-label={`Gerar Recibo PDF para ${chg.description}`}
+                              title="Gerar Recibo de Pagamento em PDF"
+                              className="h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                              Recibo PDF
+                            </button>
+                          )}
 
                           {(chg.status === 'PENDENTE' || chg.status === 'VENCIDO') && (
                             <>
@@ -959,17 +994,32 @@ export function CobrancasSplitTab({
             )}
 
             <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-              <a
-                href={buildWhatsAppChargeUrl(selectedInvoice, companyName)}
-                target="_blank"
-                rel="noopener noreferrer"
+              <button
+                type="button"
+                onClick={() => {
+                  openWhatsAppCopilotForCharge(selectedInvoice);
+                  setSelectedInvoice(null);
+                }}
                 className="h-10 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors"
               >
                 <MessageCircle className="w-4 h-4" aria-hidden="true" />
-                Enviar Cobrança no WhatsApp
-              </a>
+                Copiloto WhatsApp
+              </button>
 
               <div className="flex items-center gap-2">
+                {selectedInvoice.status === 'PAGO' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReceiptCharge(selectedInvoice);
+                      setSelectedInvoice(null);
+                    }}
+                    className="h-10 px-4 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                  >
+                    <FileCheck2 className="w-3.5 h-3.5 text-amber-400" aria-hidden="true" />
+                    Recibo PDF
+                  </button>
+                )}
                 {(selectedInvoice.status === 'PENDENTE' || selectedInvoice.status === 'VENCIDO') && (
                   <button
                     type="button"
@@ -994,6 +1044,32 @@ export function CobrancasSplitTab({
           </div>
         )}
       </Modal>
+
+      <WhatsAppCopilotModal
+        open={Boolean(copilotContext)}
+        context={copilotContext}
+        onClose={() => setCopilotContext(null)}
+      />
+
+      <PdfReportModal
+        open={Boolean(receiptCharge)}
+        onClose={() => setReceiptCharge(null)}
+        title="Recibo de Pagamento"
+        subtitle={receiptCharge ? `${receiptCharge.clientName} · ${receiptCharge.description}` : undefined}
+        documentCategory="Comprovante Financeiro Oficial"
+        referencePrefix="REC"
+        referenceCode={receiptCharge?.gatewayChargeId}
+        fileName={receiptCharge ? `Recibo-${receiptCharge.clientName}-${receiptCharge.gatewayChargeId}` : undefined}
+        company={activeCompany}
+      >
+        {receiptCharge && (
+          <PaymentReceiptPdfTemplate
+            charge={receiptCharge}
+            clientDocument={clients.find((c) => c.id === receiptCharge.clientId)?.document}
+            company={activeCompany}
+          />
+        )}
+      </PdfReportModal>
     </div>
   );
 }

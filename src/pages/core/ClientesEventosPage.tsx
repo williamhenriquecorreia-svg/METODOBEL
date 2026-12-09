@@ -1,6 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   CalendarHeart,
+  CalendarPlus,
+  ClipboardCheck,
+  Download,
   Edit3,
   ExternalLink,
   Link2,
@@ -15,8 +18,10 @@ import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../components/ui
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { buildPortalPublicUrl } from '../../modules/comercial/comercialEngine';
+import { EventDayModeView } from '../../modules/operacional/components/EventDayModeView';
 import { comercialService } from '../../services/comercialService';
 import type { Client, EventItem, EventStatus, EventType } from '../../types';
+import { buildGoogleCalendarUrl, downloadIcsFile } from '../../utils/calendarSync';
 import {
   formatCurrencyBRL,
   formatDateBR,
@@ -101,6 +106,7 @@ export function ClientesEventosPage() {
   const [activeTab, setActiveTab] = useState<'EVENTS' | 'CLIENTS'>('EVENTS');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EventStatus>('ALL');
+  const [eventDayEvent, setEventDayEvent] = useState<EventItem | null>(null);
 
   // Client Modal state
   const [clientModalOpen, setClientModalOpen] = useState(false);
@@ -487,7 +493,76 @@ export function ClientesEventosPage() {
                           />
                         </td>
                         <td className="py-4 px-6 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {(ev.status === 'CONFIRMADO' || ev.status === 'EM_PRODUCAO') && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setEventDayEvent(ev)}
+                                  className="min-h-[34px] px-2.5 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                                >
+                                  <ClipboardCheck
+                                    className="w-3.5 h-3.5 text-amber-400"
+                                    aria-hidden="true"
+                                  />
+                                  <span>Abrir Modo Dia do Evento</span>
+                                </button>
+                                <a
+                                  href={buildGoogleCalendarUrl({
+                                    title: `${ev.title} (${
+                                      activeCompany ? getCompanyDisplayName(activeCompany) : 'Buffet'
+                                    })`,
+                                    dateIso: ev.date,
+                                    startTime: '18:00',
+                                    durationHours: 6,
+                                    location: ev.venue,
+                                    description: `Evento confirmado · Contratante: ${
+                                      client ? client.name : 'Contratante'
+                                    } · ${ev.guests} convidados`,
+                                  })}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title="Adicionar ao Google Agenda"
+                                  aria-label={`Adicionar ${ev.title} ao Google Agenda`}
+                                  className="min-h-[34px] px-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <CalendarPlus className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                                  <span className="hidden 2xl:inline">Google Agenda</span>
+                                </a>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    downloadIcsFile(
+                                      {
+                                        title: `${ev.title} (${
+                                          activeCompany
+                                            ? getCompanyDisplayName(activeCompany)
+                                            : 'Buffet'
+                                        })`,
+                                        dateIso: ev.date,
+                                        startTime: '18:00',
+                                        durationHours: 6,
+                                        location: ev.venue,
+                                        description: `Evento confirmado · Contratante: ${
+                                          client ? client.name : 'Contratante'
+                                        } · ${ev.guests} convidados`,
+                                      },
+                                      ev.title
+                                    );
+                                    showToast('Arquivo .ics baixado', {
+                                      description: `${ev.title} pronto para Apple Calendar ou Outlook.`,
+                                      variant: 'success',
+                                    });
+                                  }}
+                                  title="Baixar arquivo .ics (Apple Calendar / Outlook)"
+                                  aria-label={`Baixar .ics de ${ev.title}`}
+                                  className="min-h-[34px] px-2 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-600 text-[11px] font-medium inline-flex items-center gap-1 transition-colors"
+                                >
+                                  <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>.ics</span>
+                                </button>
+                              </>
+                            )}
                             <button
                               type="button"
                               onClick={() => handleCopyPortalLink(ev)}
@@ -942,6 +1017,15 @@ export function ClientesEventosPage() {
           </form>
         )}
       </Modal>
+
+      {eventDayEvent && activeCompany && (
+        <EventDayModeView
+          companyId={activeCompany.id}
+          companyName={getCompanyDisplayName(activeCompany)}
+          event={eventDayEvent}
+          onClose={() => setEventDayEvent(null)}
+        />
+      )}
     </div>
   );
 }

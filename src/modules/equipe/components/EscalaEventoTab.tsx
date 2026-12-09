@@ -2,13 +2,16 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   DollarSign,
+  FileText,
   MessageCircle,
   Plus,
   Trash2,
   UserCheck,
   Users,
 } from 'lucide-react';
+import { EquipeEscalaPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import {
   formatCurrencyBRL,
@@ -50,6 +53,9 @@ export function EscalaEventoTab({
   onRemoveAssignment,
   onPostToFinanceiro,
 }: EscalaEventoTabProps) {
+  const { activeCompany } = useWorkspace();
+  const [escalaPdfOpen, setEscalaPdfOpen] = useState(false);
+
   const activeEvents = useMemo(
     () =>
       events
@@ -180,7 +186,18 @@ export function EscalaEventoTab({
             </p>
           </div>
 
-          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5">
+            {eventAssignments.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setEscalaPdfOpen(true)}
+                className="h-11 px-4 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <FileText className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                Folha de Escala PDF
+              </button>
+            )}
+
             <button
               type="button"
               onClick={openAssignModal}
@@ -497,6 +514,23 @@ export function EscalaEventoTab({
           </div>
         </form>
       </Modal>
+
+      <PdfReportModal
+        open={escalaPdfOpen}
+        onClose={() => setEscalaPdfOpen(false)}
+        title={`Folha de Escala & Recibo de Diárias — ${currentEvent.title}`}
+        subtitle={`Evento em ${formatDateBR(currentEvent.date)} · ${eventAssignments.length} profissional(is) escalado(s)`}
+        documentCategory="Escala Operacional & Recibo de Diárias"
+        referencePrefix="ESC"
+        fileName={`Escala-Equipe-${currentEvent.title}-${currentEvent.date}`}
+        company={activeCompany}
+      >
+        <EquipeEscalaPdfTemplate
+          event={currentEvent}
+          assignments={eventAssignments}
+          freelancers={freelancers}
+        />
+      </PdfReportModal>
     </div>
   );
 }

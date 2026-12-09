@@ -755,6 +755,124 @@ export const juridicoService = {
     return { ...created };
   },
 
+  /**
+   * Aditivo Relâmpago do "Dia D": cria e assina instantaneamente um Termo Aditivo
+   * com assinatura coletada na tela do celular e vincula à cobrança Pix gerada na hora.
+   */
+  async createInstantSignedAddendum(input: {
+    companyId: string;
+    companyDisplayName: string;
+    companyLegalName: string;
+    companyDocument: string;
+    companyCityState: string;
+    clientId: string;
+    clientName: string;
+    clientDocument: string;
+    clientWhatsapp?: string;
+    eventId: string;
+    eventTitle: string;
+    eventDate: string;
+    eventVenue: string;
+    title: string;
+    category: AddendumCategory;
+    description: string;
+    additionalValue: number;
+    currentDateIso: string;
+    signerName: string;
+    signerCpf: string;
+    signatureImageBase64: string;
+    generatedChargeId?: string;
+  }): Promise<ContractAddendum> {
+    await delay(50);
+    const db = readDb();
+    const parentContract = db.contracts.find(
+      (c) => c.companyId === input.companyId && c.eventId === input.eventId
+    );
+
+    const contractId = parentContract?.id || `ctr-diad-${input.eventId}`;
+    const contractCode = parentContract?.code || `DIAD-${input.eventDate.replace(/-/g, '')}`;
+    const contractTitle = parentContract?.title || `Prestação de Serviços · ${input.eventTitle}`;
+
+    const existingCount = db.addenda.filter(
+      (a) => a.companyId === input.companyId && a.eventId === input.eventId
+    ).length;
+    const nextNumber = existingCount + 1;
+    const id = `add-diad-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
+    const code = `${contractCode}-AD${String(nextNumber).padStart(2, '0')}`;
+
+    const body = buildAddendumBody({
+      addendumNumber: nextNumber,
+      contractCode,
+      contractTitle,
+      companyLegalName: input.companyLegalName,
+      companyDocument: input.companyDocument,
+      companyCityState: input.companyCityState,
+      clientName: input.clientName,
+      clientDocument: input.clientDocument || input.signerCpf || 'Não informado',
+      eventTitle: input.eventTitle,
+      eventDate: input.eventDate,
+      eventVenue: input.eventVenue,
+      category: input.category,
+      description: input.description,
+      additionalValue: input.additionalValue,
+      currentDateIso: input.currentDateIso,
+    });
+
+    const envelope = await signatureProvider.createSignatureEnvelope({
+      documentId: id,
+      documentCode: code,
+      title: input.title,
+      signerName: input.signerName,
+      signerPhone: input.clientWhatsapp,
+    });
+
+    const certificate = await signatureProvider.completeSignature({
+      providerDocumentId: envelope.providerDocumentId,
+      documentCode: code,
+      documentBody: body,
+      signerName: input.signerName,
+      signerCpf: input.signerCpf || input.clientDocument || '000.000.000-00',
+      signatureImageBase64: input.signatureImageBase64,
+      acceptedTerms: true,
+    });
+
+    const created: ContractAddendum = {
+      id,
+      companyId: input.companyId,
+      companyDisplayName: input.companyDisplayName,
+      companyLegalName: input.companyLegalName,
+      companyDocument: input.companyDocument,
+      companyCityState: input.companyCityState,
+      contractId,
+      contractCode,
+      contractTitle,
+      clientId: input.clientId,
+      clientName: input.clientName,
+      clientDocument: input.signerCpf || input.clientDocument || 'Não informado',
+      clientWhatsapp: input.clientWhatsapp || '',
+      eventId: input.eventId,
+      eventTitle: input.eventTitle,
+      eventDate: input.eventDate,
+      eventVenue: input.eventVenue,
+      number: nextNumber,
+      title: input.title.trim(),
+      category: input.category,
+      description: input.description.trim(),
+      additionalValue: input.additionalValue,
+      body,
+      status: 'ASSINADO',
+      signatureToken: envelope.signatureToken,
+      providerDocumentId: envelope.providerDocumentId,
+      signatureCertificate: certificate,
+      generatedChargeId: input.generatedChargeId,
+      createdAt: certificate.signedAt,
+    };
+
+    db.addenda = [created, ...db.addenda];
+    writeDb(db);
+    return { ...created };
+  },
+
   async saveTemplate(input: {
     id?: string;
     companyId: string | null;

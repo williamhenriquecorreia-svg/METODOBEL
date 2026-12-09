@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { CalendarHeart, Plus, TrendingDown, TrendingUp } from 'lucide-react';
+import { CalendarHeart, FileText, Plus, TrendingDown, TrendingUp } from 'lucide-react';
+import { EventProfitDossierPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import {
   formatCurrencyBRL,
@@ -43,11 +45,13 @@ export function LucroPorEventoTab({
   onCreateEventCost,
   onGoToEvents,
 }: LucroPorEventoTabProps) {
+  const { activeCompany, clients } = useWorkspace();
   const rows = useMemo(
     () => computeEventProfitability(events, charges, expenses),
     [events, charges, expenses]
   );
 
+  const [pdfRowId, setPdfRowId] = useState<string | null>(null);
   const [costModalEvent, setCostModalEvent] = useState<{ id: string; title: string; date: string } | null>(null);
   const [category, setCategory] = useState<ExpenseCategory>('INSUMOS');
   const [description, setDescription] = useState('');
@@ -228,16 +232,26 @@ export function LucroPorEventoTab({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() =>
-                    openCostModal({ id: row.eventId, title: row.title, date: row.date })
-                  }
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-amber-500 hover:bg-amber-50/50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 self-start transition-colors whitespace-nowrap"
-                >
-                  <Plus className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
-                  Lançar Custo
-                </button>
+                <div className="flex flex-wrap items-center gap-2 self-start">
+                  <button
+                    type="button"
+                    onClick={() => setPdfRowId(row.eventId)}
+                    className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-slate-400 hover:bg-slate-50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                    Dossiê PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCostModal({ id: row.eventId, title: row.title, date: row.date })
+                    }
+                    className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-amber-500 hover:bg-amber-50/50 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                    Lançar Custo
+                  </button>
+                </div>
               </div>
 
               {/* Financial Figures Grid */}
@@ -461,6 +475,34 @@ export function LucroPorEventoTab({
           </div>
         </form>
       </Modal>
+
+      {(() => {
+        const pdfRow = pdfRowId ? rows.find((r) => r.eventId === pdfRowId) || null : null;
+        const pdfEvent = pdfRow ? events.find((e) => e.id === pdfRow.eventId) : undefined;
+        const pdfClient = pdfEvent ? clients.find((c) => c.id === pdfEvent.clientId) : undefined;
+        return (
+          <PdfReportModal
+            open={Boolean(pdfRow)}
+            onClose={() => setPdfRowId(null)}
+            title={pdfRow ? `Dossiê de Lucro — ${pdfRow.title}` : 'Dossiê de Lucro por Evento'}
+            subtitle={pdfRow ? `Evento em ${formatDateBR(pdfRow.date)} · ${pdfRow.guests} convidados` : undefined}
+            documentCategory="Dossiê Financeiro de Evento"
+            referencePrefix="DOS"
+            fileName={pdfRow ? `Dossie-Lucro-${pdfRow.title}` : undefined}
+            company={activeCompany}
+          >
+            {pdfRow && (
+              <EventProfitDossierPdfTemplate
+                row={pdfRow}
+                eventVenue={pdfEvent?.venue}
+                clientName={pdfClient?.name}
+                charges={charges}
+                expenses={expenses}
+              />
+            )}
+          </PdfReportModal>
+        );
+      })()}
     </div>
   );
 }

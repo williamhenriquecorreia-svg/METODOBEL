@@ -10,6 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { juridicoService } from '../../services/juridicoService';
 import {
   formatCurrencyBRL,
@@ -113,7 +114,7 @@ export function PublicSignPage({ token }: PublicSignPageProps) {
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center space-y-3">
           <div className="w-10 h-10 mx-auto rounded-xl bg-zinc-950 text-amber-400 font-serif font-bold flex items-center justify-center">
-            B
+            {BRAND_CONFIG.monogram}
           </div>
           <p className="text-sm font-medium text-slate-600">
             Carregando documento seguro para assinatura...
@@ -143,7 +144,7 @@ export function PublicSignPage({ token }: PublicSignPageProps) {
             className="min-h-[44px] px-5 rounded-xl bg-zinc-950 hover:bg-zinc-800 text-white text-sm font-semibold inline-flex items-center gap-2"
           >
             <ArrowLeft className="w-4 h-4 text-amber-400" aria-hidden="true" />
-            Ir para Método B.E.L
+            Ir para {BRAND_CONFIG.name}
           </button>
         </div>
       </div>
@@ -161,7 +162,7 @@ export function PublicSignPage({ token }: PublicSignPageProps) {
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-400 font-serif font-bold text-sm flex items-center justify-center shrink-0">
-              B
+              {BRAND_CONFIG.monogram}
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -386,7 +387,7 @@ export function PublicSignPage({ token }: PublicSignPageProps) {
         {/* Quiet Public Footer */}
         <footer className="no-print py-4 text-center space-y-2">
           <p className="text-xs text-slate-500">
-            Ambiente público de assinatura eletrônica · Powered by Método B.E.L
+            Ambiente público de assinatura eletrônica · Powered by {BRAND_CONFIG.name}
           </p>
           <button
             type="button"

@@ -12,6 +12,7 @@ import {
   Send,
 } from 'lucide-react';
 import { EmptyState } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
 import type { Client, Company, EventItem } from '../../../types';
 import {
@@ -271,7 +272,7 @@ export function GeradorContratoTab({
                 {createdContract.code} · {createdContract.title}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Link público pronto para envio ao cliente (não exige login no Método B.E.L):
+                Link público pronto para envio ao cliente (não exige login no {BRAND_CONFIG.name}):
               </p>
             </div>
           </div>

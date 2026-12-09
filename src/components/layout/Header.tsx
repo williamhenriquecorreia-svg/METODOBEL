@@ -14,6 +14,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { getCompanyDisplayName, getCompanyDocument, getInitials } from '../../utils/formatters';
+import { ConnectionStatusBadge } from '../common/OfflineIndicator';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { ROUTE_TITLES } from './navigationConfig';
 
@@ -159,8 +160,9 @@ export function Header() {
         </div>
       </div>
 
-      {/* Right: PWA Install, Notifications & User Account */}
+      {/* Right: Connection Status, PWA Install, Notifications & User Account */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <ConnectionStatusBadge />
         <div className="hidden sm:block">
           <PWAInstallButton compact />
         </div>

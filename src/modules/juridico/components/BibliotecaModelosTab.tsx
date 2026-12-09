@@ -8,6 +8,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Modal } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
 import { formatDateBR } from '../../../utils/formatters';
 import {
@@ -112,7 +113,7 @@ export function BibliotecaModelosTab({
       <div className="bg-white border border-slate-200 rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-base font-semibold text-slate-900">
-            Biblioteca de Modelos Blindados Método B.E.L
+            Biblioteca de Modelos Blindados {BRAND_CONFIG.name}
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             Minutas profissionais editáveis e duplicáveis com variáveis dinâmicas para buffets,

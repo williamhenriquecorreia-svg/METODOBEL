@@ -1,6 +1,9 @@
 import { useMemo, useState } from 'react';
-import { Download } from 'lucide-react';
+import { Download, FileText } from 'lucide-react';
+import { DreMonthlyPdfTemplate, PdfReportModal } from '../../../components/pdf';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
+import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import { formatCurrencyBRL } from '../../../utils/formatters';
 import {
   computeDreReport,
@@ -30,7 +33,9 @@ export function DreGerencialTab({
   expenses,
 }: DreGerencialTabProps) {
   const { showToast } = useToast();
+  const { activeCompany } = useWorkspace();
   const [selectedMonth, setSelectedMonth] = useState('2026-12');
+  const [pdfOpen, setPdfOpen] = useState(false);
 
   const dre = useMemo(
     () => computeDreReport(charges, expenses, selectedMonth),
@@ -152,6 +157,15 @@ export function DreGerencialTab({
 
           <button
             type="button"
+            onClick={() => setPdfOpen(true)}
+            className="h-10 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
+          >
+            <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+            Exportar PDF
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportCsv}
             className="h-10 px-4 rounded-lg bg-zinc-950 hover:bg-zinc-800 text-white text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap"
           >
@@ -255,6 +269,19 @@ export function DreGerencialTab({
           </table>
         </div>
       </section>
+
+      <PdfReportModal
+        open={pdfOpen}
+        onClose={() => setPdfOpen(false)}
+        title={`DRE Gerencial & Resumo Financeiro — ${dre.monthLabel}`}
+        subtitle={`Demonstrativo mensal de resultados e inadimplência (${BRAND_CONFIG.name})`}
+        documentCategory="Relatório Financeiro Mensal"
+        referencePrefix="DRE"
+        fileName={`DRE-${companyName}-${dre.monthKey}`}
+        company={activeCompany}
+      >
+        <DreMonthlyPdfTemplate dre={dre} charges={charges} expenses={expenses} />
+      </PdfReportModal>
     </div>
   );
 }

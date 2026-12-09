@@ -34,7 +34,7 @@
   }
 }
 
-/* Dedicated A4 Print Styling for Contracts & Addenda */
+/* Dedicated A4 Print Styling for Contracts, Addenda & Unified PDF Engine */
 @page {
   size: A4 portrait;
   margin: 12mm;
@@ -53,26 +53,44 @@
 
   aside,
   nav,
-  footer,
+  footer:not(.bel-pdf-footer),
   .no-print,
-  header:not(.bel-a4-sheet header) {
+  .print\:hidden,
+  header:not(.bel-a4-sheet header):not(.bel-pdf-report-sheet header) {
     display: none !important;
   }
 
-  body:has(.bel-a4-sheet) *:not(:has(.bel-a4-sheet)):not(.bel-a4-sheet):not(.bel-a4-sheet *) {
+  /* When unified PDF report modal is open, isolate ONLY .bel-pdf-report-sheet */
+  body:has(.bel-pdf-report-sheet) *:not(:has(.bel-pdf-report-sheet)):not(.bel-pdf-report-sheet):not(.bel-pdf-report-sheet *) {
     display: none !important;
   }
 
-  /* Hide non-printable modal chrome & backdrop while preserving the A4 sheet */
-  [role="dialog"] {
+  /* Fallback for Contract A4 preview when unified PDF modal is not open */
+  body:not(:has(.bel-pdf-report-sheet)):has(.bel-a4-sheet) *:not(:has(.bel-a4-sheet)):not(.bel-a4-sheet):not(.bel-a4-sheet *) {
+    display: none !important;
+  }
+
+  /* Unwrap modal containers cleanly for multi-page A4 flow */
+  [role="dialog"],
+  .bel-pdf-modal-backdrop,
+  .bel-pdf-modal-scroll {
     position: static !important;
-    background: transparent !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    max-width: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
     backdrop-filter: none !important;
     padding: 0 !important;
+    margin: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
     display: block !important;
   }
 
-  [role="dialog"] > div {
+  [role="dialog"]:not(.bel-pdf-modal-backdrop) > div {
     max-height: none !important;
     max-width: none !important;
     border: none !important;
@@ -81,11 +99,11 @@
     border-radius: 0 !important;
   }
 
-  [role="dialog"] > div > div:first-child {
+  [role="dialog"]:not(.bel-pdf-modal-backdrop) > div > div:first-child {
     display: none !important;
   }
 
-  [role="dialog"] > div > div:last-child {
+  [role="dialog"]:not(.bel-pdf-modal-backdrop) > div > div:last-child {
     padding: 0 !important;
     overflow: visible !important;
   }
@@ -98,17 +116,35 @@
     box-shadow: none !important;
   }
 
-  .bel-a4-sheet {
+  .bel-a4-sheet,
+  .bel-pdf-report-sheet {
+    background: #ffffff !important;
     border: none !important;
     box-shadow: none !important;
     max-width: 100% !important;
     width: 100% !important;
+    min-height: 0 !important;
     padding: 0 !important;
     margin: 0 !important;
     border-radius: 0 !important;
   }
 
-  .break-inside-avoid {
+  table {
+    page-break-inside: auto;
+    border-collapse: collapse;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  tfoot {
+    display: table-footer-group;
+  }
+
+  tr,
+  .break-inside-avoid,
+  .pdf-avoid-break {
     break-inside: avoid;
     page-break-inside: avoid;
   }

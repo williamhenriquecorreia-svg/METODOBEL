@@ -1,5 +1,6 @@
 import { Lock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { BrandLogo } from '../common/BrandLogo';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import {
@@ -33,7 +34,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
           type="button"
           onClick={() => navigate('dashboard')}
           className="text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-lg"
-          aria-label="Ir para Visão Geral do Método B.E.L"
+          aria-label={`Ir para Visão Geral do ${BRAND_CONFIG.name}`}
         >
           <BrandLogo variant="dark" collapsed={collapsed} size="sm" />
         </button>
@@ -55,7 +56,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
         <div>
           {!collapsed && (
             <p className="px-3 mb-2 text-[11px] font-medium text-zinc-500 tracking-wide">
-              Núcleo B.E.L
+              Núcleo {BRAND_CONFIG.shortName}
             </p>
           )}
           <ul className="space-y-1">
