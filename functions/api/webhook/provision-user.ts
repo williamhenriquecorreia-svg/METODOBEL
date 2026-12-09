@@ -6,8 +6,11 @@ import {
 } from '../_lib/crypto';
 import {
   ALL_ADDON_MODULES,
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type AddonModuleId,
   type Env,
   type PagesFunction,
@@ -46,13 +49,16 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * POST /api/webhook/provision-user
  * Protected by `env.WEBHOOK_API_KEY`.
  * Receives `{ name, email, phone, planModules, planName }` from checkout/marketing site,
- * generates a CSPRNG provisional password, stores PBKDF2 hash in D1 with `must_change_password = 1`,
- * and returns onboarding credentials for automated delivery (WhatsApp/Email).
+ * generates a CSPRNG provisional password, stores Web Crypto PBKDF2 hash in D1 with
+ * `must_change_password = 1`, and returns onboarding credentials for automated delivery.
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request);
+  if (!dbCheck.ok) return dbCheck.response;
+
   const webhookAuth = verifyWebhookKey(request, env);
   if (!webhookAuth.ok) {
-    return jsonResponse({ error: webhookAuth.error }, webhookAuth.status, request, env);
+    return errorJsonResponse(webhookAuth.error, webhookAuth.code, webhookAuth.status, request, env);
   }
 
   let body: {
@@ -65,7 +71,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as typeof body;
   } catch {
-    return jsonResponse({ error: 'Payload JSON inválido.' }, 400, request, env);
+    return errorJsonResponse('Payload JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -77,19 +83,25 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       : 'Plano Aceleração BuffeTech';
 
   if (name.length < 2 || name.length > 120) {
-    return jsonResponse({ error: 'Nome do assinante inválido.' }, 400, request, env);
+    return errorJsonResponse('Nome do assinante inválido.', 'INVALID_NAME', 400, request, env);
   }
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
-    return jsonResponse({ error: 'E-mail do assinante inválido.' }, 400, request, env);
+    return errorJsonResponse('E-mail do assinante inválido.', 'INVALID_EMAIL', 400, request, env);
   }
 
-  const existing = await env.DB.prepare('SELECT id FROM users WHERE email = ? LIMIT 1')
+  const existing = await dbCheck.db
+    .prepare('SELECT id FROM users WHERE email = ? LIMIT 1')
     .bind(email)
     .first<{ id: string }>();
 
   if (existing) {
     return jsonResponse(
-      { error: 'Já existe uma conta provisionada para este e-mail.', userId: existing.id },
+      {
+        ok: false,
+        code: 'USER_ALREADY_EXISTS',
+        error: 'Já existe uma conta provisionada para este e-mail.',
+        userId: existing.id,
+      },
       409,
       request,
       env
@@ -101,27 +113,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const passwordHash = await hashPassword(provisionalPassword);
   const activeModules = normalizeModulesMap(body.planModules);
 
-  await env.DB.prepare(
-    `INSERT INTO users (
-       id, name, email, password_hash, role, phone,
-       must_change_password, active_modules_json, subscription_status, plan_name
-     ) VALUES (?, ?, ?, ?, 'CLIENT', ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?)`
-  )
-    .bind(
-      userId,
-      name,
-      email,
-      passwordHash,
-      phone,
-      JSON.stringify(activeModules),
-      planName
+  await dbCheck.db
+    .prepare(
+      `INSERT INTO users (
+         id, name, email, password_hash, role, phone,
+         must_change_password, active_modules_json, subscription_status, plan_name
+       ) VALUES (?, ?, ?, ?, 'CLIENT', ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?)`
     )
+    .bind(userId, name, email, passwordHash, phone, JSON.stringify(activeModules), planName)
     .run();
 
   const appUrl = (env.APP_URL || 'https://app.buffetech.com.br').replace(/\/+$/, '');
 
   return jsonResponse(
     {
+      ok: true,
       provisioned: true,
       userId,
       name,
@@ -137,4 +143,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     request,
     env
   );
-};
+});

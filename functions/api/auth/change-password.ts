@@ -1,7 +1,10 @@
 import { hashPassword, requireAuth, signJwt, verifyPassword } from '../_lib/crypto';
 import {
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -22,20 +25,23 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 
 /**
  * POST /api/auth/change-password
- * Requires Bearer JWT. Enforces password policy, hashes with PBKDF2-SHA256,
+ * Requires Bearer JWT. Enforces password policy, hashes with Web Crypto PBKDF2-SHA256,
  * clears `must_change_password = 0`, and rotates the session JWT.
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request);
+  if (!dbCheck.ok) return dbCheck.response;
+
   const auth = await requireAuth(request, env);
   if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status, request, env);
+    return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
   let body: { currentPassword?: unknown; newPassword?: unknown };
   try {
     body = (await request.json()) as { currentPassword?: unknown; newPassword?: unknown };
   } catch {
-    return jsonResponse({ error: 'Corpo JSON inválido.' }, 400, request, env);
+    return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
   const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
@@ -47,30 +53,32 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     !/[A-Za-z]/.test(newPassword) ||
     !/\d/.test(newPassword)
   ) {
-    return jsonResponse(
-      { error: 'A nova senha deve ter no mínimo 8 caracteres, incluindo letras e números.' },
+    return errorJsonResponse(
+      'A nova senha deve ter no mínimo 8 caracteres, incluindo letras e números.',
+      'WEAK_PASSWORD',
       400,
       request,
       env
     );
   }
 
-  const user = await env.DB.prepare(
-    `SELECT id, name, email, password_hash, role, must_change_password, subscription_status, created_at
-     FROM users WHERE id = ? LIMIT 1`
-  )
+  const user = await dbCheck.db
+    .prepare(
+      `SELECT id, name, email, password_hash, role, must_change_password, subscription_status, created_at
+       FROM users WHERE id = ? LIMIT 1`
+    )
     .bind(auth.claims.sub)
     .first<UserPasswordRow>();
 
   if (!user) {
-    return jsonResponse({ error: 'Usuário não encontrado.' }, 404, request, env);
+    return errorJsonResponse('Usuário não encontrado.', 'USER_NOT_FOUND', 404, request, env);
   }
 
-  // If this is not a forced first-access password change, require current password verification
   if (!user.must_change_password) {
     if (!currentPassword) {
-      return jsonResponse(
-        { error: 'Informe sua senha atual para confirmar a alteração.' },
+      return errorJsonResponse(
+        'Informe sua senha atual para confirmar a alteração.',
+        'MISSING_CURRENT_PASSWORD',
         400,
         request,
         env
@@ -78,24 +86,29 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
     const matches = await verifyPassword(currentPassword, user.password_hash);
     if (!matches) {
-      return jsonResponse({ error: 'Senha atual incorreta.' }, 401, request, env);
+      return errorJsonResponse(
+        'Senha atual incorreta.',
+        'INVALID_CURRENT_PASSWORD',
+        401,
+        request,
+        env
+      );
     }
   }
 
   const newHash = await hashPassword(newPassword);
   const nextStatus =
-    user.subscription_status === 'PENDENTE_PRIMEIRO_ACESSO'
-      ? 'ATIVA'
-      : user.subscription_status;
+    user.subscription_status === 'PENDENTE_PRIMEIRO_ACESSO' ? 'ATIVA' : user.subscription_status;
 
-  await env.DB.prepare(
-    `UPDATE users
-     SET password_hash = ?,
-         must_change_password = 0,
-         subscription_status = ?,
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE id = ?`
-  )
+  await dbCheck.db
+    .prepare(
+      `UPDATE users
+       SET password_hash = ?,
+           must_change_password = 0,
+           subscription_status = ?,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE id = ?`
+    )
     .bind(newHash, nextStatus, user.id)
     .run();
 
@@ -106,11 +119,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       role: user.role,
       name: user.name,
     },
-    env.JWT_SECRET!
+    env.JWT_SECRET!.trim()
   );
 
   return jsonResponse(
     {
+      ok: true,
       token: refreshedToken,
       user: {
         id: user.id,
@@ -125,4 +139,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     request,
     env
   );
-};
+});

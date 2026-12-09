@@ -1,6 +1,6 @@
 /**
- * Minimal Cloudflare Pages Functions + D1 + R2 runtime types.
- * Kept self-contained so the folder stays clean without forcing worker types into Vite's browser build.
+ * Self-contained Cloudflare Pages Functions + D1 + R2 runtime types and helpers.
+ * Zero Node.js imports — 100% compatible with Cloudflare Workers Edge runtime.
  */
 
 export interface D1PreparedStatement {
@@ -33,7 +33,7 @@ export interface R2Bucket {
 }
 
 export interface Env {
-  DB: D1Database;
+  DB?: D1Database;
   STORAGE?: R2Bucket;
   APP_URL?: string;
   JWT_SECRET?: string;
@@ -74,7 +74,11 @@ export const ALL_ADDON_MODULES: AddonModuleId[] = [
  * Builds strict CORS headers anchored to same-origin or configured APP_URL.
  * Never emits wildcard '*' on authenticated endpoints.
  */
-export function buildCorsHeaders(request: Request, env: Env, allowPublicWildcard = false): HeadersInit {
+export function buildCorsHeaders(
+  request: Request,
+  env: Env,
+  allowPublicWildcard = false
+): HeadersInit {
   const origin = request.headers.get('Origin');
   const headers: Record<string, string> = {
     'Content-Type': 'application/json; charset=utf-8',
@@ -90,7 +94,7 @@ export function buildCorsHeaders(request: Request, env: Env, allowPublicWildcard
   } catch {
     // ignore malformed url
   }
-  if (env.APP_URL) {
+  if (env?.APP_URL) {
     try {
       allowedOrigins.add(new URL(env.APP_URL).origin);
     } catch {
@@ -101,7 +105,8 @@ export function buildCorsHeaders(request: Request, env: Env, allowPublicWildcard
   if (allowedOrigins.has(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
     headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
-    headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization, X-Webhook-Key, Idempotency-Key';
+    headers['Access-Control-Allow-Headers'] =
+      'Content-Type, Authorization, X-Webhook-Key, x-api-key, Idempotency-Key';
   } else if (allowPublicWildcard) {
     headers['Access-Control-Allow-Origin'] = '*';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, OPTIONS';
@@ -124,6 +129,17 @@ export function jsonResponse(
   });
 }
 
+export function errorJsonResponse(
+  error: string,
+  code: string,
+  status: number,
+  request: Request,
+  env: Env,
+  allowPublicWildcard = false
+): Response {
+  return jsonResponse({ ok: false, error, code }, status, request, env, allowPublicWildcard);
+}
+
 export function optionsResponse(
   request: Request,
   env: Env,
@@ -133,4 +149,55 @@ export function optionsResponse(
     status: 204,
     headers: buildCorsHeaders(request, env, allowPublicWildcard),
   });
+}
+
+/**
+ * Verifies the Cloudflare D1 `env.DB` binding exists before running any SQL query,
+ * preventing unhandled TypeError exceptions (Cloudflare Error 1101).
+ */
+export function requireDatabase(
+  env: Env,
+  request: Request,
+  allowPublicWildcard = false
+): { ok: true; db: D1Database } | { ok: false; response: Response } {
+  if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
+    return {
+      ok: false,
+      response: errorJsonResponse(
+        'Banco de dados Cloudflare D1 (binding env.DB) não configurado neste ambiente.',
+        'MISSING_DB_BINDING',
+        500,
+        request,
+        env || {},
+        allowPublicWildcard
+      ),
+    };
+  }
+  return { ok: true, db: env.DB };
+}
+
+/**
+ * Wraps a Pages Function handler with a guaranteed JSON error boundary
+ * so no unhandled exception can trigger Cloudflare Worker Error 1101.
+ */
+export function safeHandler(
+  handler: PagesFunction<Env>,
+  allowPublicWildcard = false
+): PagesFunction<Env> {
+  return async (context) => {
+    try {
+      return await handler(context);
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : 'Erro desconhecido';
+      console.error('[BuffeTech API Error]', detail);
+      return errorJsonResponse(
+        'Erro interno ao processar a solicitação. Verifique os bindings e migrações do Cloudflare D1.',
+        'INTERNAL_SERVER_ERROR',
+        500,
+        context.request,
+        context.env || {},
+        allowPublicWildcard
+      );
+    }
+  };
 }

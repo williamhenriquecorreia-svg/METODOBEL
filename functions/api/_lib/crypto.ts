@@ -1,6 +1,7 @@
 /**
- * Edge-Native Web Crypto Helpers for Cloudflare Pages Functions / Workers.
- * Uses strictly `crypto.subtle` and `crypto.getRandomValues` (zero Node.js dependencies).
+ * 100% Edge-Native Web Crypto Helpers for Cloudflare Pages Functions / Workers.
+ * Uses strictly `crypto.subtle`, `crypto.getRandomValues`, and `TextEncoder`
+ * (zero Node.js modules such as `node:crypto`, `node:stream`, `jsonwebtoken`, or `bcryptjs`).
  */
 
 import type { Env } from './types';
@@ -8,6 +9,7 @@ import type { Env } from './types';
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
+// Cloudflare Workers Web Crypto PBKDF2 maximum supported iterations is 100,000.
 const PBKDF2_ITERATIONS = 100_000;
 const PBKDF2_KEY_BITS = 256;
 const PBKDF2_SALT_BYTES = 16;
@@ -21,7 +23,8 @@ function bytesToBase64Url(bytes: Uint8Array): string {
 }
 
 function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
-  const padded = input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
+  const padded =
+    input.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (input.length % 4)) % 4);
   const binary = atob(padded);
   const buffer = new ArrayBuffer(binary.length);
   const out = new Uint8Array(buffer);
@@ -78,14 +81,20 @@ export async function hashPassword(password: string): Promise<string> {
   return `pbkdf2_sha256$${PBKDF2_ITERATIONS}$${bytesToBase64Url(salt)}$${bytesToBase64Url(hashBytes)}`;
 }
 
+/**
+ * Verifies a password against a PBKDF2-SHA-256 stored hash using constant-time comparison.
+ * Safely returns `false` on malformed hashes without throwing uncaught exceptions.
+ */
 export async function verifyPassword(password: string, storedHash: string): Promise<boolean> {
+  if (typeof storedHash !== 'string' || !storedHash) return false;
+
   const parts = storedHash.split('$');
   if (parts.length !== 4 || parts[0] !== 'pbkdf2_sha256') {
     return false;
   }
 
   const iterations = Number(parts[1]);
-  if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 500_000) {
+  if (!Number.isInteger(iterations) || iterations < 10_000 || iterations > 100_000) {
     return false;
   }
 
@@ -98,26 +107,30 @@ export async function verifyPassword(password: string, storedHash: string): Prom
     return false;
   }
 
-  const keyMaterial = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(password),
-    { name: 'PBKDF2' },
-    false,
-    ['deriveBits']
-  );
+  try {
+    const keyMaterial = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(password),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveBits']
+    );
 
-  const derived = await crypto.subtle.deriveBits(
-    {
-      name: 'PBKDF2',
-      salt,
-      iterations,
-      hash: 'SHA-256',
-    },
-    keyMaterial,
-    expectedHash.length * 8
-  );
+    const derived = await crypto.subtle.deriveBits(
+      {
+        name: 'PBKDF2',
+        salt,
+        iterations,
+        hash: 'SHA-256',
+      },
+      keyMaterial,
+      expectedHash.length * 8
+    );
 
-  return timingSafeBytesEqual(new Uint8Array(derived), expectedHash);
+    return timingSafeBytesEqual(new Uint8Array(derived), expectedHash);
+  } catch {
+    return false;
+  }
 }
 
 export interface JwtClaims {
@@ -140,7 +153,7 @@ async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<Crypto
 }
 
 /**
- * Signs an HS256 JWT using Web Crypto HMAC-SHA256.
+ * Signs an HS256 JWT using native Web Crypto HMAC-SHA256.
  */
 export async function signJwt(
   claims: Omit<JwtClaims, 'iat' | 'exp'>,
@@ -201,28 +214,47 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
 export async function requireAuth(
   request: Request,
   env: Env
-): Promise<{ ok: true; claims: JwtClaims } | { ok: false; status: number; error: string }> {
-  if (!env.JWT_SECRET || env.JWT_SECRET.length < 16) {
+): Promise<
+  { ok: true; claims: JwtClaims } | { ok: false; status: number; code: string; error: string }
+> {
+  const secret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
+  if (!secret) {
     return {
       ok: false,
-      status: 503,
-      error: 'JWT_SECRET não configurado no ambiente do servidor Cloudflare.',
+      status: 500,
+      code: 'MISSING_JWT_SECRET',
+      error: 'Segredo JWT_SECRET não configurado nas variáveis do Cloudflare Pages.',
     };
   }
 
   const authHeader = request.headers.get('Authorization') || '';
   if (!authHeader.startsWith('Bearer ')) {
-    return { ok: false, status: 401, error: 'Token de autenticação ausente.' };
+    return {
+      ok: false,
+      status: 401,
+      code: 'MISSING_AUTH_TOKEN',
+      error: 'Token de autenticação ausente.',
+    };
   }
 
   const token = authHeader.slice(7).trim();
   if (!token) {
-    return { ok: false, status: 401, error: 'Token Bearer vazio.' };
+    return {
+      ok: false,
+      status: 401,
+      code: 'EMPTY_AUTH_TOKEN',
+      error: 'Token Bearer vazio.',
+    };
   }
 
-  const claims = await verifyJwt(token, env.JWT_SECRET);
+  const claims = await verifyJwt(token, secret);
   if (!claims) {
-    return { ok: false, status: 401, error: 'Sessão inválida ou expirada.' };
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_OR_EXPIRED_TOKEN',
+      error: 'Sessão inválida ou expirada.',
+    };
   }
 
   return { ok: true, claims };
@@ -231,13 +263,14 @@ export async function requireAuth(
 export function verifyWebhookKey(
   request: Request,
   env: Env
-): { ok: true } | { ok: false; status: number; error: string } {
-  const expected = env.WEBHOOK_API_KEY;
-  if (!expected || expected.length < 16) {
+): { ok: true } | { ok: false; status: number; code: string; error: string } {
+  const expected = typeof env?.WEBHOOK_API_KEY === 'string' ? env.WEBHOOK_API_KEY.trim() : '';
+  if (!expected) {
     return {
       ok: false,
-      status: 503,
-      error: 'WEBHOOK_API_KEY não configurada nas variáveis secretas do Cloudflare.',
+      status: 500,
+      code: 'MISSING_WEBHOOK_API_KEY',
+      error: 'Segredo WEBHOOK_API_KEY não configurado nas variáveis secretas do Cloudflare Pages.',
     };
   }
 
@@ -248,8 +281,13 @@ export function verifyWebhookKey(
       ? request.headers.get('Authorization')!.slice(7).trim()
       : '');
 
-  if (!headerKey || !timingSafeStringEqual(headerKey, expected)) {
-    return { ok: false, status: 401, error: 'Chave de webhook inválida ou ausente.' };
+  if (!headerKey || !timingSafeStringEqual(headerKey.trim(), expected)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_WEBHOOK_KEY',
+      error: 'Chave de webhook inválida ou ausente.',
+    };
   }
 
   return { ok: true };

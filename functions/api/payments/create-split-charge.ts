@@ -1,7 +1,10 @@
 import { generateSecureToken, requireAuth } from '../_lib/crypto';
 import {
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -40,15 +43,14 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/payments/create-split-charge
  * Authenticated server-side BuffeTech Pay proxy.
- * - Verifies Bearer JWT and company ownership in D1.
- * - Computes BuffeTech Pay split fees strictly on the server.
- * - Reads `env.PAYMENT_GATEWAY_KEY` & `env.PLATFORM_SPLIT_WALLET_ID` strictly on the server.
- * - Calls allowlisted HTTPS provider (Asaas / Pagar.me / Efí) and persists the charge in D1.
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request);
+  if (!dbCheck.ok) return dbCheck.response;
+
   const auth = await requireAuth(request, env);
   if (!auth.ok) {
-    return jsonResponse({ error: auth.error }, auth.status, request, env);
+    return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
   let body: {
@@ -65,46 +67,67 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as typeof body;
   } catch {
-    return jsonResponse({ error: 'Corpo JSON inválido.' }, 400, request, env);
+    return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
   const companyId = typeof body.companyId === 'string' ? body.companyId.trim() : '';
   const clientId = typeof body.clientId === 'string' ? body.clientId.trim() : '';
-  const eventId = typeof body.eventId === 'string' && body.eventId.trim() ? body.eventId.trim() : null;
+  const eventId =
+    typeof body.eventId === 'string' && body.eventId.trim() ? body.eventId.trim() : null;
   const buffetWalletId =
     typeof body.buffetSubaccountWalletId === 'string' ? body.buffetSubaccountWalletId.trim() : '';
   const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
-  const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) : '';
+  const description =
+    typeof body.description === 'string' ? body.description.trim().slice(0, 200) : '';
   const method = body.method as BillingMethod;
-  const grossAmount = typeof body.grossAmount === 'number' ? body.grossAmount : Number(body.grossAmount);
+  const grossAmount =
+    typeof body.grossAmount === 'number' ? body.grossAmount : Number(body.grossAmount);
   const dueDate = typeof body.dueDate === 'string' ? body.dueDate.trim() : '';
 
   if (!companyId) {
-    return jsonResponse({ error: 'companyId obrigatório.' }, 400, request, env);
+    return errorJsonResponse('companyId obrigatório.', 'MISSING_COMPANY_ID', 400, request, env);
   }
   if (customerName.length < 2) {
-    return jsonResponse({ error: 'Nome do pagador inválido.' }, 400, request, env);
+    return errorJsonResponse('Nome do pagador inválido.', 'INVALID_CUSTOMER_NAME', 400, request, env);
   }
   if (!['PIX', 'BOLETO', 'CARTAO'].includes(method)) {
-    return jsonResponse({ error: 'Método de pagamento inválido (use PIX, BOLETO ou CARTAO).' }, 400, request, env);
+    return errorJsonResponse(
+      'Método de pagamento inválido (use PIX, BOLETO ou CARTAO).',
+      'INVALID_PAYMENT_METHOD',
+      400,
+      request,
+      env
+    );
   }
   if (!Number.isFinite(grossAmount) || grossAmount <= 0 || grossAmount > 10_000_000) {
-    return jsonResponse({ error: 'Valor bruto fora dos limites permitidos.' }, 400, request, env);
+    return errorJsonResponse(
+      'Valor bruto fora dos limites permitidos.',
+      'INVALID_GROSS_AMOUNT',
+      400,
+      request,
+      env
+    );
   }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
-    return jsonResponse({ error: 'Data de vencimento deve estar no formato YYYY-MM-DD.' }, 400, request, env);
+    return errorJsonResponse(
+      'Data de vencimento deve estar no formato YYYY-MM-DD.',
+      'INVALID_DUE_DATE',
+      400,
+      request,
+      env
+    );
   }
 
   // Enforce tenant ownership in D1 before touching external gateway
-  const ownedCompany = await env.DB.prepare(
-    `SELECT id FROM companies WHERE id = ? AND owner_id = ? LIMIT 1`
-  )
+  const ownedCompany = await dbCheck.db
+    .prepare(`SELECT id FROM companies WHERE id = ? AND owner_id = ? LIMIT 1`)
     .bind(companyId, auth.claims.sub)
     .first<{ id: string }>();
 
   if (!ownedCompany && auth.claims.role !== 'MENTOR_ADMIN') {
-    return jsonResponse(
-      { error: 'Empresa não encontrada ou sem permissão para emitir cobranças.' },
+    return errorJsonResponse(
+      'Empresa não encontrada ou sem permissão para emitir cobranças.',
+      'FORBIDDEN_COMPANY',
       403,
       request,
       env
@@ -116,16 +139,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     providerRaw in GATEWAY_ALLOWLIST ? providerRaw : 'asaas'
   ) as SupportedGatewayProvider;
 
-  const gatewayApiKey = env.PAYMENT_GATEWAY_KEY;
-  const platformWalletId = env.PLATFORM_SPLIT_WALLET_ID;
+  const gatewayApiKey =
+    typeof env.PAYMENT_GATEWAY_KEY === 'string' ? env.PAYMENT_GATEWAY_KEY.trim() : '';
+  const platformWalletId =
+    typeof env.PLATFORM_SPLIT_WALLET_ID === 'string' ? env.PLATFORM_SPLIT_WALLET_ID.trim() : '';
 
   if (!gatewayApiKey || !platformWalletId) {
-    return jsonResponse(
-      {
-        error:
-          'Gateway BuffeTech Pay não configurado. Defina PAYMENT_GATEWAY_KEY e PLATFORM_SPLIT_WALLET_ID via wrangler secret put.',
-      },
-      503,
+    return errorJsonResponse(
+      'Gateway BuffeTech Pay não configurado. Defina PAYMENT_GATEWAY_KEY e PLATFORM_SPLIT_WALLET_ID nas variáveis secretas do Cloudflare Pages.',
+      'MISSING_PAYMENT_GATEWAY_CONFIG',
+      500,
       request,
       env
     );
@@ -171,8 +194,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   });
 
   if (!upstreamResponse.ok) {
-    return jsonResponse(
-      { error: 'Falha ao emitir cobrança no gateway de pagamentos.' },
+    return errorJsonResponse(
+      'Falha ao emitir cobrança no gateway de pagamentos.',
+      'GATEWAY_UPSTREAM_ERROR',
       502,
       request,
       env
@@ -193,16 +217,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       ? gatewayData.identificationField
       : undefined;
 
-  // Persist authoritative charge record in D1 if clientId is provided
   const chargeId = generateSecureToken('chg', 8);
   if (clientId) {
-    await env.DB.prepare(
-      `INSERT INTO charges (
-         id, owner_id, company_id, event_id, client_id, description,
-         amount_gross, split_fee, amount_net, method, due_date, status,
-         gateway_charge_id, payment_link, pix_copy_paste, boleto_barcode
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?)`
-    )
+    await dbCheck.db
+      .prepare(
+        `INSERT INTO charges (
+           id, owner_id, company_id, event_id, client_id, description,
+           amount_gross, split_fee, amount_net, method, due_date, status,
+           gateway_charge_id, payment_link, pix_copy_paste, boleto_barcode
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?)`
+      )
       .bind(
         chargeId,
         auth.claims.sub,
@@ -225,6 +249,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   return jsonResponse(
     {
+      ok: true,
       id: chargeId,
       gatewayChargeId,
       provider: provider.toUpperCase(),
@@ -240,4 +265,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     request,
     env
   );
-};
+});

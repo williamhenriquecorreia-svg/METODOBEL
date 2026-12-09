@@ -1,7 +1,10 @@
 import { generateSecureToken } from '../_lib/crypto';
 import {
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -32,11 +35,11 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/public/approve-proposal
  * Public endpoint validated strictly by `public_token`.
- * Approves the commercial proposal in Cloudflare D1, provisions the client + confirmed event
- * with a unique `portal_token`, and triggers Financeiro deposit charge + Jurídico draft contract
- * when those modules are enabled on the owner's subscription.
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request, true);
+  if (!dbCheck.ok) return dbCheck.response;
+
   let body: {
     token?: unknown;
     clientName?: unknown;
@@ -47,36 +50,46 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as typeof body;
   } catch {
-    return jsonResponse({ error: 'Payload JSON inválido.' }, 400, request, env, true);
+    return errorJsonResponse('Payload JSON inválido.', 'INVALID_JSON', 400, request, env, true);
   }
 
   const token = typeof body.token === 'string' ? body.token.trim() : '';
   if (token.length < 6 || token.length > 128 || !/^[A-Za-z0-9._-]+$/.test(token)) {
-    return jsonResponse({ error: 'Token de proposta inválido.' }, 400, request, env, true);
+    return errorJsonResponse('Token de proposta inválido.', 'INVALID_TOKEN', 400, request, env, true);
   }
 
-  const proposal = await env.DB.prepare(
-    `SELECT p.*, u.active_modules_json
-     FROM proposals p
-     JOIN users u ON u.id = p.owner_id
-     WHERE p.public_token = ? LIMIT 1`
-  )
+  const proposal = await dbCheck.db
+    .prepare(
+      `SELECT p.*, u.active_modules_json
+       FROM proposals p
+       JOIN users u ON u.id = p.owner_id
+       WHERE p.public_token = ? LIMIT 1`
+    )
     .bind(token)
     .first<ProposalFullRow>();
 
   if (!proposal) {
-    return jsonResponse({ error: 'Proposta comercial não encontrada.' }, 404, request, env, true);
+    return errorJsonResponse(
+      'Proposta comercial não encontrada.',
+      'PROPOSAL_NOT_FOUND',
+      404,
+      request,
+      env,
+      true
+    );
   }
 
   if (proposal.status === 'APROVADA') {
     const existingEvent = proposal.approved_event_id
-      ? await env.DB.prepare('SELECT id, portal_token FROM events WHERE id = ? LIMIT 1')
+      ? await dbCheck.db
+          .prepare('SELECT id, portal_token FROM events WHERE id = ? LIMIT 1')
           .bind(proposal.approved_event_id)
           .first<{ id: string; portal_token: string | null }>()
       : null;
 
     return jsonResponse(
       {
+        ok: true,
         approved: true,
         alreadyApproved: true,
         proposalId: proposal.id,
@@ -91,7 +104,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   if (proposal.status === 'EXPIRADA') {
-    return jsonResponse({ error: 'Esta proposta expirou e não pode mais ser aprovada.' }, 409, request, env, true);
+    return errorJsonResponse(
+      'Esta proposta expirou e não pode mais ser aprovada.',
+      'PROPOSAL_EXPIRED',
+      409,
+      request,
+      env,
+      true
+    );
   }
 
   const finalName =
@@ -110,7 +130,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       : proposal.client_email || null;
 
   if (!finalDocument) {
-    return jsonResponse({ error: 'Informe CPF ou CNPJ para formalizar a aprovação.' }, 400, request, env, true);
+    return errorJsonResponse(
+      'Informe CPF ou CNPJ para formalizar a aprovação.',
+      'MISSING_DOCUMENT',
+      400,
+      request,
+      env,
+      true
+    );
   }
 
   const now = new Date().toISOString();
@@ -129,7 +156,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   let depositPercent = 30;
   try {
     const terms = JSON.parse(proposal.payment_terms_json || '{}') as { depositPercent?: number };
-    if (typeof terms.depositPercent === 'number' && terms.depositPercent > 0 && terms.depositPercent <= 100) {
+    if (
+      typeof terms.depositPercent === 'number' &&
+      terms.depositPercent > 0 &&
+      terms.depositPercent <= 100
+    ) {
       depositPercent = terms.depositPercent;
     }
   } catch {
@@ -137,49 +168,55 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const statements = [
-    env.DB.prepare(
-      `INSERT INTO clients (id, owner_id, company_id, name, document, whatsapp, email, notes, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
-      clientId,
-      proposal.owner_id,
-      proposal.company_id,
-      finalName,
-      finalDocument,
-      finalWhatsapp,
-      finalEmail,
-      `Originado da proposta ${proposal.code || proposal.id}`,
-      now,
-      now
-    ),
-    env.DB.prepare(
-      `INSERT INTO events (
-         id, owner_id, company_id, client_id, title, event_type, event_date,
-         guests_count, location, estimated_value, status, portal_token, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMADO', ?, ?, ?)`
-    ).bind(
-      eventId,
-      proposal.owner_id,
-      proposal.company_id,
-      clientId,
-      eventTitle,
-      proposal.event_type,
-      proposal.event_date,
-      proposal.guests_count,
-      proposal.event_venue || 'A confirmar',
-      proposal.total_amount,
-      portalToken,
-      now,
-      now
-    ),
-    env.DB.prepare(
-      `UPDATE proposals
-       SET status = 'APROVADA',
-           approved_at = ?,
-           approved_event_id = ?,
-           updated_at = ?
-       WHERE id = ? AND public_token = ?`
-    ).bind(now, eventId, now, proposal.id, token),
+    dbCheck.db
+      .prepare(
+        `INSERT INTO clients (id, owner_id, company_id, name, document, whatsapp, email, notes, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        clientId,
+        proposal.owner_id,
+        proposal.company_id,
+        finalName,
+        finalDocument,
+        finalWhatsapp,
+        finalEmail,
+        `Originado da proposta ${proposal.code || proposal.id}`,
+        now,
+        now
+      ),
+    dbCheck.db
+      .prepare(
+        `INSERT INTO events (
+           id, owner_id, company_id, client_id, title, event_type, event_date,
+           guests_count, location, estimated_value, status, portal_token, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMADO', ?, ?, ?)`
+      )
+      .bind(
+        eventId,
+        proposal.owner_id,
+        proposal.company_id,
+        clientId,
+        eventTitle,
+        proposal.event_type,
+        proposal.event_date,
+        proposal.guests_count,
+        proposal.event_venue || 'A confirmar',
+        proposal.total_amount,
+        portalToken,
+        now,
+        now
+      ),
+    dbCheck.db
+      .prepare(
+        `UPDATE proposals
+         SET status = 'APROVADA',
+             approved_at = ?,
+             approved_event_id = ?,
+             updated_at = ?
+         WHERE id = ? AND public_token = ?`
+      )
+      .bind(now, eventId, now, proposal.id, token),
   ];
 
   let generatedChargeId: string | undefined;
@@ -191,25 +228,27 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const dueDate = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
 
     statements.push(
-      env.DB.prepare(
-        `INSERT INTO charges (
-           id, owner_id, company_id, event_id, client_id, description,
-           amount_gross, split_fee, amount_net, method, due_date, status, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PIX', ?, 'PENDENTE', ?, ?)`
-      ).bind(
-        generatedChargeId,
-        proposal.owner_id,
-        proposal.company_id,
-        eventId,
-        clientId,
-        `Sinal ${depositPercent}% · ${eventTitle}`,
-        depositGross,
-        splitFee,
-        amountNet,
-        dueDate,
-        now,
-        now
-      )
+      dbCheck.db
+        .prepare(
+          `INSERT INTO charges (
+             id, owner_id, company_id, event_id, client_id, description,
+             amount_gross, split_fee, amount_net, method, due_date, status, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PIX', ?, 'PENDENTE', ?, ?)`
+        )
+        .bind(
+          generatedChargeId,
+          proposal.owner_id,
+          proposal.company_id,
+          eventId,
+          clientId,
+          `Sinal ${depositPercent}% · ${eventTitle}`,
+          depositGross,
+          splitFee,
+          amountNet,
+          dueDate,
+          now,
+          now
+        )
     );
   }
 
@@ -220,31 +259,34 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const draftBody = `CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE BUFFET\n\nContratante: ${finalName} (${finalDocument})\nEvento: ${eventTitle}\nData: ${proposal.event_date}\nConvidados: ${proposal.guests_count}\nValor Global: R$ ${proposal.total_amount.toFixed(2)}\n\nMinuta gerada automaticamente pela aprovação online da proposta.`;
 
     statements.push(
-      env.DB.prepare(
-        `INSERT INTO contracts (
-           id, owner_id, company_id, event_id, client_id, code, title,
-           content_html, status, sign_token, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RASCUNHO', ?, ?, ?)`
-      ).bind(
-        generatedContractId,
-        proposal.owner_id,
-        proposal.company_id,
-        eventId,
-        clientId,
-        `CTR-${new Date().getUTCFullYear()}-${eventId.slice(-4).toUpperCase()}`,
-        `Contrato de Buffet · ${eventTitle}`,
-        draftBody,
-        signToken,
-        now,
-        now
-      )
+      dbCheck.db
+        .prepare(
+          `INSERT INTO contracts (
+             id, owner_id, company_id, event_id, client_id, code, title,
+             content_html, status, sign_token, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RASCUNHO', ?, ?, ?)`
+        )
+        .bind(
+          generatedContractId,
+          proposal.owner_id,
+          proposal.company_id,
+          eventId,
+          clientId,
+          `CTR-${new Date().getUTCFullYear()}-${eventId.slice(-4).toUpperCase()}`,
+          `Contrato de Buffet · ${eventTitle}`,
+          draftBody,
+          signToken,
+          now,
+          now
+        )
     );
   }
 
-  await env.DB.batch(statements);
+  await dbCheck.db.batch(statements);
 
   return jsonResponse(
     {
+      ok: true,
       approved: true,
       proposalId: proposal.id,
       clientId,
@@ -259,4 +301,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     env,
     true
   );
-};
+}, true);

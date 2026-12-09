@@ -1,7 +1,10 @@
 import { sha256Hex } from '../_lib/crypto';
 import {
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -88,32 +91,35 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 
 /**
  * GET /api/public/portal?token=<token>&type=portal|proposal|contract
- * Public token-scoped endpoint (no login required). Returns strictly the single
- * event portal, proposal, or signable contract bound to that unique token.
+ * Public token-scoped endpoint (no login required).
  */
-export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request, true);
+  if (!dbCheck.ok) return dbCheck.response;
+
   const url = new URL(request.url);
   const token = (url.searchParams.get('token') || '').trim();
   const type = (url.searchParams.get('type') || 'portal').trim().toLowerCase();
 
   if (!isValidPublicToken(token)) {
-    return jsonResponse({ error: 'Token público inválido.' }, 400, request, env, true);
+    return errorJsonResponse('Token público inválido.', 'INVALID_TOKEN', 400, request, env, true);
   }
 
   // 1. Public Commercial Proposal (/proposta/:token)
   if (type === 'proposal') {
-    const row = await env.DB.prepare(
-      `SELECT p.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
-              c.whatsapp AS company_whatsapp, c.city_state AS company_city_state
-       FROM proposals p
-       JOIN companies c ON c.id = p.company_id
-       WHERE p.public_token = ? LIMIT 1`
-    )
+    const row = await dbCheck.db
+      .prepare(
+        `SELECT p.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
+                c.whatsapp AS company_whatsapp, c.city_state AS company_city_state
+         FROM proposals p
+         JOIN companies c ON c.id = p.company_id
+         WHERE p.public_token = ? LIMIT 1`
+      )
       .bind(token)
       .first<ProposalRow>();
 
     if (!row) {
-      return jsonResponse({ error: 'Proposta não encontrada.' }, 404, request, env, true);
+      return errorJsonResponse('Proposta não encontrada.', 'PROPOSAL_NOT_FOUND', 404, request, env, true);
     }
 
     let items: unknown[] = [];
@@ -127,7 +133,8 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
     let portalToken: string | undefined;
     if (row.approved_event_id) {
-      const ev = await env.DB.prepare('SELECT portal_token FROM events WHERE id = ? LIMIT 1')
+      const ev = await dbCheck.db
+        .prepare('SELECT portal_token FROM events WHERE id = ? LIMIT 1')
         .bind(row.approved_event_id)
         .first<{ portal_token: string | null }>();
       portalToken = ev?.portal_token || undefined;
@@ -138,6 +145,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
     return jsonResponse(
       {
+        ok: true,
         proposal: {
           id: row.id,
           code: row.code || `ORC-${row.id.slice(-6).toUpperCase()}`,
@@ -176,27 +184,36 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   // 2. Public Signable Contract (/assinar/:token)
   if (type === 'contract') {
-    const row = await env.DB.prepare(
-      `SELECT ct.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
-              c.document AS company_document, c.city_state AS company_city_state,
-              cl.name AS client_name, cl.document AS client_document,
-              e.title AS event_title, e.event_date AS event_date, e.location AS event_location,
-              e.guests_count AS event_guests, e.estimated_value AS event_value
-       FROM contracts ct
-       JOIN companies c ON c.id = ct.company_id
-       JOIN clients cl ON cl.id = ct.client_id
-       LEFT JOIN events e ON e.id = ct.event_id
-       WHERE ct.sign_token = ? LIMIT 1`
-    )
+    const row = await dbCheck.db
+      .prepare(
+        `SELECT ct.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
+                c.document AS company_document, c.city_state AS company_city_state,
+                cl.name AS client_name, cl.document AS client_document,
+                e.title AS event_title, e.event_date AS event_date, e.location AS event_location,
+                e.guests_count AS event_guests, e.estimated_value AS event_value
+         FROM contracts ct
+         JOIN companies c ON c.id = ct.company_id
+         JOIN clients cl ON cl.id = ct.client_id
+         LEFT JOIN events e ON e.id = ct.event_id
+         WHERE ct.sign_token = ? LIMIT 1`
+      )
       .bind(token)
       .first<ContractRow>();
 
     if (!row) {
-      return jsonResponse({ error: 'Documento jurídico não encontrado.' }, 404, request, env, true);
+      return errorJsonResponse(
+        'Documento jurídico não encontrado.',
+        'CONTRACT_NOT_FOUND',
+        404,
+        request,
+        env,
+        true
+      );
     }
 
     return jsonResponse(
       {
+        ok: true,
         document: {
           kind: 'CONTRACT',
           id: row.id,
@@ -240,35 +257,45 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   // 3. Default: Public Client Event Portal (/portal-cliente/:token)
-  const eventRow = await env.DB.prepare(
-    `SELECT e.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
-            c.whatsapp AS company_whatsapp, c.city_state AS company_city_state,
-            cl.name AS client_name
-     FROM events e
-     JOIN companies c ON c.id = e.company_id
-     JOIN clients cl ON cl.id = e.client_id
-     WHERE e.portal_token = ? LIMIT 1`
-  )
+  const eventRow = await dbCheck.db
+    .prepare(
+      `SELECT e.*, c.trade_name AS company_trade_name, c.legal_name AS company_legal_name,
+              c.whatsapp AS company_whatsapp, c.city_state AS company_city_state,
+              cl.name AS client_name
+       FROM events e
+       JOIN companies c ON c.id = e.company_id
+       JOIN clients cl ON cl.id = e.client_id
+       WHERE e.portal_token = ? LIMIT 1`
+    )
     .bind(token)
     .first<PortalEventRow>();
 
   if (!eventRow) {
-    return jsonResponse({ error: 'Portal do evento não encontrado.' }, 404, request, env, true);
+    return errorJsonResponse(
+      'Portal do evento não encontrado.',
+      'PORTAL_NOT_FOUND',
+      404,
+      request,
+      env,
+      true
+    );
   }
 
   const [chargesRes, contractsRes] = await Promise.all([
-    env.DB.prepare(
-      `SELECT id, description, amount_gross, split_fee, amount_net, method, due_date, paid_at, status,
-              gateway_charge_id, payment_link, pix_copy_paste, boleto_barcode, created_at
-       FROM charges WHERE event_id = ? AND company_id = ? ORDER BY due_date ASC`
-    )
+    dbCheck.db
+      .prepare(
+        `SELECT id, description, amount_gross, split_fee, amount_net, method, due_date, paid_at, status,
+                gateway_charge_id, payment_link, pix_copy_paste, boleto_barcode, created_at
+         FROM charges WHERE event_id = ? AND company_id = ? ORDER BY due_date ASC`
+      )
       .bind(eventRow.id, eventRow.company_id)
       .all<Record<string, unknown>>(),
-    env.DB.prepare(
-      `SELECT id, code, title, content_html, status, sign_token, signed_at, signer_name, signer_cpf,
-              signature_hash, created_at
-       FROM contracts WHERE event_id = ? AND company_id = ? ORDER BY created_at DESC`
-    )
+    dbCheck.db
+      .prepare(
+        `SELECT id, code, title, content_html, status, sign_token, signed_at, signer_name, signer_cpf,
+                signature_hash, created_at
+         FROM contracts WHERE event_id = ? AND company_id = ? ORDER BY created_at DESC`
+      )
       .bind(eventRow.id, eventRow.company_id)
       .all<Record<string, unknown>>(),
   ]);
@@ -282,6 +309,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
 
   return jsonResponse(
     {
+      ok: true,
       portal: {
         token: eventRow.portal_token,
         companyId: eventRow.company_id,
@@ -343,27 +371,28 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
     env,
     true
   );
-};
+}, true);
 
 /**
  * POST /api/public/portal
- * Handles public token-authenticated actions:
- * - action = "UPSERT_GUEST" | "REMOVE_GUEST" (scoped strictly to `portal_token`)
- * - action = "SIGN_CONTRACT" (scoped strictly to `sign_token`, generates SHA-256 certificate)
+ * Handles public token-authenticated actions (guest list updates and electronic signatures).
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request, true);
+  if (!dbCheck.ok) return dbCheck.response;
+
   let body: Record<string, unknown>;
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return jsonResponse({ error: 'Payload JSON inválido.' }, 400, request, env, true);
+    return errorJsonResponse('Payload JSON inválido.', 'INVALID_JSON', 400, request, env, true);
   }
 
   const token = typeof body.token === 'string' ? body.token.trim() : '';
   const action = typeof body.action === 'string' ? body.action.trim().toUpperCase() : '';
 
   if (!isValidPublicToken(token)) {
-    return jsonResponse({ error: 'Token público inválido.' }, 400, request, env, true);
+    return errorJsonResponse('Token público inválido.', 'INVALID_TOKEN', 400, request, env, true);
   }
 
   // Action A: Sign Contract via public sign_token
@@ -375,8 +404,9 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     const acceptedTerms = body.acceptedTerms === true;
 
     if (signerName.length < 3 || signerCpf.length < 11 || !acceptedTerms || !signatureImageBase64) {
-      return jsonResponse(
-        { error: 'Dados obrigatórios da assinatura incompletos.' },
+      return errorJsonResponse(
+        'Dados obrigatórios da assinatura incompletos.',
+        'INVALID_SIGNATURE_PAYLOAD',
         400,
         request,
         env,
@@ -385,20 +415,26 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
 
     if (!signatureImageBase64.startsWith('data:image/')) {
-      return jsonResponse({ error: 'Formato de imagem da assinatura inválido.' }, 400, request, env, true);
+      return errorJsonResponse(
+        'Formato de imagem da assinatura inválido.',
+        'INVALID_SIGNATURE_IMAGE',
+        400,
+        request,
+        env,
+        true
+      );
     }
 
-    const contract = await env.DB.prepare(
-      `SELECT id, code, content_html, status FROM contracts WHERE sign_token = ? LIMIT 1`
-    )
+    const contract = await dbCheck.db
+      .prepare(`SELECT id, code, content_html, status FROM contracts WHERE sign_token = ? LIMIT 1`)
       .bind(token)
       .first<{ id: string; code: string | null; content_html: string; status: string }>();
 
     if (!contract) {
-      return jsonResponse({ error: 'Contrato não encontrado.' }, 404, request, env, true);
+      return errorJsonResponse('Contrato não encontrado.', 'CONTRACT_NOT_FOUND', 404, request, env, true);
     }
     if (contract.status === 'CANCELADO') {
-      return jsonResponse({ error: 'Contrato cancelado.' }, 409, request, env, true);
+      return errorJsonResponse('Contrato cancelado.', 'CONTRACT_CANCELLED', 409, request, env, true);
     }
 
     const signedAt = new Date().toISOString();
@@ -406,17 +442,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       `${contract.id}|${contract.code || ''}|${signerName}|${signerCpf}|${signedAt}|${contract.content_html}`
     );
 
-    await env.DB.prepare(
-      `UPDATE contracts
-       SET status = 'ASSINADO',
-           signed_at = ?,
-           signer_name = ?,
-           signer_cpf = ?,
-           signature_hash = ?,
-           signature_image_base64 = ?,
-           updated_at = ?
-       WHERE id = ? AND sign_token = ?`
-    )
+    await dbCheck.db
+      .prepare(
+        `UPDATE contracts
+         SET status = 'ASSINADO',
+             signed_at = ?,
+             signer_name = ?,
+             signer_cpf = ?,
+             signature_hash = ?,
+             signature_image_base64 = ?,
+             updated_at = ?
+         WHERE id = ? AND sign_token = ?`
+      )
       .bind(
         signedAt,
         signerName,
@@ -431,6 +468,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
     return jsonResponse(
       {
+        ok: true,
         signed: true,
         certificate: {
           signerName,
@@ -452,14 +490,20 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   // Action B: Guest list update via public portal_token
   if (action === 'UPSERT_GUEST' || action === 'REMOVE_GUEST') {
-    const eventRow = await env.DB.prepare(
-      `SELECT id, guests_json FROM events WHERE portal_token = ? LIMIT 1`
-    )
+    const eventRow = await dbCheck.db
+      .prepare(`SELECT id, guests_json FROM events WHERE portal_token = ? LIMIT 1`)
       .bind(token)
       .first<{ id: string; guests_json: string }>();
 
     if (!eventRow) {
-      return jsonResponse({ error: 'Portal do evento não encontrado.' }, 404, request, env, true);
+      return errorJsonResponse(
+        'Portal do evento não encontrado.',
+        'PORTAL_NOT_FOUND',
+        404,
+        request,
+        env,
+        true
+      );
     }
 
     interface GuestRecord {
@@ -492,7 +536,14 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       const guestId = typeof guest?.id === 'string' && guest.id ? guest.id : null;
 
       if (name.length < 2) {
-        return jsonResponse({ error: 'Nome do convidado inválido.' }, 400, request, env, true);
+        return errorJsonResponse(
+          'Nome do convidado inválido.',
+          'INVALID_GUEST_NAME',
+          400,
+          request,
+          env,
+          true
+        );
       }
 
       if (guestId) {
@@ -513,18 +564,20 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       }
     }
 
-    await env.DB.prepare(
-      `UPDATE events
-       SET guests_json = ?,
-           guests_count = ?,
-           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-       WHERE id = ? AND portal_token = ?`
-    )
+    await dbCheck.db
+      .prepare(
+        `UPDATE events
+         SET guests_json = ?,
+             guests_count = ?,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ? AND portal_token = ?`
+      )
       .bind(JSON.stringify(currentList), currentList.length, eventRow.id, token)
       .run();
 
     return jsonResponse(
       {
+        ok: true,
         guestsList: currentList,
         updatedEventGuestsCount: currentList.length,
       },
@@ -535,5 +588,5 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     );
   }
 
-  return jsonResponse({ error: 'Ação pública não suportada.' }, 400, request, env, true);
-};
+  return errorJsonResponse('Ação pública não suportada.', 'UNSUPPORTED_ACTION', 400, request, env, true);
+}, true);

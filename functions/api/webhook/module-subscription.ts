@@ -1,8 +1,11 @@
 import { verifyWebhookKey } from '../_lib/crypto';
 import {
   ALL_ADDON_MODULES,
+  errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  requireDatabase,
+  safeHandler,
   type AddonModuleId,
   type Env,
   type PagesFunction,
@@ -48,13 +51,15 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/webhook/module-subscription
  * Protected by `env.WEBHOOK_API_KEY`.
- * Updates `active_modules_json` and `subscription_status` in D1 based on billing events
- * (payment confirmed, overdue, suspended, cancelled, or add-on module upgrade/downgrade).
+ * Updates `active_modules_json` and `subscription_status` in D1 based on billing events.
  */
-export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const dbCheck = requireDatabase(env, request);
+  if (!dbCheck.ok) return dbCheck.response;
+
   const webhookAuth = verifyWebhookKey(request, env);
   if (!webhookAuth.ok) {
-    return jsonResponse({ error: webhookAuth.error }, webhookAuth.status, request, env);
+    return errorJsonResponse(webhookAuth.error, webhookAuth.code, webhookAuth.status, request, env);
   }
 
   let body: {
@@ -70,15 +75,16 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   try {
     body = (await request.json()) as typeof body;
   } catch {
-    return jsonResponse({ error: 'Payload JSON inválido.' }, 400, request, env);
+    return errorJsonResponse('Payload JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
 
   if (!userId && !email) {
-    return jsonResponse(
-      { error: 'Informe userId ou email para identificar o assinante.' },
+    return errorJsonResponse(
+      'Informe userId ou email para identificar o assinante.',
+      'MISSING_IDENTIFIER',
       400,
       request,
       env
@@ -86,21 +92,23 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const user = userId
-    ? await env.DB.prepare(
-        `SELECT id, email, active_modules_json, subscription_status, plan_name
-         FROM users WHERE id = ? LIMIT 1`
-      )
+    ? await dbCheck.db
+        .prepare(
+          `SELECT id, email, active_modules_json, subscription_status, plan_name
+           FROM users WHERE id = ? LIMIT 1`
+        )
         .bind(userId)
         .first<ExistingUserRow>()
-    : await env.DB.prepare(
-        `SELECT id, email, active_modules_json, subscription_status, plan_name
-         FROM users WHERE email = ? LIMIT 1`
-      )
+    : await dbCheck.db
+        .prepare(
+          `SELECT id, email, active_modules_json, subscription_status, plan_name
+           FROM users WHERE email = ? LIMIT 1`
+        )
         .bind(email)
         .first<ExistingUserRow>();
 
   if (!user) {
-    return jsonResponse({ error: 'Assinante não encontrado no D1.' }, 404, request, env);
+    return errorJsonResponse('Assinante não encontrado no D1.', 'USER_NOT_FOUND', 404, request, env);
   }
 
   let nextModules: Record<AddonModuleId, boolean> = {
@@ -120,7 +128,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     // start from defaults
   }
 
-  // Full replacement if `planModules` is provided
   if (Array.isArray(body.planModules)) {
     nextModules = {
       financeiro: false,
@@ -144,7 +151,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     }
   }
 
-  // Incremental toggles if `enableModules` / `disableModules` arrays are provided
   if (Array.isArray(body.enableModules)) {
     for (const mod of body.enableModules) {
       if (typeof mod === 'string' && ALL_ADDON_MODULES.includes(mod as AddonModuleId)) {
@@ -175,19 +181,21 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       ? body.planName.trim().slice(0, 100)
       : user.plan_name;
 
-  await env.DB.prepare(
-    `UPDATE users
-     SET active_modules_json = ?,
-         subscription_status = ?,
-         plan_name = ?,
-         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-     WHERE id = ?`
-  )
+  await dbCheck.db
+    .prepare(
+      `UPDATE users
+       SET active_modules_json = ?,
+           subscription_status = ?,
+           plan_name = ?,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE id = ?`
+    )
     .bind(JSON.stringify(nextModules), nextStatus, nextPlanName, user.id)
     .run();
 
   return jsonResponse(
     {
+      ok: true,
       updated: true,
       userId: user.id,
       email: user.email,
@@ -199,4 +207,4 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     request,
     env
   );
-};
+});
