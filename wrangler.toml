@@ -7,18 +7,16 @@ pages_build_output_dir = "dist"
 compatibility_date = "2026-01-01"
 
 # Cloudflare D1 Relational Database Binding (`env.DB`)
-# Run `wrangler d1 create buffetech-db` and replace `database_id` below.
 [[d1_databases]]
 binding = "DB"
 database_name = "buffetech-db"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "51f1a1ca-8f8d-4089-b82f-fc9705c757ed"
 migrations_dir = "cloudflare"
 
-# Cloudflare R2 Object Storage Binding (`env.STORAGE`)
-# Used for PDF archives, contract signature proofs, and company branding assets.
-[[r2_buckets]]
-binding = "STORAGE"
-bucket_name = "buffetech-assets"
+# Cloudflare R2 Object Storage Binding (`env.STORAGE`) — descomente após ativar o R2 na conta
+# [[r2_buckets]]
+# binding = "STORAGE"
+# bucket_name = "buffetech-assets"
 
 # Non-secret environment variables
 [vars]
