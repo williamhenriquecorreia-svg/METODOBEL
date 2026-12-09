@@ -1,15 +1,14 @@
 import React, { useState } from 'react';
-import { ArrowRight, Eye, EyeOff, KeyRound, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Eye, EyeOff } from 'lucide-react';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
-import { DEMO_CLIENT_CREDENTIALS, DEMO_MENTOR_CREDENTIALS } from '../../services/storageService';
 import { validateEmail } from '../../utils/validation';
 
 export function LoginPage() {
-  const { login, prepareFirstAccessSimulation } = useAuth();
+  const { login } = useAuth();
   const { showToast } = useToast();
 
   const [email, setEmail] = useState('');
@@ -18,55 +17,6 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [bannerLoadError, setBannerLoadError] = useState(false);
-
-  const handleSimulateFirstAccess = async () => {
-    setErrorMessage(null);
-    setSubmitting(true);
-    try {
-      await prepareFirstAccessSimulation();
-      setEmail(DEMO_CLIENT_CREDENTIALS.email);
-      setPassword(DEMO_CLIENT_CREDENTIALS.provisionalPassword);
-      const authenticated = await login(
-        DEMO_CLIENT_CREDENTIALS.email,
-        DEMO_CLIENT_CREDENTIALS.provisionalPassword
-      );
-      if (authenticated.mustChangePassword) {
-        showToast('Primeiro acesso identificado', {
-          description: 'Defina sua nova senha segura antes de cadastrar sua empresa.',
-          variant: 'info',
-        });
-      }
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Não foi possível iniciar a simulação de 1º acesso.'
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleEnterAsMentor = async () => {
-    setErrorMessage(null);
-    setSubmitting(true);
-    try {
-      setEmail(DEMO_MENTOR_CREDENTIALS.email);
-      setPassword(DEMO_MENTOR_CREDENTIALS.password);
-      const authenticated = await login(
-        DEMO_MENTOR_CREDENTIALS.email,
-        DEMO_MENTOR_CREDENTIALS.password
-      );
-      showToast(`Bem-vinda, ${authenticated.name.split(' ')[0]}`, {
-        description: 'Acesso Super Admin / Mentor liberado com Torre do Mentor.',
-        variant: 'success',
-      });
-    } catch (err) {
-      setErrorMessage(
-        err instanceof Error ? err.message : 'Não foi possível entrar como Mentor / Super Admin.'
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,30 +196,10 @@ export function LoginPage() {
             </button>
           </form>
 
-          {/* Two discrete quick-validation test buttons */}
-          <div className="mt-7 pt-6 border-t border-slate-200 space-y-2.5">
-            <p className="text-xs font-medium text-slate-400">Atalhos rápidos de validação</p>
-
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleSimulateFirstAccess}
-              className="w-full min-h-[42px] px-4 py-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 hover:border-slate-300 disabled:opacity-60 text-slate-700 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-            >
-              <KeyRound className="w-3.5 h-3.5 text-amber-600 shrink-0" aria-hidden="true" />
-              Simular 1º Acesso (Cliente Buffet)
-            </button>
-
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={handleEnterAsMentor}
-              className="w-full min-h-[42px] px-4 py-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 disabled:opacity-60 text-slate-700 text-xs font-medium flex items-center justify-center gap-2 transition-colors"
-            >
-              <ShieldCheck className="w-3.5 h-3.5 text-zinc-800 shrink-0" aria-hidden="true" />
-              Entrar como Mentor / Super Admin
-            </button>
-          </div>
+          <p className="mt-7 pt-5 border-t border-slate-100 text-xs text-slate-400 text-center leading-relaxed">
+            Acesso protegido por isolamento multi-tenant. Em caso de dúvidas, contate{' '}
+            <span className="text-slate-600 font-medium">{BRAND_CONFIG.supportEmail}</span>.
+          </p>
         </div>
       </main>
     </div>

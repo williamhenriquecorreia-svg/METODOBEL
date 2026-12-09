@@ -1,4 +1,5 @@
 import { BRAND_CONFIG } from '../config/brand';
+import type { FinancialCharge } from '../modules/financeiro/types';
 import type {
   AddonModuleId,
   Client,
@@ -9,16 +10,7 @@ import type {
   SubscriptionState,
   UpcomingEventItem,
 } from '../types';
-import { formatDateBR, getCompanyDisplayName } from './formatters';
-
-function hashString(input: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < input.length; i++) {
-    hash ^= input.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  return Math.abs(hash);
-}
+import { formatDateBR } from './formatters';
 
 export function isModuleUnlocked(
   moduleId: AddonModuleId,
@@ -39,11 +31,24 @@ export function filterRecordsByCompany<T extends { companyId: string }>(
   return records.filter((item) => item.companyId === companyId);
 }
 
+function mapMethodLabel(method: FinancialCharge['method']): ReceivableItem['method'] {
+  if (method === 'BOLETO') return 'Boleto';
+  if (method === 'CARTAO') return 'Cartão';
+  return 'Pix';
+}
+
+function mapChargeStatus(status: FinancialCharge['status']): ReceivableItem['status'] {
+  if (status === 'PAGO') return 'PAGO';
+  if (status === 'VENCIDO') return 'ATRASADO';
+  return 'A_VENCER';
+}
+
 export function computeDashboardSnapshot(
   company: Company | null,
   mentorshipProgressPercent: number,
   companyEvents: EventItem[] = [],
-  companyClients: Client[] = []
+  companyClients: Client[] = [],
+  companyCharges: FinancialCharge[] = []
 ): DashboardSnapshot {
   const stageLabel =
     mentorshipProgressPercent >= 75
@@ -78,8 +83,8 @@ export function computeDashboardSnapshot(
     (ev) => ev.status === 'CONFIRMADO' || ev.status === 'EM_PRODUCAO' || ev.status === 'CONCLUIDO'
   );
 
-  const seed = hashString(`${company.id}-${getCompanyDisplayName(company)}`);
-  const revenueGrowthPercent = activeEvents.length > 0 ? 11 + (seed % 16) : 0;
+  // Never fabricate growth percentages; real growth requires historical month-over-month comparisons
+  const revenueGrowthPercent = 0;
 
   const monthlyRevenue =
     closedEvents.length > 0
@@ -101,28 +106,25 @@ export function computeDashboardSnapshot(
     ? `Próximo em ${formatDateBR(nextEvent.date)}`
     : 'Nenhum evento agendado';
 
-  const receivables: ReceivableItem[] = activeEvents.slice(0, 3).map((ev, idx) => {
-    const installmentAmount = Math.round((ev.estimatedValue * (idx === 0 ? 0.35 : 0.4)) * 100) / 100;
-    const status: ReceivableItem['status'] =
-      ev.status === 'CONCLUIDO'
-        ? 'PAGO'
-        : idx === 1 && ev.status === 'ORCAMENTO'
-          ? 'ATRASADO'
-          : 'A_VENCER';
-    return {
-      id: `rec-${ev.id}`,
-      description: `${idx === 0 ? 'Parcela 2/3' : idx === 1 ? 'Sinal 40%' : 'Quitação'} · ${ev.title}`,
-      dueDate: formatDateBR(ev.date),
-      amount: installmentAmount,
-      method: idx === 1 ? 'Boleto' : 'Pix',
-      status,
-    };
-  });
+  // Compute receivables strictly from real FinancialCharge records (zero fabricated installments)
+  const activeCharges = companyCharges
+    .filter((ch) => ch.status !== 'CANCELADO')
+    .sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 
-  const receivablesTotal = receivables
-    .filter((r) => r.status !== 'PAGO')
-    .reduce((sum, r) => sum + r.amount, 0);
-  const receivablesOverdueCount = receivables.filter((r) => r.status === 'ATRASADO').length;
+  const receivables: ReceivableItem[] = activeCharges.slice(0, 5).map((ch) => ({
+    id: ch.id,
+    description: ch.description,
+    dueDate: formatDateBR(ch.dueDate),
+    amount: ch.grossAmount,
+    method: mapMethodLabel(ch.method),
+    status: mapChargeStatus(ch.status),
+  }));
+
+  const receivablesTotal = activeCharges
+    .filter((ch) => ch.status !== 'PAGO')
+    .reduce((sum, ch) => sum + ch.grossAmount, 0);
+
+  const receivablesOverdueCount = activeCharges.filter((ch) => ch.status === 'VENCIDO').length;
 
   return {
     monthlyRevenue,

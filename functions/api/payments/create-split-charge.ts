@@ -2,7 +2,6 @@ import { bootstrapDatabase } from '../_lib/bootstrap';
 import { generateSecureToken, requireAuth } from '../_lib/crypto';
 import {
   errorJsonResponse,
-  isAdminRole,
   jsonResponse,
   optionsResponse,
   requireDatabase,
@@ -45,6 +44,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/payments/create-split-charge
  * Authenticated server-side BuffeTech Pay proxy.
+ * Enforces strict multi-tenant isolation: `tenant_id` is extracted EXCLUSIVELY from the
+ * verified JWT payload (`auth.claims.tenant_id`), never from request body or query params.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -56,6 +57,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   if (!auth.ok) {
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
+
+  // Authoritative tenant_id comes strictly from verified JWT claims
+  const authoritativeTenantId = auth.claims.tenant_id;
 
   let body: {
     companyId?: unknown;
@@ -122,20 +126,37 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  // Enforce tenant ownership in D1 before touching external gateway
+  // Strict tenant isolation: company MUST belong to the authenticated JWT's tenant_id
   const ownedCompany = await dbCheck.db
-    .prepare(`SELECT id FROM companies WHERE id = ? AND owner_id = ? LIMIT 1`)
-    .bind(companyId, auth.claims.sub)
-    .first<{ id: string }>();
+    .prepare(`SELECT id, tenant_id FROM companies WHERE id = ? AND tenant_id = ? LIMIT 1`)
+    .bind(companyId, authoritativeTenantId)
+    .first<{ id: string; tenant_id: string }>();
 
-  if (!ownedCompany && !isAdminRole(auth.claims.role)) {
+  if (!ownedCompany) {
     return errorJsonResponse(
-      'Empresa não encontrada ou sem permissão para emitir cobranças.',
+      'Empresa não encontrada neste tenant ou sem permissão para emitir cobranças.',
       'FORBIDDEN_COMPANY',
       403,
       request,
       env
     );
+  }
+
+  // If clientId is provided, verify it also belongs to the same tenant
+  if (clientId) {
+    const ownedClient = await dbCheck.db
+      .prepare(`SELECT id FROM clients WHERE id = ? AND tenant_id = ? LIMIT 1`)
+      .bind(clientId, authoritativeTenantId)
+      .first<{ id: string }>();
+    if (!ownedClient) {
+      return errorJsonResponse(
+        'Cliente não encontrado neste tenant.',
+        'FORBIDDEN_CLIENT',
+        403,
+        request,
+        env
+      );
+    }
   }
 
   const providerRaw = (env.PAYMENT_GATEWAY_PROVIDER || 'asaas').toLowerCase();
@@ -182,7 +203,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     value: roundedGross,
     dueDate,
     description: description || `Cobrança BuffeTech Pay · ${customerName}`,
-    externalReference: `buffetech:${companyId}`,
+    externalReference: `buffetech:${authoritativeTenantId}:${companyId}`,
     split: splitRecipients,
   };
 
@@ -226,13 +247,14 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     await dbCheck.db
       .prepare(
         `INSERT INTO charges (
-           id, owner_id, company_id, event_id, client_id, description,
+           id, tenant_id, owner_id, company_id, event_id, client_id, description,
            amount_gross, split_fee, amount_net, method, due_date, status,
            gateway_charge_id, payment_link, pix_copy_paste, boleto_barcode
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDENTE', ?, ?, ?, ?)`
       )
       .bind(
         chargeId,
+        authoritativeTenantId,
         auth.claims.sub,
         companyId,
         eventId,
@@ -255,6 +277,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     {
       ok: true,
       id: chargeId,
+      tenantId: authoritativeTenantId,
       gatewayChargeId,
       provider: provider.toUpperCase(),
       status: 'PENDING',

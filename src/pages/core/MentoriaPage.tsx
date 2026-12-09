@@ -282,44 +282,56 @@ export function MentoriaPage() {
           </div>
 
           <div className="divide-y divide-slate-100">
-            {SEED_MENTOR_MEETINGS.map((meeting) => (
-              <div key={meeting.id} className="p-6 space-y-3">
-                <div className="flex items-center justify-between gap-2 text-xs text-amber-700 font-medium">
-                  <span>{meeting.format}</span>
-                  <span className="text-slate-500 font-normal">{meeting.mentorName}</span>
-                </div>
-                <h3 className="text-sm font-semibold text-slate-900 leading-snug">
-                  {meeting.title}
-                </h3>
-                <p className="text-xs text-slate-600 leading-relaxed">{meeting.topic}</p>
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <div className="flex items-center gap-3 text-xs text-slate-500">
-                    <span className="inline-flex items-center gap-1">
-                      <Calendar className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                      {meeting.dateLabel}
-                    </span>
-                    <span className="inline-flex items-center gap-1 font-mono tabular-nums">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
-                      {meeting.timeLabel}
-                    </span>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() =>
-                      showToast('Presença confirmada no encontro', {
-                        description: `Lembrete agendado para ${meeting.dateLabel}, ${meeting.timeLabel}.`,
-                        variant: 'success',
-                      })
-                    }
-                    className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-amber-500 hover:text-amber-700 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
-                  >
-                    <Video className="w-3.5 h-3.5" aria-hidden="true" />
-                    Confirmar presença
-                  </button>
-                </div>
+            {SEED_MENTOR_MEETINGS.length === 0 ? (
+              <div className="p-8 text-center">
+                <Calendar className="w-6 h-6 text-slate-300 mx-auto" aria-hidden="true" />
+                <p className="text-sm font-medium text-slate-700 mt-3">
+                  Nenhum encontro ao vivo agendado
+                </p>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Quando novas sessões ao vivo forem publicadas pela mentoria, elas aparecerão aqui.
+                </p>
               </div>
-            ))}
+            ) : (
+              SEED_MENTOR_MEETINGS.map((meeting) => (
+                <div key={meeting.id} className="p-6 space-y-3">
+                  <div className="flex items-center justify-between gap-2 text-xs text-amber-700 font-medium">
+                    <span>{meeting.format}</span>
+                    <span className="text-slate-500 font-normal">{meeting.mentorName}</span>
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-900 leading-snug">
+                    {meeting.title}
+                  </h3>
+                  <p className="text-xs text-slate-600 leading-relaxed">{meeting.topic}</p>
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <div className="flex items-center gap-3 text-xs text-slate-500">
+                      <span className="inline-flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        {meeting.dateLabel}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                        <Clock className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />
+                        {meeting.timeLabel}
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        showToast('Presença confirmada no encontro', {
+                          description: `Lembrete agendado para ${meeting.dateLabel}, ${meeting.timeLabel}.`,
+                          variant: 'success',
+                        })
+                      }
+                      className="h-9 px-3.5 rounded-lg border border-slate-200 hover:border-amber-500 hover:text-amber-700 text-xs font-semibold text-slate-700 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                    >
+                      <Video className="w-3.5 h-3.5" aria-hidden="true" />
+                      Confirmar presença
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
           </div>
         </section>
       </div>

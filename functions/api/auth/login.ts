@@ -16,6 +16,7 @@ import {
 
 interface UserRow {
   id: string;
+  tenant_id: string;
   name: string;
   email: string;
   password_hash: string;
@@ -24,6 +25,7 @@ interface UserRow {
   active_modules_json: string;
   subscription_status: string;
   plan_name: string;
+  token_version: number;
   created_at: string;
 }
 
@@ -46,7 +48,8 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 
   const user = await dbCheck.db
     .prepare(
-      `SELECT id, name, email, role, must_change_password, active_modules_json, subscription_status, plan_name, created_at
+      `SELECT id, tenant_id, name, email, role, must_change_password, active_modules_json,
+              subscription_status, plan_name, token_version, created_at
        FROM users WHERE id = ? LIMIT 1`
     )
     .bind(auth.claims.sub)
@@ -66,10 +69,10 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     );
   }
 
-  const appRole = normalizeUserRole(user.role);
+  const appRole = normalizeUserRole(user.role, user.email);
   const enabledAddons = parseActiveModulesToAddonMap(
     user.active_modules_json,
-    isAdminRole(user.role)
+    isAdminRole(user.role, user.email)
   );
 
   return jsonResponse(
@@ -77,6 +80,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
       ok: true,
       user: {
         id: user.id,
+        tenantId: user.tenant_id,
         name: user.name,
         email: user.email,
         role: appRole,
@@ -96,7 +100,8 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 });
 
 /**
- * POST /api/auth/login — Auto-bootstraps D1 if needed, authenticates user using PBKDF2, and issues HS256 JWT.
+ * POST /api/auth/login — Auto-bootstraps D1 if needed, authenticates user using PBKDF2,
+ * and issues HS256 JWT containing authoritative `tenant_id`, `role`, and `token_version`.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -137,7 +142,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const user = await dbCheck.db
     .prepare(
-      `SELECT id, name, email, password_hash, role, must_change_password, active_modules_json, subscription_status, plan_name, created_at
+      `SELECT id, tenant_id, name, email, password_hash, role, must_change_password,
+              active_modules_json, subscription_status, plan_name, token_version, created_at
        FROM users WHERE email = ? LIMIT 1`
     )
     .bind(email)
@@ -174,18 +180,20 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  const appRole = normalizeUserRole(user.role);
+  const appRole = normalizeUserRole(user.role, user.email);
   const enabledAddons = parseActiveModulesToAddonMap(
     user.active_modules_json,
-    isAdminRole(user.role)
+    isAdminRole(user.role, user.email)
   );
 
   const token = await signJwt(
     {
       sub: user.id,
+      tenant_id: user.tenant_id,
       email: user.email,
       role: appRole,
       name: user.name,
+      token_version: Number(user.token_version ?? 1),
     },
     jwtSecret
   );
@@ -196,6 +204,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       token,
       user: {
         id: user.id,
+        tenantId: user.tenant_id,
         name: user.name,
         email: user.email,
         role: appRole,

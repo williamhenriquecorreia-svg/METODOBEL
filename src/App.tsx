@@ -11,6 +11,7 @@ import { BRAND_CONFIG } from './config/brand';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { WorkspaceProvider, useWorkspace } from './contexts/WorkspaceContext';
+import { isAdminRole } from './types';
 import { AcervoModule } from './modules/acervo/AcervoModule';
 import { TorreMentorModule } from './modules/admin-mentor/TorreMentorModule';
 import { ComercialModule } from './modules/comercial/ComercialModule';
@@ -102,7 +103,7 @@ function WorkspaceRouter() {
       case 'acervo':
         return <AcervoModule />;
       case 'torre-mentor':
-        return user.role === 'MENTOR_ADMIN' ? <TorreMentorModule /> : <DashboardPage />;
+        return isAdminRole(user.role, user.email) ? <TorreMentorModule /> : <DashboardPage />;
       default:
         return <DashboardPage />;
     }

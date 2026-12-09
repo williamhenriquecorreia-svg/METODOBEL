@@ -8,139 +8,19 @@ import type {
 } from '../modules/equipe/types';
 import { financeService } from './financeService';
 
-const STORAGE_KEY = 'metodo_bel_equipe_v1';
+const STORAGE_KEY = 'buffetech_equipe_v2';
+const LEGACY_STORAGE_KEY = 'metodo_bel_equipe_v1';
 
 interface EquipeDb {
   freelancers: FreelancerProfile[];
   assignments: EventCrewAssignment[];
 }
 
-function seedCompanyEquipe(companyId: string): EquipeDb {
-  const now = new Date().toISOString();
-  const isModel2 = companyId.includes('-2');
-  const isMentorSeed = companyId === 'comp-mentor-1' || companyId === 'comp-mentor-2';
-  const isDemoSeed = companyId.startsWith('demo-');
-  const firstEventId = isMentorSeed ? 'ev-1' : isDemoSeed ? 'demo-ev-1' : `${companyId}-ev-1`;
-  const secondEventId = isMentorSeed ? 'ev-2' : isDemoSeed ? 'demo-ev-2' : `${companyId}-ev-2`;
-
-  const freelancers: FreelancerProfile[] = [
-    {
-      id: `fr-${companyId}-1`,
-      companyId,
-      name: isModel2 ? 'Henrique Bastos' : 'Rodrigo Alencar',
-      role: 'Maitre',
-      whatsapp: '(11) 99123-4410',
-      dailyRate: 380,
-      pixKey: 'rodrigo.maitre@pix.com.br',
-      rating: 5,
-      notes: 'Liderança de salão e cronograma de jantar empratado.',
-      createdAt: now,
-    },
-    {
-      id: `fr-${companyId}-2`,
-      companyId,
-      name: 'Camila Ferreira',
-      role: 'Garçom',
-      whatsapp: '(11) 98451-2209',
-      dailyRate: 220,
-      pixKey: '11984512209',
-      rating: 5,
-      notes: 'Experiência em serviço franco-americano.',
-      createdAt: now,
-    },
-    {
-      id: `fr-${companyId}-3`,
-      companyId,
-      name: 'Marcos Vinícius Dias',
-      role: 'Cozinheiro',
-      whatsapp: '(11) 97234-8812',
-      dailyRate: 340,
-      pixKey: 'marcos.chef@pix.com.br',
-      rating: 5,
-      notes: 'Praça quente, carnes nobres e finalização.',
-      createdAt: now,
-    },
-    {
-      id: `fr-${companyId}-4`,
-      companyId,
-      name: 'Juliana Ribeiro',
-      role: 'Bartender',
-      whatsapp: '(11) 96331-7750',
-      dailyRate: 300,
-      pixKey: 'juliana.drinks@pix.com.br',
-      rating: 4,
-      notes: 'Coquetelaria clássica e drinks autorais.',
-      createdAt: now,
-    },
-    {
-      id: `fr-${companyId}-5`,
-      companyId,
-      name: 'Luciana Prado',
-      role: 'Copeiro',
-      whatsapp: '(11) 95510-3344',
-      dailyRate: 195,
-      pixKey: '11955103344',
-      rating: 5,
-      createdAt: now,
-    },
-  ];
-
-  const assignments: EventCrewAssignment[] = [
-    {
-      id: `asg-${companyId}-1`,
-      companyId,
-      eventId: firstEventId,
-      freelancerId: freelancers[0].id,
-      role: 'Maitre',
-      arrivalTime: '15:30',
-      dailyRate: 380,
-      status: 'CONFIRMADO',
-      postedToFinance: false,
-      createdAt: now,
-    },
-    {
-      id: `asg-${companyId}-2`,
-      companyId,
-      eventId: firstEventId,
-      freelancerId: freelancers[1].id,
-      role: 'Garçom',
-      arrivalTime: '16:30',
-      dailyRate: 220,
-      status: 'PRESENTE',
-      postedToFinance: false,
-      createdAt: now,
-    },
-    {
-      id: `asg-${companyId}-3`,
-      companyId,
-      eventId: firstEventId,
-      freelancerId: freelancers[2].id,
-      role: 'Cozinheiro',
-      arrivalTime: '14:30',
-      dailyRate: 340,
-      status: 'CONVIDADO',
-      postedToFinance: false,
-      createdAt: now,
-    },
-    {
-      id: `asg-${companyId}-4`,
-      companyId,
-      eventId: secondEventId,
-      freelancerId: freelancers[3].id,
-      role: 'Bartender',
-      arrivalTime: '17:00',
-      dailyRate: 300,
-      status: 'CONFIRMADO',
-      postedToFinance: false,
-      createdAt: now,
-    },
-  ];
-
-  return { freelancers, assignments };
-}
-
 function readDb(): EquipeDb {
   try {
+    if (window.localStorage.getItem(LEGACY_STORAGE_KEY)) {
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { freelancers: [], assignments: [] };
     const parsed = JSON.parse(raw) as EquipeDb;
@@ -161,19 +41,7 @@ function writeDb(db: EquipeDb): void {
   }
 }
 
-function ensureCompanySeeded(companyId: string): EquipeDb {
-  const db = readDb();
-  const hasCompany = db.freelancers.some((f) => f.companyId === companyId);
-  if (!hasCompany) {
-    const seeded = seedCompanyEquipe(companyId);
-    db.freelancers = [...seeded.freelancers, ...db.freelancers];
-    db.assignments = [...seeded.assignments, ...db.assignments];
-    writeDb(db);
-  }
-  return db;
-}
-
-const delay = (ms = 35) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const delay = (ms = 25) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export const equipeService = {
   async getCompanyEquipeData(companyId: string): Promise<{
@@ -181,7 +49,7 @@ export const equipeService = {
     assignments: EventCrewAssignment[];
   }> {
     await delay();
-    const db = ensureCompanySeeded(companyId);
+    const db = readDb();
     return {
       freelancers: db.freelancers.filter((f) => f.companyId === companyId).map((f) => ({ ...f })),
       assignments: db.assignments.filter((a) => a.companyId === companyId).map((a) => ({ ...a })),
@@ -202,7 +70,7 @@ export const equipeService = {
     }
   ): Promise<FreelancerProfile> {
     await delay();
-    const db = ensureCompanySeeded(companyId);
+    const db = readDb();
     const now = new Date().toISOString();
 
     if (input.id) {
@@ -257,7 +125,7 @@ export const equipeService = {
     dailyRate: number;
   }): Promise<EventCrewAssignment> {
     await delay();
-    const db = ensureCompanySeeded(input.companyId);
+    const db = readDb();
     const created: EventCrewAssignment = {
       id: `asg-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       companyId: input.companyId,
@@ -308,7 +176,7 @@ export const equipeService = {
     updatedAssignments: EventCrewAssignment[];
   }> {
     await delay();
-    const db = ensureCompanySeeded(input.companyId);
+    const db = readDb();
     const eventAssignments = db.assignments.filter(
       (a) => a.companyId === input.companyId && a.eventId === input.event.id
     );

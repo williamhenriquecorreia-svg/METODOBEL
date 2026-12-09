@@ -1,14 +1,15 @@
 import React, { useState } from 'react';
-import { Building2, KeyRound, RotateCcw, ShieldCheck, Smartphone, UserCheck } from 'lucide-react';
+import { Building2, KeyRound, ShieldCheck, Smartphone } from 'lucide-react';
 import { PWAInstallButton } from '../../components/common/PWAInstallButton';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { getUserRoleLabel } from '../../types';
 import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
 import { validateNewPassword } from '../../utils/validation';
 
 export function ConfiguracoesPage() {
-  const { user, completeFirstAccessPassword, switchDemoRole, resetPlatformDemo } = useAuth();
+  const { user, completeFirstAccessPassword } = useAuth();
   const { activeCompany, subscription, navigate } = useWorkspace();
 
   const [newPassword, setNewPassword] = useState('');
@@ -40,7 +41,7 @@ export function ConfiguracoesPage() {
           Configurações
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          Gerencie credenciais de acesso, contexto do perfil e opções do ambiente de validação.
+          Gerencie suas credenciais de acesso, dados da conta e preferências do aplicativo.
         </p>
       </div>
 
@@ -53,27 +54,10 @@ export function ConfiguracoesPage() {
               Dados principais vinculados à sua conta {BRAND_CONFIG.name}.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={async () => {
-              const nextRole = user?.role === 'MENTOR_ADMIN' ? 'CLIENT' : 'MENTOR_ADMIN';
-              await switchDemoRole(nextRole);
-              navigate(nextRole === 'MENTOR_ADMIN' ? 'torre-mentor' : 'dashboard', { force: true });
-            }}
-            className="h-10 px-4 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 inline-flex items-center gap-2 transition-colors whitespace-nowrap self-start sm:self-auto"
-          >
-            {user?.role === 'MENTOR_ADMIN' ? (
-              <>
-                <UserCheck className="w-4 h-4 text-amber-600" aria-hidden="true" />
-                Alternar para Cliente (Buffet)
-              </>
-            ) : (
-              <>
-                <ShieldCheck className="w-4 h-4 text-amber-600" aria-hidden="true" />
-                Alternar para Super Admin / Mentor
-              </>
-            )}
-          </button>
+          <span className="h-9 px-3.5 rounded-lg border border-amber-200 bg-amber-50 text-xs font-semibold text-amber-800 inline-flex items-center gap-2 self-start sm:self-auto">
+            <ShieldCheck className="w-4 h-4 text-amber-600" aria-hidden="true" />
+            {getUserRoleLabel(user?.role, user?.email)}
+          </span>
         </div>
 
         <dl className="grid grid-cols-1 sm:grid-cols-3 gap-5 text-sm">
@@ -205,27 +189,6 @@ export function ConfiguracoesPage() {
         <div className="shrink-0">
           <PWAInstallButton />
         </div>
-      </section>
-
-      {/* Demo Reset Control */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-sm font-semibold text-slate-900">
-            Restaurar dados iniciais de simulação
-          </h2>
-          <p className="text-xs text-slate-500 mt-1 max-w-xl leading-relaxed">
-            Reinicia o banco local simulado (localStorage) para testar novamente o fluxo completo de
-            1º acesso com senha provisória e cadastro inicial de PF/PJ.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={resetPlatformDemo}
-          className="h-10 px-4 rounded-lg border border-slate-300 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap self-start sm:self-auto"
-        >
-          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-          Reiniciar Simulação
-        </button>
       </section>
     </div>
   );

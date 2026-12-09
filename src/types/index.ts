@@ -1,4 +1,35 @@
-export type UserRole = 'CLIENT' | 'MENTOR_ADMIN';
+export type UserRole = 'founder' | 'master_admin' | 'client';
+
+export const FOUNDER_EMAIL = 'willian.correia@buffetech.com.br';
+
+export function normalizeUserRole(role: unknown, email?: string): UserRole {
+  if (typeof email === 'string' && email.trim().toLowerCase() === FOUNDER_EMAIL) {
+    return 'founder';
+  }
+  if (typeof role !== 'string') return 'client';
+  const normalized = role.trim().toLowerCase();
+  if (normalized === 'founder') return 'founder';
+  if (normalized === 'master_admin' || normalized === 'mentor_admin' || normalized === 'admin') {
+    return 'master_admin';
+  }
+  return 'client';
+}
+
+export function isFounderRole(role: unknown, email?: string): boolean {
+  return normalizeUserRole(role, email) === 'founder';
+}
+
+export function isAdminRole(role: unknown, email?: string): boolean {
+  const resolved = normalizeUserRole(role, email);
+  return resolved === 'founder' || resolved === 'master_admin';
+}
+
+export function getUserRoleLabel(role: unknown, email?: string): string {
+  const resolved = normalizeUserRole(role, email);
+  if (resolved === 'founder') return 'Fundador';
+  if (resolved === 'master_admin') return 'Admin Mestre';
+  return 'Dono de Buffet';
+}
 
 export type CompanyType = 'PF' | 'PJ';
 
@@ -28,12 +59,55 @@ export type AppRouteId = CoreRouteId | AddonModuleId | AdminRouteId;
 
 export interface User {
   id: string;
+  tenantId?: string;
   name: string;
   email: string;
   role: UserRole;
   mustChangePassword: boolean;
   avatarUrl?: string;
   createdAt: string;
+}
+
+export interface AdminAccountSummary {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  phone?: string;
+  companyName?: string;
+  mustChangePassword: boolean;
+  subscriptionStatus: string;
+  planName: string;
+  tokenVersion?: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AdminAuditLogEntry {
+  id: string;
+  actorUserId: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  targetUserId?: string | null;
+  targetEmail?: string | null;
+  detail: string;
+  createdAt: string;
+}
+
+export interface SoberaniaSnapshot {
+  founder: {
+    id: string;
+    tenantId: string;
+    name: string;
+    email: string;
+    role: 'founder';
+    createdAt: string;
+  };
+  masterAdmins: AdminAccountSummary[];
+  allAccounts: AdminAccountSummary[];
+  auditLogs: AdminAuditLogEntry[];
 }
 
 export interface Company {
@@ -132,6 +206,8 @@ export interface SubscriptionState {
 
 export interface ClientAccount {
   id: string;
+  tenantId?: string;
+  role?: UserRole;
   ownerName: string;
   email: string;
   companyName: string;

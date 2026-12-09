@@ -12,6 +12,7 @@ import {
   KeyRound,
   Plus,
   Search,
+  ShieldAlert,
   Users,
 } from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
@@ -19,26 +20,29 @@ import { Modal } from '../../components/common/Modal';
 import { MentorDiagnosisPdfTemplate, PdfReportModal } from '../../components/pdf';
 import { StatusBadge } from '../../components/ui';
 import { BRAND_CONFIG } from '../../config/brand';
+import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { financeService } from '../../services/financeService';
 import { ADDON_MODULES, SEED_MENTORSHIP_MODULES, SEED_MENTORSHIP_PLAYBOOKS, SEED_ACTION_PLAN } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
-import type {
-  ActionPlanItem,
-  AddonModuleId,
-  ClientAccount,
-  CompanyType,
-  MentorshipCatalog,
-  MentorshipPlaybook,
-  MentorshipTrackModule,
+import {
+  isFounderRole,
+  type ActionPlanItem,
+  type AddonModuleId,
+  type ClientAccount,
+  type CompanyType,
+  type MentorshipCatalog,
+  type MentorshipPlaybook,
+  type MentorshipTrackModule,
 } from '../../types';
 import { formatCurrencyBRL } from '../../utils/formatters';
 import { type ValidationErrors, validateMentorInviteForm } from '../../utils/validation';
 import { GestorMentoriaTab } from './components/GestorMentoriaTab';
+import { SoberaniaFundadorTab } from './components/SoberaniaFundadorTab';
 import { type PlatformFinanceSnapshot, VisaoExecutivaTab } from './components/VisaoExecutivaTab';
 
-type MentorTabId = 'executiva' | 'assinantes' | 'conteudo';
+type MentorTabId = 'executiva' | 'assinantes' | 'conteudo' | 'soberania';
 
 const ADDON_SHORT_LABELS: Record<AddonModuleId, string> = {
   financeiro: 'Fin',
@@ -61,8 +65,10 @@ const EMPTY_FINANCE: PlatformFinanceSnapshot = {
 };
 
 export function TorreMentorModule() {
+  const { user } = useAuth();
   const { showToast } = useToast();
   const { activeCompany } = useWorkspace();
+  const isFounder = isFounderRole(user?.role, user?.email);
 
   const [activeTab, setActiveTab] = useState<MentorTabId>('executiva');
   const [clients, setClients] = useState<ClientAccount[]>([]);
@@ -276,25 +282,16 @@ export function TorreMentorModule() {
     SUSPENSA: { label: 'Suspensa', tone: 'danger' },
   };
 
-  // Derive inspection indicators for any mentee
+  // Real per-company metrics (never fabricated — starts at 0 until real charges/events exist)
   const computeMenteeMetrics = useCallback(
     (target: ClientAccount) => {
-      const companySnapshot =
-        target.id === 'cli-1'
-          ? financeMetrics.byCompany['comp-demo-1'] || financeMetrics.byCompany['comp-mentor-1']
-          : undefined;
-
-      const tpv = companySnapshot?.tpv ?? target.mrr * 48;
-      const overdue =
-        companySnapshot?.overdueAmount ??
-        (target.subscriptionStatus === 'ATRASADA' ? Math.round(tpv * 0.14) : 0);
-      const margin =
-        companySnapshot?.marginPercent ??
-        Math.min(48, Math.max(18, Math.round(22 + target.mentorshipProgress * 0.28)));
-      const eventsCount =
-        target.id === 'cli-1' ? 5 : Math.max(2, Math.round(target.mentorshipProgress / 15));
-
-      return { tpv, overdue, margin, eventsCount };
+      const companySnapshot = financeMetrics.byCompany[target.id];
+      return {
+        tpv: companySnapshot?.tpv ?? 0,
+        overdue: companySnapshot?.overdueAmount ?? 0,
+        margin: companySnapshot?.marginPercent ?? 0,
+        eventsCount: 0,
+      };
     },
     [financeMetrics]
   );
@@ -346,10 +343,23 @@ export function TorreMentorModule() {
         >
           {(
             [
-              { id: 'executiva', label: 'Visão Executiva (SaaS + Fintech)', icon: BarChart3 },
-              { id: 'assinantes', label: 'Assinantes & Módulos', icon: Users },
-              { id: 'conteudo', label: `Gestor da Mentoria ${BRAND_CONFIG.shortName}`, icon: BookOpen },
-            ] as const
+              { id: 'executiva' as const, label: 'Visão Executiva (SaaS + Fintech)', icon: BarChart3 },
+              { id: 'assinantes' as const, label: 'Assinantes & Módulos', icon: Users },
+              {
+                id: 'conteudo' as const,
+                label: `Gestor da Mentoria ${BRAND_CONFIG.shortName}`,
+                icon: BookOpen,
+              },
+              ...(isFounder
+                ? [
+                    {
+                      id: 'soberania' as const,
+                      label: 'Soberania do Fundador',
+                      icon: ShieldAlert,
+                    },
+                  ]
+                : []),
+            ]
           ).map((tab) => {
             const Icon = tab.icon;
             const active = activeTab === tab.id;
@@ -362,8 +372,12 @@ export function TorreMentorModule() {
                 onClick={() => setActiveTab(tab.id)}
                 className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
+                    ? tab.id === 'soberania'
+                      ? 'bg-zinc-950 text-amber-400 shadow-xs'
+                      : 'bg-white text-slate-900 shadow-xs'
+                    : tab.id === 'soberania'
+                      ? 'text-amber-800 hover:text-zinc-950'
+                      : 'text-slate-600 hover:text-slate-900'
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -374,7 +388,9 @@ export function TorreMentorModule() {
         </div>
       </div>
 
-      {loading ? (
+      {activeTab === 'soberania' && isFounder ? (
+        <SoberaniaFundadorTab />
+      ) : loading ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-4">
           {[1, 2, 3].map((row) => (
             <div key={row} className="h-12 bg-slate-100 rounded-lg" />
@@ -806,8 +822,8 @@ export function TorreMentorModule() {
       {/* Generate New Access Modal */}
       <Modal
         open={inviteModalOpen}
-        title="Gerar Novo Acesso Inicial (Integração Site)"
-        description="Simula o provisionamento automático após compra no site externo. O cliente receberá uma senha provisória e passará por troca de senha + onboarding."
+        title="Provisionar Novo Cliente"
+        description="Cria um novo tenant totalmente limpo e isolado com senha provisória. No primeiro acesso, o cliente definirá sua senha pessoal e cadastrará sua empresa PF/PJ."
         onClose={() => setInviteModalOpen(false)}
       >
         {generatedAccess ? (

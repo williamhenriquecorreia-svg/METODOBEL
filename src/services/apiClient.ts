@@ -1,4 +1,4 @@
-import type { AddonModuleId, User } from '../types';
+import type { AddonModuleId, SoberaniaSnapshot, User, UserRole } from '../types';
 import type {
   CommercialProposal,
   GuestKind,
@@ -16,7 +16,7 @@ import type { PaymentMethod } from '../modules/financeiro/types';
  *
  * - When `VITE_API_BASE_URL` is configured (e.g. "/api" on Cloudflare Pages),
  *   requests are sent to the Cloudflare Pages Functions backed by D1 SQLite.
- * - When `VITE_API_BASE_URL` is empty/unset (AI Studio preview or static demo),
+ * - When `VITE_API_BASE_URL` is empty/unset (AI Studio preview or offline mode),
  *   all services automatically fall back to localStorage without breaking any screen.
  * - Bearer JWT tokens are kept strictly in JavaScript memory (never written to localStorage).
  */
@@ -170,6 +170,24 @@ export interface CloudflareSplitChargeResponse {
   boletoBarcode?: string;
 }
 
+export interface RemoteAdminUser {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  phone: string;
+  companyName: string;
+  companyType: 'PF' | 'PJ';
+  cityState: string;
+  mustChangePassword: boolean;
+  subscriptionStatus: string;
+  planName: string;
+  enabledAddons: Record<AddonModuleId, boolean>;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const apiClient = {
   isConfigured: isCloudflareApiConfigured,
   getMode: getBackendMode,
@@ -222,6 +240,81 @@ export const apiClient = {
       setAuthToken(res.token);
     }
     return res.user;
+  },
+
+  async listAdminUsers(): Promise<RemoteAdminUser[]> {
+    const res = await apiRequest<{ ok: boolean; users: RemoteAdminUser[] }>('/admin/users', {
+      method: 'GET',
+    });
+    return res.users || [];
+  },
+
+  async createAdminUser(payload: {
+    name: string;
+    email: string;
+    phone?: string;
+    companyName?: string;
+    companyType?: 'PF' | 'PJ';
+    cityState?: string;
+    planName?: string;
+    planModules?: AddonModuleId[];
+    role?: 'client' | 'master_admin';
+  }): Promise<{ user: RemoteAdminUser; provisionalPassword: string }> {
+    return apiRequest<{ user: RemoteAdminUser; provisionalPassword: string }>('/admin/users', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async updateAdminUser(payload: {
+    userId: string;
+    subscriptionStatus?: string;
+    enabledAddons?: Record<AddonModuleId, boolean>;
+    role?: 'client' | 'master_admin';
+    name?: string;
+  }): Promise<{ user: RemoteAdminUser }> {
+    return apiRequest<{ user: RemoteAdminUser }>('/admin/users', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  async deleteAdminUser(userId: string): Promise<{ deleted: boolean; userId: string }> {
+    return apiRequest<{ deleted: boolean; userId: string }>(
+      `/admin/users?userId=${encodeURIComponent(userId)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  async getFounderSovereignty(): Promise<SoberaniaSnapshot> {
+    return apiRequest<SoberaniaSnapshot>('/admin/sovereignty', { method: 'GET' });
+  },
+
+  async postFounderSovereigntyAction(payload: {
+    action:
+      | 'CREATE_MASTER_ADMIN'
+      | 'TOGGLE_MASTER_STATUS'
+      | 'DELETE_MASTER_ADMIN'
+      | 'EMERGENCY_LOCK'
+      | 'EMERGENCY_RECOVER';
+    name?: string;
+    email?: string;
+    phone?: string;
+    targetUserId?: string;
+  }): Promise<{
+    ok: boolean;
+    action: string;
+    userId?: string;
+    targetUserId?: string;
+    provisionalPassword?: string;
+    recoveryPassword?: string;
+    subscriptionStatus?: string;
+    deleted?: boolean;
+  }> {
+    return apiRequest('/admin/sovereignty', {
+      method: 'POST',
+      body: payload,
+    });
   },
 
   async getPublicProposal(token: string): Promise<CommercialProposal | null> {

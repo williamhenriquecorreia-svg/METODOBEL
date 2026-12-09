@@ -1,0 +1,527 @@
+import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
+import {
+  generateProvisionalPassword,
+  generateSecureToken,
+  hashPassword,
+  requireAuth,
+} from '../_lib/crypto';
+import {
+  errorJsonResponse,
+  guardFounderImmutability,
+  isAdminRole,
+  isFounderRole,
+  jsonResponse,
+  normalizeUserRole,
+  optionsResponse,
+  parseActiveModulesToAddonMap,
+  requireDatabase,
+  safeHandler,
+  type DbUserRole,
+  type Env,
+  type PagesFunction,
+} from '../_lib/types';
+
+interface AdminUserRow {
+  id: string;
+  tenant_id: string;
+  name: string;
+  email: string;
+  role: DbUserRole;
+  phone: string | null;
+  company_name: string | null;
+  company_type: string | null;
+  city_state: string | null;
+  must_change_password: number;
+  active_modules_json: string;
+  subscription_status: string;
+  plan_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+const ALLOWED_STATUSES = [
+  'ATIVA',
+  'TRIAL',
+  'ATRASADA',
+  'SUSPENSA',
+  'PENDENTE_PRIMEIRO_ACESSO',
+  'CANCELADA',
+] as const;
+
+export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
+  optionsResponse(request, env);
+
+async function resolveAdminActor(request: Request, env: Env) {
+  const dbCheck = requireDatabase(env, request);
+  if (!dbCheck.ok) return { ok: false as const, response: dbCheck.response };
+
+  await bootstrapDatabase(dbCheck.db, env);
+
+  const auth = await requireAuth(request, env);
+  if (!auth.ok) {
+    return {
+      ok: false as const,
+      response: errorJsonResponse(auth.error, auth.code, auth.status, request, env),
+    };
+  }
+
+  const actor = await dbCheck.db
+    .prepare(`SELECT id, email, role, name, tenant_id FROM users WHERE id = ? LIMIT 1`)
+    .bind(auth.claims.sub)
+    .first<{ id: string; email: string; role: DbUserRole; name: string; tenant_id: string }>();
+
+  if (!actor || !isAdminRole(actor.role, actor.email)) {
+    return {
+      ok: false as const,
+      response: errorJsonResponse(
+        'Acesso restrito a administradores da plataforma.',
+        'ADMIN_ONLY',
+        403,
+        request,
+        env
+      ),
+    };
+  }
+
+  const actorRole = normalizeUserRole(actor.role, actor.email);
+  return { ok: true as const, db: dbCheck.db, actor, actorRole };
+}
+
+function serializeAccount(row: AdminUserRow) {
+  const role = normalizeUserRole(row.role, row.email);
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    name: row.name,
+    email: row.email,
+    role,
+    phone: row.phone || '',
+    companyName: row.company_name || '',
+    companyType: row.company_type === 'PF' ? 'PF' : 'PJ',
+    cityState: row.city_state || '',
+    mustChangePassword: Boolean(row.must_change_password),
+    subscriptionStatus: row.subscription_status,
+    planName: row.plan_name,
+    enabledAddons: parseActiveModulesToAddonMap(
+      row.active_modules_json,
+      isAdminRole(row.role, row.email)
+    ),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+/**
+ * GET /api/admin/users
+ * Lists managed client accounts (and admin accounts when caller is `founder`).
+ */
+export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const resolved = await resolveAdminActor(request, env);
+  if (!resolved.ok) return resolved.response;
+
+  const { db, actorRole } = resolved;
+  const rows = await db
+    .prepare(
+      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
+              must_change_password, active_modules_json, subscription_status, plan_name,
+              created_at, updated_at
+       FROM users
+       ORDER BY created_at DESC`
+    )
+    .all<AdminUserRow>();
+
+  const all = (rows.results || []).map(serializeAccount);
+  const visible =
+    actorRole === 'founder' ? all : all.filter((account) => account.role === 'client');
+
+  return jsonResponse({ ok: true, users: visible }, 200, request, env);
+});
+
+/**
+ * POST /api/admin/users
+ * Provisions a new `client` account with a unique `tenant_id` and zero pre-populated data.
+ * Only `founder` can create a `master_admin` account.
+ */
+export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const resolved = await resolveAdminActor(request, env);
+  if (!resolved.ok) return resolved.response;
+
+  const { db, actor, actorRole } = resolved;
+
+  let body: {
+    name?: unknown;
+    email?: unknown;
+    phone?: unknown;
+    companyName?: unknown;
+    companyType?: unknown;
+    cityState?: unknown;
+    planName?: unknown;
+    planModules?: unknown;
+    role?: unknown;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
+  }
+
+  const name = typeof body.name === 'string' ? body.name.trim() : '';
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : null;
+  const companyName =
+    typeof body.companyName === 'string' && body.companyName.trim()
+      ? body.companyName.trim().slice(0, 120)
+      : null;
+  const companyType = body.companyType === 'PF' ? 'PF' : 'PJ';
+  const cityState =
+    typeof body.cityState === 'string' && body.cityState.trim()
+      ? body.cityState.trim().slice(0, 80)
+      : null;
+
+  const requestedRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'client';
+  if (requestedRole === 'founder') {
+    return errorJsonResponse(
+      'Não é permitido criar novas contas com cargo founder.',
+      'FOUNDER_ROLE_LOCKED',
+      403,
+      request,
+      env
+    );
+  }
+  if (requestedRole === 'master_admin' && actorRole !== 'founder') {
+    return errorJsonResponse(
+      'Apenas o Fundador pode criar contas de Admin Mestre (master_admin).',
+      'ONLY_FOUNDER_CAN_CREATE_MASTER_ADMIN',
+      403,
+      request,
+      env
+    );
+  }
+  const targetRole: 'client' | 'master_admin' =
+    requestedRole === 'master_admin' ? 'master_admin' : 'client';
+
+  if (name.length < 2 || name.length > 120) {
+    return errorJsonResponse('Nome inválido.', 'INVALID_NAME', 400, request, env);
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return errorJsonResponse('E-mail inválido.', 'INVALID_EMAIL', 400, request, env);
+  }
+
+  const existing = await db
+    .prepare('SELECT id FROM users WHERE email = ? LIMIT 1')
+    .bind(email)
+    .first<{ id: string }>();
+
+  if (existing) {
+    return errorJsonResponse(
+      'Já existe uma conta cadastrada com este e-mail.',
+      'USER_ALREADY_EXISTS',
+      409,
+      request,
+      env
+    );
+  }
+
+  const userId = generateSecureToken('usr', 9);
+  const tenantId = generateSecureToken('tenant', 9);
+  const provisionalPassword = generateProvisionalPassword();
+  const passwordHash = await hashPassword(provisionalPassword);
+  const activeModules = parseActiveModulesToAddonMap(
+    body.planModules,
+    targetRole === 'master_admin'
+  );
+  const planName =
+    typeof body.planName === 'string' && body.planName.trim()
+      ? body.planName.trim().slice(0, 100)
+      : targetRole === 'master_admin'
+      ? 'Admin Mestre BuffeTech'
+      : 'Plano Aceleração BuffeTech';
+
+  await db
+    .prepare(
+      `INSERT INTO users (
+         id, tenant_id, name, email, password_hash, role, phone,
+         company_name, company_type, city_state,
+         must_change_password, active_modules_json, subscription_status, plan_name, token_version
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
+    )
+    .bind(
+      userId,
+      tenantId,
+      name,
+      email,
+      passwordHash,
+      targetRole,
+      phone,
+      companyName,
+      companyType,
+      cityState,
+      JSON.stringify(activeModules),
+      planName
+    )
+    .run();
+
+  await recordAdminAuditLog(db, {
+    actorUserId: actor.id,
+    actorEmail: actor.email,
+    actorRole,
+    action: targetRole === 'master_admin' ? 'CREATE_MASTER_ADMIN' : 'CREATE_CLIENT',
+    targetUserId: userId,
+    targetEmail: email,
+    detail: `Conta ${targetRole} provisionada com tenant isolado (${tenantId}).`,
+  });
+
+  const created = await db
+    .prepare(
+      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
+              must_change_password, active_modules_json, subscription_status, plan_name,
+              created_at, updated_at
+       FROM users WHERE id = ? LIMIT 1`
+    )
+    .bind(userId)
+    .first<AdminUserRow>();
+
+  return jsonResponse(
+    {
+      ok: true,
+      user: created ? serializeAccount(created) : null,
+      provisionalPassword,
+    },
+    201,
+    request,
+    env
+  );
+});
+
+/**
+ * PATCH /api/admin/users
+ * Updates client modules or subscription status.
+ * Double-locks `founder` immutability (HTTP 403) and blocks `master_admin` from editing other admins.
+ */
+export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const resolved = await resolveAdminActor(request, env);
+  if (!resolved.ok) return resolved.response;
+
+  const { db, actor, actorRole } = resolved;
+
+  let body: {
+    userId?: unknown;
+    subscriptionStatus?: unknown;
+    enabledAddons?: unknown;
+    role?: unknown;
+    email?: unknown;
+    password?: unknown;
+    name?: unknown;
+  };
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
+  }
+
+  const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+  if (!userId) {
+    return errorJsonResponse('userId obrigatório.', 'MISSING_USER_ID', 400, request, env);
+  }
+
+  const target = await db
+    .prepare(
+      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
+              must_change_password, active_modules_json, subscription_status, plan_name,
+              created_at, updated_at
+       FROM users WHERE id = ? LIMIT 1`
+    )
+    .bind(userId)
+    .first<AdminUserRow>();
+
+  if (!target) {
+    return errorJsonResponse('Conta não encontrada.', 'USER_NOT_FOUND', 404, request, env);
+  }
+
+  // Garantia do Criador: ANY attempt to modify/suspend/demote/change credentials of a founder returns HTTP 403
+  const founderBlocked = guardFounderImmutability(target, request, env);
+  if (founderBlocked) return founderBlocked;
+
+  const targetRole = normalizeUserRole(target.role, target.email);
+  if (targetRole === 'master_admin' && actorRole !== 'founder') {
+    return errorJsonResponse(
+      'Apenas o Fundador pode editar, suspender ou alterar contas de Admin Mestre.',
+      'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
+      403,
+      request,
+      env
+    );
+  }
+
+  if (typeof body.role === 'string') {
+    if (actorRole !== 'founder') {
+      return errorJsonResponse(
+        'Apenas o Fundador pode alterar cargos de usuários.',
+        'ONLY_FOUNDER_CAN_CHANGE_ROLES',
+        403,
+        request,
+        env
+      );
+    }
+    if (body.role.trim().toLowerCase() === 'founder') {
+      return errorJsonResponse(
+        'O cargo founder é exclusivo do criador da plataforma.',
+        'FOUNDER_ROLE_LOCKED',
+        403,
+        request,
+        env
+      );
+    }
+  }
+
+  const nextStatus =
+    typeof body.subscriptionStatus === 'string' &&
+    ALLOWED_STATUSES.includes(body.subscriptionStatus as (typeof ALLOWED_STATUSES)[number])
+      ? body.subscriptionStatus
+      : target.subscription_status;
+
+  const nextModules =
+    body.enabledAddons && typeof body.enabledAddons === 'object'
+      ? parseActiveModulesToAddonMap(body.enabledAddons, targetRole === 'master_admin')
+      : parseActiveModulesToAddonMap(target.active_modules_json, targetRole === 'master_admin');
+
+  const nextName =
+    typeof body.name === 'string' && body.name.trim().length >= 2
+      ? body.name.trim().slice(0, 120)
+      : target.name;
+
+  const nextRole: 'client' | 'master_admin' =
+    actorRole === 'founder' && typeof body.role === 'string'
+      ? body.role.trim().toLowerCase() === 'master_admin'
+        ? 'master_admin'
+        : 'client'
+      : targetRole === 'master_admin'
+      ? 'master_admin'
+      : 'client';
+
+  const shouldRevokeSessions =
+    nextStatus === 'SUSPENSA' || nextStatus === 'CANCELADA' || nextRole !== targetRole;
+
+  await db
+    .prepare(
+      `UPDATE users
+       SET name = ?,
+           role = ?,
+           subscription_status = ?,
+           active_modules_json = ?,
+           token_version = CASE WHEN ? = 1 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END,
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+       WHERE id = ?`
+    )
+    .bind(
+      nextName,
+      nextRole,
+      nextStatus,
+      JSON.stringify(nextModules),
+      shouldRevokeSessions ? 1 : 0,
+      target.id
+    )
+    .run();
+
+  await recordAdminAuditLog(db, {
+    actorUserId: actor.id,
+    actorEmail: actor.email,
+    actorRole,
+    action: nextStatus !== target.subscription_status ? 'UPDATE_USER_STATUS' : 'UPDATE_USER_MODULES',
+    targetUserId: target.id,
+    targetEmail: target.email,
+    detail: `Status: ${nextStatus} · Cargo: ${nextRole}`,
+  });
+
+  const updated = await db
+    .prepare(
+      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
+              must_change_password, active_modules_json, subscription_status, plan_name,
+              created_at, updated_at
+       FROM users WHERE id = ? LIMIT 1`
+    )
+    .bind(target.id)
+    .first<AdminUserRow>();
+
+  return jsonResponse(
+    { ok: true, user: updated ? serializeAccount(updated) : null },
+    200,
+    request,
+    env
+  );
+});
+
+/**
+ * DELETE /api/admin/users?userId=...
+ * Deletes a non-founder user account.
+ * Double-locks `founder` immutability (HTTP 403) and blocks `master_admin` from deleting other admins.
+ */
+export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+  const resolved = await resolveAdminActor(request, env);
+  if (!resolved.ok) return resolved.response;
+
+  const { db, actor, actorRole } = resolved;
+
+  const url = new URL(request.url);
+  let userId = url.searchParams.get('userId')?.trim() || '';
+  if (!userId) {
+    try {
+      const body = (await request.json()) as { userId?: unknown };
+      userId = typeof body.userId === 'string' ? body.userId.trim() : '';
+    } catch {
+      userId = '';
+    }
+  }
+
+  if (!userId) {
+    return errorJsonResponse('userId obrigatório.', 'MISSING_USER_ID', 400, request, env);
+  }
+
+  const target = await db
+    .prepare(`SELECT id, email, role FROM users WHERE id = ? LIMIT 1`)
+    .bind(userId)
+    .first<{ id: string; email: string; role: DbUserRole }>();
+
+  if (!target) {
+    return errorJsonResponse('Conta não encontrada.', 'USER_NOT_FOUND', 404, request, env);
+  }
+
+  // Garantia do Criador: never allow deleting a founder account
+  const founderBlocked = guardFounderImmutability(target, request, env);
+  if (founderBlocked) return founderBlocked;
+
+  if (target.id === actor.id) {
+    return errorJsonResponse(
+      'Não é permitido excluir a própria conta administrativa.',
+      'CANNOT_DELETE_SELF',
+      403,
+      request,
+      env
+    );
+  }
+
+  const targetRole = normalizeUserRole(target.role, target.email);
+  if (targetRole === 'master_admin' && !isFounderRole(actor.role, actor.email)) {
+    return errorJsonResponse(
+      'Apenas o Fundador pode excluir contas de Admin Mestre.',
+      'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
+      403,
+      request,
+      env
+    );
+  }
+
+  await db.prepare(`DELETE FROM users WHERE id = ?`).bind(target.id).run();
+
+  await recordAdminAuditLog(db, {
+    actorUserId: actor.id,
+    actorEmail: actor.email,
+    actorRole,
+    action: 'DELETE_USER',
+    targetUserId: target.id,
+    targetEmail: target.email,
+    detail: `Conta (${targetRole}) removida permanentemente.`,
+  });
+
+  return jsonResponse({ ok: true, deleted: true, userId: target.id }, 200, request, env);
+});

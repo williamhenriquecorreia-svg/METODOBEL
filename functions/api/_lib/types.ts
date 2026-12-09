@@ -54,20 +54,59 @@ export interface EventContext<E = Env> {
 
 export type PagesFunction<E = Env> = (context: EventContext<E>) => Response | Promise<Response>;
 
-export type DbUserRole = 'CLIENT' | 'MENTOR_ADMIN' | 'admin';
-export type AppUserRole = 'CLIENT' | 'MENTOR_ADMIN';
+export type DbUserRole =
+  | 'founder'
+  | 'master_admin'
+  | 'client'
+  | 'CLIENT'
+  | 'MENTOR_ADMIN'
+  | 'admin';
 
-export function normalizeUserRole(role: unknown): AppUserRole {
-  if (typeof role !== 'string') return 'CLIENT';
-  const normalized = role.trim().toLowerCase();
-  if (normalized === 'admin' || normalized === 'mentor_admin') {
-    return 'MENTOR_ADMIN';
+export type AppUserRole = 'founder' | 'master_admin' | 'client';
+
+export const FOUNDER_EMAIL = 'willian.correia@buffetech.com.br';
+
+export function normalizeUserRole(role: unknown, email?: unknown): AppUserRole {
+  if (typeof email === 'string' && email.trim().toLowerCase() === FOUNDER_EMAIL) {
+    return 'founder';
   }
-  return 'CLIENT';
+  if (typeof role !== 'string') return 'client';
+  const normalized = role.trim().toLowerCase();
+  if (normalized === 'founder') return 'founder';
+  if (normalized === 'master_admin' || normalized === 'mentor_admin' || normalized === 'admin') {
+    return 'master_admin';
+  }
+  return 'client';
 }
 
-export function isAdminRole(role: unknown): boolean {
-  return normalizeUserRole(role) === 'MENTOR_ADMIN';
+export function isFounderRole(role: unknown, email?: unknown): boolean {
+  return normalizeUserRole(role, email) === 'founder';
+}
+
+export function isAdminRole(role: unknown, email?: unknown): boolean {
+  const resolved = normalizeUserRole(role, email);
+  return resolved === 'founder' || resolved === 'master_admin';
+}
+
+/**
+ * Garantia do Criador: blocks any attempt to delete, suspend, demote,
+ * or alter credentials of a `founder` account with HTTP 403 Forbidden.
+ */
+export function guardFounderImmutability(
+  target: { role?: unknown; email?: unknown },
+  request: Request,
+  env: Env
+): Response | null {
+  if (isFounderRole(target.role, target.email)) {
+    return errorJsonResponse(
+      'Operação bloqueada pela Garantia do Criador: contas com cargo founder não podem ser excluídas, desativadas, rebaixadas ou alteradas por esta rota.',
+      'FOUNDER_IMMUTABLE',
+      403,
+      request,
+      env
+    );
+  }
+  return null;
 }
 
 export type AddonModuleId =

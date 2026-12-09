@@ -14,12 +14,14 @@ import {
 
 interface UserPasswordRow {
   id: string;
+  tenant_id: string;
   name: string;
   email: string;
   password_hash: string;
   role: DbUserRole;
   must_change_password: number;
   subscription_status: string;
+  token_version: number;
   created_at: string;
 }
 
@@ -28,8 +30,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 
 /**
  * POST /api/auth/change-password
- * Requires Bearer JWT. Enforces password policy, hashes with Web Crypto PBKDF2-SHA256,
- * clears `must_change_password = 0`, and rotates the session JWT.
+ * Requires Bearer JWT. Only alters the authenticated caller's own password (`auth.claims.sub`),
+ * increments `token_version` to invalidate prior sessions, and rotates the HS256 JWT.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -69,7 +71,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const user = await dbCheck.db
     .prepare(
-      `SELECT id, name, email, password_hash, role, must_change_password, subscription_status, created_at
+      `SELECT id, tenant_id, name, email, password_hash, role, must_change_password,
+              subscription_status, token_version, created_at
        FROM users WHERE id = ? LIMIT 1`
     )
     .bind(auth.claims.sub)
@@ -104,6 +107,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const newHash = await hashPassword(newPassword);
   const nextStatus =
     user.subscription_status === 'PENDENTE_PRIMEIRO_ACESSO' ? 'ATIVA' : user.subscription_status;
+  const nextTokenVersion = Number(user.token_version ?? 1) + 1;
 
   await dbCheck.db
     .prepare(
@@ -111,19 +115,22 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
        SET password_hash = ?,
            must_change_password = 0,
            subscription_status = ?,
+           token_version = ?,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`
     )
-    .bind(newHash, nextStatus, user.id)
+    .bind(newHash, nextStatus, nextTokenVersion, user.id)
     .run();
 
-  const appRole = normalizeUserRole(user.role);
+  const appRole = normalizeUserRole(user.role, user.email);
   const refreshedToken = await signJwt(
     {
       sub: user.id,
+      tenant_id: user.tenant_id,
       email: user.email,
       role: appRole,
       name: user.name,
+      token_version: nextTokenVersion,
     },
     env.JWT_SECRET!.trim()
   );
@@ -134,6 +141,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       token: refreshedToken,
       user: {
         id: user.id,
+        tenantId: user.tenant_id,
         name: user.name,
         email: user.email,
         role: appRole,

@@ -13,6 +13,7 @@ import {
 
 interface ProposalFullRow {
   id: string;
+  tenant_id: string;
   owner_id: string;
   company_id: string;
   code: string | null;
@@ -37,6 +38,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/public/approve-proposal
  * Public endpoint validated strictly by `public_token`.
+ * Propagates `proposal.tenant_id` across all created records (clients, events, charges, contracts).
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request, true);
@@ -86,8 +88,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   if (proposal.status === 'APROVADA') {
     const existingEvent = proposal.approved_event_id
       ? await dbCheck.db
-          .prepare('SELECT id, portal_token FROM events WHERE id = ? LIMIT 1')
-          .bind(proposal.approved_event_id)
+          .prepare('SELECT id, portal_token FROM events WHERE id = ? AND tenant_id = ? LIMIT 1')
+          .bind(proposal.approved_event_id, proposal.tenant_id)
           .first<{ id: string; portal_token: string | null }>()
       : null;
 
@@ -149,6 +151,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const eventId = generateSecureToken('ev', 8);
   const portalToken = generateSecureToken('portal', 10);
   const eventTitle = `${proposal.event_type} ${finalName}`;
+  const tenantId = proposal.tenant_id;
 
   const activeModules = parseActiveModulesToAddonMap(proposal.active_modules_json, false);
 
@@ -169,11 +172,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const statements = [
     dbCheck.db
       .prepare(
-        `INSERT INTO clients (id, owner_id, company_id, name, document, whatsapp, email, notes, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO clients (
+           id, tenant_id, owner_id, company_id, name, document, whatsapp, email, notes, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .bind(
         clientId,
+        tenantId,
         proposal.owner_id,
         proposal.company_id,
         finalName,
@@ -187,12 +192,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     dbCheck.db
       .prepare(
         `INSERT INTO events (
-           id, owner_id, company_id, client_id, title, event_type, event_date,
+           id, tenant_id, owner_id, company_id, client_id, title, event_type, event_date,
            guests_count, location, estimated_value, status, portal_token, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMADO', ?, ?, ?)`
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMADO', ?, ?, ?)`
       )
       .bind(
         eventId,
+        tenantId,
         proposal.owner_id,
         proposal.company_id,
         clientId,
@@ -213,9 +219,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
              approved_at = ?,
              approved_event_id = ?,
              updated_at = ?
-         WHERE id = ? AND public_token = ?`
+         WHERE id = ? AND public_token = ? AND tenant_id = ?`
       )
-      .bind(now, eventId, now, proposal.id, token),
+      .bind(now, eventId, now, proposal.id, token, tenantId),
   ];
 
   let generatedChargeId: string | undefined;
@@ -230,12 +236,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       dbCheck.db
         .prepare(
           `INSERT INTO charges (
-             id, owner_id, company_id, event_id, client_id, description,
+             id, tenant_id, owner_id, company_id, event_id, client_id, description,
              amount_gross, split_fee, amount_net, method, due_date, status, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PIX', ?, 'PENDENTE', ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PIX', ?, 'PENDENTE', ?, ?)`
         )
         .bind(
           generatedChargeId,
+          tenantId,
           proposal.owner_id,
           proposal.company_id,
           eventId,
@@ -261,12 +268,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       dbCheck.db
         .prepare(
           `INSERT INTO contracts (
-             id, owner_id, company_id, event_id, client_id, code, title,
+             id, tenant_id, owner_id, company_id, event_id, client_id, code, title,
              content_html, status, sign_token, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'RASCUNHO', ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'RASCUNHO', ?, ?, ?)`
         )
         .bind(
           generatedContractId,
+          tenantId,
           proposal.owner_id,
           proposal.company_id,
           eventId,

@@ -1,4 +1,3 @@
-import { BRAND_CONFIG } from '../config/brand';
 import {
   calculateDepositAmount,
   calculateProposalTotals,
@@ -27,391 +26,34 @@ import { juridicoService, SYSTEM_CONTRACT_TEMPLATES } from './juridicoService';
 import { storageService } from './storageService';
 import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
-const COMERCIAL_STORAGE_KEY = 'metodo_bel_comercial_state_v1';
-const REFERENCE_DATE_ISO = '2026-12-07';
+const COMERCIAL_STORAGE_KEY = 'buffetech_comercial_state_v2';
+const LEGACY_COMERCIAL_STORAGE_KEY = 'metodo_bel_comercial_state_v1';
+const REFERENCE_DATE_ISO = new Date().toISOString().slice(0, 10);
 
 interface PersistedComercialDatabase {
   leads: CrmLead[];
   proposals: CommercialProposal[];
   portals: EventPortalRecord[];
-  seededCompanyIds?: string[];
 }
 
-function createSeededDatabase(): PersistedComercialDatabase {
-  const leads: CrmLead[] = [
-    {
-      id: 'lead-1',
-      companyId: 'comp-mentor-1',
-      clientName: 'Beatriz & Thiago Alencar',
-      whatsapp: '(11) 98412-7730',
-      email: 'beatriz.alencar@email.com',
-      eventType: 'Casamento',
-      desiredDate: '2027-04-18',
-      guests: 180,
-      venue: 'Fazenda Vila Rica · Itatiba/SP',
-      estimatedValue: 46800,
-      temperature: 'QUENTE',
-      stage: 'PROPOSTA_ENVIADA',
-      notes: 'Pediu ilha de massas frescas e open bar clássico.',
-      linkedProposalId: 'prop-seed-1',
-      createdAt: '2026-12-02T10:00:00Z',
-      updatedAt: '2026-12-06T15:00:00Z',
-    },
-    {
-      id: 'lead-2',
-      companyId: 'comp-mentor-1',
-      clientName: 'Nexa Health Corporativo',
-      whatsapp: '(11) 97120-9045',
-      email: 'eventos@nexahealth.com.br',
-      eventType: 'Corporativo',
-      desiredDate: '2027-02-12',
-      guests: 140,
-      venue: 'WTC Events Center · São Paulo/SP',
-      estimatedValue: 29400,
-      temperature: 'QUENTE',
-      stage: 'EM_NEGOCIACAO',
-      notes: 'Aguardando aprovação final da diretoria financeira.',
-      linkedProposalId: 'prop-seed-2',
-      createdAt: '2026-11-29T09:00:00Z',
-      updatedAt: '2026-12-05T18:00:00Z',
-    },
-    {
-      id: 'lead-3',
-      companyId: 'comp-mentor-1',
-      clientName: 'Família Monteiro (15 Anos Sofia)',
-      whatsapp: '(11) 99541-3318',
-      email: 'patricia.monteiro@email.com',
-      eventType: 'Aniversário',
-      desiredDate: '2027-03-27',
-      guests: 150,
-      venue: 'Espaço Gardens · São Paulo/SP',
-      estimatedValue: 34500,
-      temperature: 'QUENTE',
-      stage: 'DEGUSTACAO_AGENDADA',
-      notes: 'Degustação marcada para quinta-feira às 19h.',
-      createdAt: '2026-12-04T11:30:00Z',
-      updatedAt: '2026-12-06T11:30:00Z',
-    },
-    {
-      id: 'lead-4',
-      companyId: 'comp-mentor-1',
-      clientName: 'Dra. Camila Duarte',
-      whatsapp: '(11) 96331-2080',
-      eventType: 'Batizado',
-      desiredDate: '2027-01-24',
-      guests: 60,
-      venue: 'Casa Higienópolis · São Paulo/SP',
-      estimatedValue: 13200,
-      temperature: 'MORNO',
-      stage: 'CONTATO_QUALIFICACAO',
-      notes: 'Interesse em brunch dominical completo.',
-      createdAt: '2026-12-05T14:00:00Z',
-      updatedAt: '2026-12-05T14:00:00Z',
-    },
-    {
-      id: 'lead-5',
-      companyId: 'comp-mentor-1',
-      clientName: 'Construtora Horizonte Ltda',
-      whatsapp: '(11) 98891-4402',
-      eventType: 'Confraternização',
-      desiredDate: '2027-05-15',
-      guests: 220,
-      venue: 'A definir (Zona Sul SP)',
-      estimatedValue: 41800,
-      temperature: 'MORNO',
-      stage: 'NOVO_LEAD',
-      notes: `Solicitou contato via Instagram ${BRAND_CONFIG.name}.`,
-      createdAt: '2026-12-07T08:40:00Z',
-      updatedAt: '2026-12-07T08:40:00Z',
-    },
-    {
-      id: 'lead-6',
-      companyId: 'comp-mentor-1',
-      clientName: 'Marina Vasconcelos & Lucas',
-      whatsapp: '(11) 98211-4409',
-      email: 'marina.vasconcelos@email.com',
-      eventType: 'Casamento',
-      desiredDate: '2026-12-14',
-      guests: 220,
-      venue: 'Espaço Villa Jardins · São Paulo/SP',
-      estimatedValue: 48600,
-      temperature: 'QUENTE',
-      stage: 'FECHADO_GANHO',
-      convertedClientId: 'fc-1',
-      convertedEventId: 'ev-1',
-      createdAt: '2026-08-05T10:00:00Z',
-      updatedAt: '2026-08-11T14:00:00Z',
-    },
-    {
-      id: 'lead-7',
-      companyId: 'comp-mentor-1',
-      clientName: 'Evento Clube Pinheiros (Data Lotada)',
-      whatsapp: '(11) 95512-0094',
-      eventType: 'Corporativo',
-      desiredDate: '2026-12-18',
-      guests: 90,
-      estimatedValue: 18500,
-      temperature: 'FRIO',
-      stage: 'PERDIDO',
-      notes: 'Data já bloqueada com Grupo Vértice.',
-      createdAt: '2026-11-10T10:00:00Z',
-      updatedAt: '2026-11-18T10:00:00Z',
-    },
-    // Isolated lead for Company 2 (PF — Linhares Private Dining)
-    {
-      id: 'lead-pf-1',
-      companyId: 'comp-mentor-2',
-      clientName: 'Eduardo & Renata Paiva',
-      whatsapp: '(19) 99741-5520',
-      email: 'renata.paiva@email.com',
-      eventType: 'Aniversário',
-      desiredDate: '2027-01-30',
-      guests: 40,
-      venue: 'Residência Gramado · Campinas/SP',
-      estimatedValue: 11200,
-      temperature: 'QUENTE',
-      stage: 'PROPOSTA_ENVIADA',
-      linkedProposalId: 'prop-seed-pf-1',
-      createdAt: '2026-12-04T12:00:00Z',
-      updatedAt: '2026-12-06T12:00:00Z',
-    },
-  ];
-
-  const itemsSeed1: ProposalLineItem[] = [
-    {
-      id: 'pi-1',
-      name: `Cardápio Signature ${BRAND_CONFIG.name} (Coquetel + Jantar Empratado)`,
-      category: 'CARDAPIO',
-      billingMode: 'POR_CONVIDADO',
-      unitPrice: 175,
-      description: '6 canapés volantes, 2 ilhas de antepastos, 2 opções de prato principal e mesa de sobremesas.',
-    },
-    {
-      id: 'pi-2',
-      name: 'Bar de Drinks Autorais & Espumante Brut',
-      category: 'BEBIDAS',
-      billingMode: 'POR_CONVIDADO',
-      unitPrice: 60,
-      description: '5 horas de serviço completo com bartenders, insumos frescos e taças de cristal.',
-    },
-    {
-      id: 'pi-3',
-      name: 'Brigada Completa (Maitre, Garçons e Cozinha)',
-      category: 'EQUIPE',
-      billingMode: 'VALOR_FIXO',
-      unitPrice: 4500,
-      quantity: 1,
-      description: '1 garçom para cada 12 convidados, 2 maitres e chef executivo no local.',
-    },
-  ];
-  const totals1 = calculateProposalTotals(itemsSeed1, 180);
-
-  const itemsSeed2: ProposalLineItem[] = [
-    {
-      id: 'pi-4',
-      name: 'Buffet Executivo Finger Food & Almoço Corporativo',
-      category: 'CARDAPIO',
-      billingMode: 'POR_CONVIDADO',
-      unitPrice: 165,
-    },
-    {
-      id: 'pi-5',
-      name: 'Pacote Bebidas Não Alcoólicas + Café Especial',
-      category: 'BEBIDAS',
-      billingMode: 'POR_CONVIDADO',
-      unitPrice: 35,
-    },
-    {
-      id: 'pi-6',
-      name: 'Montagem, Louças e Equipe de Salão',
-      category: 'EQUIPE',
-      billingMode: 'VALOR_FIXO',
-      unitPrice: 1400,
-      quantity: 1,
-    },
-  ];
-  const totals2 = calculateProposalTotals(itemsSeed2, 140);
-
-  const itemsPf1: ProposalLineItem[] = [
-    {
-      id: 'pi-pf-1',
-      name: 'Menu Degustação Autoral 5 Tempos',
-      category: 'CARDAPIO',
-      billingMode: 'POR_CONVIDADO',
-      unitPrice: 240,
-    },
-    {
-      id: 'pi-pf-2',
-      name: 'Chef + Auxiliar + Serviço de Mesa',
-      category: 'EQUIPE',
-      billingMode: 'VALOR_FIXO',
-      unitPrice: 1600,
-      quantity: 1,
-    },
-  ];
-  const totalsPf1 = calculateProposalTotals(itemsPf1, 40);
-
-  const proposals: CommercialProposal[] = [
-    {
-      id: 'prop-seed-1',
-      code: 'ORC-2026-001',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyCityState: 'São Paulo/SP',
-      companyWhatsapp: '(11) 98765-4321',
-      leadId: 'lead-1',
-      clientName: 'Beatriz & Thiago Alencar',
-      clientWhatsapp: '(11) 98412-7730',
-      clientEmail: 'beatriz.alencar@email.com',
-      eventType: 'Casamento',
-      eventDate: '2027-04-18',
-      eventVenue: 'Fazenda Vila Rica · Itatiba/SP',
-      guests: 180,
-      validUntil: '2026-12-22',
-      title: 'Proposta Gastronômica · Casamento Beatriz & Thiago',
-      introNote:
-        'Preparamos um cardápio autoral com ingredientes sazonais selecionados e brigada exclusiva para tornar sua celebração inesquecível.',
-      items: itemsSeed1,
-      paymentTerms: {
-        depositPercent: 30,
-        installments: 4,
-        notes: '30% de sinal na aprovação para bloqueio da data e saldo em até 4x mensais via Pix ou Boleto.',
-      },
-      perGuestValue: totals1.perGuestValue,
-      totalValue: totals1.totalValue,
-      status: 'ENVIADA',
-      publicToken: 'bel-orc-alencar-2027',
-      createdAt: '2026-12-06T14:30:00Z',
-      updatedAt: '2026-12-06T15:00:00Z',
-    },
-    {
-      id: 'prop-seed-2',
-      code: 'ORC-2026-002',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyCityState: 'São Paulo/SP',
-      companyWhatsapp: '(11) 98765-4321',
-      leadId: 'lead-2',
-      clientName: 'Nexa Health Corporativo',
-      clientWhatsapp: '(11) 97120-9045',
-      clientEmail: 'eventos@nexahealth.com.br',
-      eventType: 'Corporativo',
-      eventDate: '2027-02-12',
-      eventVenue: 'WTC Events Center · São Paulo/SP',
-      guests: 140,
-      validUntil: '2026-12-20',
-      title: 'Convenção Anual · Nexa Health Corporativo',
-      introNote: 'Operação cronometrada para pausas executivas e almoço servido com agilidade.',
-      items: itemsSeed2,
-      paymentTerms: {
-        depositPercent: 50,
-        installments: 1,
-        notes: '50% na aprovação com emissão de NF e 50% 5 dias antes do evento.',
-      },
-      perGuestValue: totals2.perGuestValue,
-      totalValue: totals2.totalValue,
-      status: 'ENVIADA',
-      publicToken: 'bel-orc-nexa-2027',
-      createdAt: '2026-12-05T17:00:00Z',
-      updatedAt: '2026-12-05T18:00:00Z',
-    },
-    {
-      id: 'prop-seed-pf-1',
-      code: 'ORC-2026-101',
-      companyId: 'comp-mentor-2',
-      companyDisplayName: 'Linhares Private Dining (PF)',
-      companyCityState: 'Campinas/SP',
-      companyWhatsapp: '(11) 99442-1188',
-      leadId: 'lead-pf-1',
-      clientName: 'Eduardo & Renata Paiva',
-      clientWhatsapp: '(19) 99741-5520',
-      clientEmail: 'renata.paiva@email.com',
-      eventType: 'Aniversário',
-      eventDate: '2027-01-30',
-      eventVenue: 'Residência Gramado · Campinas/SP',
-      guests: 40,
-      validUntil: '2026-12-21',
-      title: 'Jantar Degustação · Eduardo & Renata',
-      items: itemsPf1,
-      paymentTerms: {
-        depositPercent: 40,
-        installments: 1,
-      },
-      perGuestValue: totalsPf1.perGuestValue,
-      totalValue: totalsPf1.totalValue,
-      status: 'ENVIADA',
-      publicToken: 'bel-orc-paiva-2027',
-      createdAt: '2026-12-06T12:00:00Z',
-      updatedAt: '2026-12-06T12:00:00Z',
-    },
-  ];
-
-  const portals: EventPortalRecord[] = [
-    {
-      token: 'portal-marina-lucas-2026',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyWhatsapp: '(11) 98765-4321',
-      companyCityState: 'São Paulo/SP',
-      eventId: 'ev-1',
-      clientId: 'fc-1',
-      clientName: 'Marina Vasconcelos & Lucas',
-      guestsList: [
-        { id: 'pg-1', name: 'Marina Vasconcelos (Noiva)', kind: 'ADULTO', confirmed: true },
-        { id: 'pg-2', name: 'Lucas Ferreira (Noivo)', kind: 'ADULTO', confirmed: true },
-        { id: 'pg-3', name: 'Helena Vasconcelos', kind: 'ADULTO', dietaryNotes: 'Sem glúten', confirmed: true },
-        { id: 'pg-4', name: 'Roberto Ferreira', kind: 'ADULTO', confirmed: true },
-        { id: 'pg-5', name: 'Alice Ferreira', kind: 'CRIANCA', dietaryNotes: 'Menu kids', confirmed: true },
-      ],
-      updatedAt: '2026-12-06T10:00:00Z',
-    },
-    {
-      token: 'portal-vertice-2026',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyWhatsapp: '(11) 98765-4321',
-      companyCityState: 'São Paulo/SP',
-      eventId: 'ev-2',
-      clientId: 'fc-2',
-      clientName: 'Grupo Vértice Logística S/A',
-      guestsList: [
-        { id: 'pg-6', name: 'Diretor Marcos Azevedo', kind: 'ADULTO', confirmed: true },
-        { id: 'pg-7', name: 'Gerente Paula Nogueira', kind: 'ADULTO', dietaryNotes: 'Vegetariana', confirmed: true },
-      ],
-      updatedAt: '2026-12-05T10:00:00Z',
-    },
-    {
-      token: 'portal-helena-jorge-2026',
-      companyId: 'comp-mentor-2',
-      companyDisplayName: 'Linhares Private Dining (PF)',
-      companyWhatsapp: '(11) 99442-1188',
-      companyCityState: 'Campinas/SP',
-      eventId: 'ev-5',
-      clientId: 'fc-4',
-      clientName: 'Helena & Jorge Andrade',
-      guestsList: [
-        { id: 'pg-8', name: 'Helena Andrade', kind: 'ADULTO', confirmed: true },
-        { id: 'pg-9', name: 'Jorge Andrade', kind: 'ADULTO', confirmed: true },
-      ],
-      updatedAt: '2026-12-05T10:00:00Z',
-    },
-  ];
-
+function createEmptyComercialDatabase(): PersistedComercialDatabase {
   return {
-    leads,
-    proposals,
-    portals,
-    seededCompanyIds: ['comp-mentor-1', 'comp-mentor-2'],
+    leads: [],
+    proposals: [],
+    portals: [],
   };
 }
 
 function readDb(): PersistedComercialDatabase {
   try {
+    if (window.localStorage.getItem(LEGACY_COMERCIAL_STORAGE_KEY)) {
+      window.localStorage.removeItem(LEGACY_COMERCIAL_STORAGE_KEY);
+    }
     const raw = window.localStorage.getItem(COMERCIAL_STORAGE_KEY);
     if (!raw) {
-      const seeded = createSeededDatabase();
-      window.localStorage.setItem(COMERCIAL_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const empty = createEmptyComercialDatabase();
+      window.localStorage.setItem(COMERCIAL_STORAGE_KEY, JSON.stringify(empty));
+      return empty;
     }
     const parsed = JSON.parse(raw) as PersistedComercialDatabase;
     if (
@@ -420,13 +62,13 @@ function readDb(): PersistedComercialDatabase {
       !Array.isArray(parsed.proposals) ||
       !Array.isArray(parsed.portals)
     ) {
-      const seeded = createSeededDatabase();
-      window.localStorage.setItem(COMERCIAL_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const empty = createEmptyComercialDatabase();
+      window.localStorage.setItem(COMERCIAL_STORAGE_KEY, JSON.stringify(empty));
+      return empty;
     }
     return parsed;
   } catch {
-    return createSeededDatabase();
+    return createEmptyComercialDatabase();
   }
 }
 
@@ -438,62 +80,11 @@ function writeDb(db: PersistedComercialDatabase): void {
   }
 }
 
-const delay = (ms = 30) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const delay = (ms = 25) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function generateToken(prefix: string): string {
   const random = Math.random().toString(36).slice(2, 8);
   return `${prefix}-${Date.now().toString(36)}-${random}`;
-}
-
-function ensureCompanyComercialSeeded(db: PersistedComercialDatabase, companyId: string): PersistedComercialDatabase {
-  const seeded = new Set(db.seededCompanyIds || ['comp-mentor-1', 'comp-mentor-2']);
-  const hasLeadsOrProposals =
-    db.leads.some((l) => l.companyId === companyId) ||
-    db.proposals.some((p) => p.companyId === companyId);
-
-  if (!seeded.has(companyId) && !hasLeadsOrProposals) {
-    const base = createSeededDatabase();
-    const clonedLeads = base.leads
-      .filter((l) => l.companyId === 'comp-mentor-1')
-      .map((l) => ({
-        ...l,
-        id: `${companyId}-${l.id}`,
-        companyId,
-        linkedProposalId: l.linkedProposalId ? `${companyId}-${l.linkedProposalId}` : undefined,
-        convertedClientId: l.convertedClientId ? `${companyId}-${l.convertedClientId}` : undefined,
-        convertedEventId: l.convertedEventId ? `${companyId}-${l.convertedEventId}` : undefined,
-      }));
-    const clonedProposals = base.proposals
-      .filter((p) => p.companyId === 'comp-mentor-1')
-      .map((p) => ({
-        ...p,
-        id: `${companyId}-${p.id}`,
-        companyId,
-        leadId: p.leadId ? `${companyId}-${p.leadId}` : undefined,
-        publicToken: `${companyId}-${p.publicToken}`,
-        items: p.items.map((it) => ({ ...it })),
-      }));
-    const clonedPortals = base.portals
-      .filter((pt) => pt.companyId === 'comp-mentor-1')
-      .map((pt) => ({
-        ...pt,
-        token: `${companyId}-${pt.token}`,
-        companyId,
-        eventId: `${companyId}-${pt.eventId}`,
-        clientId: `${companyId}-${pt.clientId}`,
-        guestsList: pt.guestsList.map((g) => ({ ...g })),
-      }));
-
-    db.leads = [...clonedLeads, ...db.leads];
-    db.proposals = [...clonedProposals, ...db.proposals];
-    db.portals = [...clonedPortals, ...db.portals];
-    seeded.add(companyId);
-    db.seededCompanyIds = Array.from(seeded);
-    writeDb(db);
-  } else if (!db.seededCompanyIds) {
-    db.seededCompanyIds = Array.from(seeded);
-  }
-  return db;
 }
 
 export const comercialService = {
@@ -503,7 +94,7 @@ export const comercialService = {
     portals: EventPortalRecord[];
   }> {
     await delay(25);
-    const db = ensureCompanyComercialSeeded(readDb(), companyId);
+    const db = readDb();
     return {
       leads: db.leads
         .filter((l) => l.companyId === companyId)

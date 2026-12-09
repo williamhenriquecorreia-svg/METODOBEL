@@ -22,9 +22,9 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/webhook/provision-user
  * Protected by `env.WEBHOOK_API_KEY`.
- * Auto-bootstraps D1 schema/admin if empty, then receives `{ name, email, phone, planModules, planName }`
- * from checkout/marketing site, generates a CSPRNG provisional password, stores Web Crypto PBKDF2 hash in D1
- * with `must_change_password = 1`, and returns onboarding credentials for automated delivery.
+ * Auto-bootstraps D1 if needed, generates a unique `tenant_id` and a 100% clean workspace
+ * with zero pre-populated business data, stores a PBKDF2-SHA-256 hash with `must_change_password = 1`,
+ * and returns onboarding credentials for automated delivery.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -41,6 +41,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     name?: unknown;
     email?: unknown;
     phone?: unknown;
+    companyName?: unknown;
+    companyType?: unknown;
+    cityState?: unknown;
     planModules?: unknown;
     planName?: unknown;
   };
@@ -53,6 +56,15 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : null;
+  const companyName =
+    typeof body.companyName === 'string' && body.companyName.trim().length > 0
+      ? body.companyName.trim().slice(0, 120)
+      : null;
+  const companyType = body.companyType === 'PF' ? 'PF' : 'PJ';
+  const cityState =
+    typeof body.cityState === 'string' && body.cityState.trim().length > 0
+      ? body.cityState.trim().slice(0, 80)
+      : null;
   const planName =
     typeof body.planName === 'string' && body.planName.trim().length > 0
       ? body.planName.trim().slice(0, 100)
@@ -85,6 +97,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   const userId = generateSecureToken('usr', 9);
+  const tenantId = generateSecureToken('tenant', 9);
   const provisionalPassword = generateProvisionalPassword();
   const passwordHash = await hashPassword(provisionalPassword);
   const activeModules = parseActiveModulesToAddonMap(body.planModules, false);
@@ -92,11 +105,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   await dbCheck.db
     .prepare(
       `INSERT INTO users (
-         id, name, email, password_hash, role, phone,
-         must_change_password, active_modules_json, subscription_status, plan_name
-       ) VALUES (?, ?, ?, ?, 'CLIENT', ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?)`
+         id, tenant_id, name, email, password_hash, role, phone,
+         company_name, company_type, city_state,
+         must_change_password, active_modules_json, subscription_status, plan_name, token_version
+       ) VALUES (?, ?, ?, ?, ?, 'client', ?, ?, ?, ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
     )
-    .bind(userId, name, email, passwordHash, phone, JSON.stringify(activeModules), planName)
+    .bind(
+      userId,
+      tenantId,
+      name,
+      email,
+      passwordHash,
+      phone,
+      companyName,
+      companyType,
+      cityState,
+      JSON.stringify(activeModules),
+      planName
+    )
     .run();
 
   const appUrl = (env.APP_URL || 'https://app.buffetech.com.br').replace(/\/+$/, '');
@@ -106,6 +132,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ok: true,
       provisioned: true,
       userId,
+      tenantId,
       name,
       email,
       phone,

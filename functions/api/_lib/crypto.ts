@@ -135,9 +135,11 @@ export async function verifyPassword(password: string, storedHash: string): Prom
 
 export interface JwtClaims {
   sub: string;
+  tenant_id: string;
   email: string;
-  role: 'CLIENT' | 'MENTOR_ADMIN' | 'admin';
+  role: 'founder' | 'master_admin' | 'client';
   name: string;
+  token_version?: number;
   iat: number;
   exp: number;
 }
@@ -154,6 +156,7 @@ async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<Crypto
 
 /**
  * Signs an HS256 JWT using native Web Crypto HMAC-SHA256.
+ * Always embeds the user's authoritative `tenant_id`, `role`, and `token_version`.
  */
 export async function signJwt(
   claims: Omit<JwtClaims, 'iat' | 'exp'>,
@@ -201,7 +204,7 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
 
     const payload = JSON.parse(decoder.decode(base64UrlToBytes(parts[1]))) as JwtClaims;
     const now = Math.floor(Date.now() / 1000);
-    if (!payload.sub || !payload.exp || payload.exp <= now) {
+    if (!payload.sub || !payload.tenant_id || !payload.exp || payload.exp <= now) {
       return null;
     }
 
@@ -255,6 +258,62 @@ export async function requireAuth(
       code: 'INVALID_OR_EXPIRED_TOKEN',
       error: 'Sessão inválida ou expirada.',
     };
+  }
+
+  // Enforce live D1 status, token_version revocation, and authoritative tenant_id/role
+  if (env?.DB && typeof env.DB.prepare === 'function') {
+    const dbUser = await env.DB
+      .prepare(
+        `SELECT id, tenant_id, email, role, subscription_status, token_version
+         FROM users WHERE id = ? LIMIT 1`
+      )
+      .bind(claims.sub)
+      .first<{
+        id: string;
+        tenant_id: string;
+        email: string;
+        role: string;
+        subscription_status: string;
+        token_version: number;
+      }>();
+
+    if (!dbUser) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'USER_NOT_FOUND',
+        error: 'Sessão encerrada: usuário não encontrado.',
+      };
+    }
+
+    if (dbUser.subscription_status === 'SUSPENSA' || dbUser.subscription_status === 'CANCELADA') {
+      return {
+        ok: false,
+        status: 403,
+        code: 'ACCOUNT_SUSPENDED',
+        error: 'Sua conta está bloqueada ou suspensa. Contate o suporte.',
+      };
+    }
+
+    const dbTokenVersion = Number(dbUser.token_version ?? 1);
+    const claimTokenVersion = Number(claims.token_version ?? 1);
+    if (dbTokenVersion !== claimTokenVersion) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'SESSION_REVOKED',
+        error: 'Sessão revogada por medida de segurança. Faça login novamente.',
+      };
+    }
+
+    if (dbUser.tenant_id !== claims.tenant_id) {
+      return {
+        ok: false,
+        status: 401,
+        code: 'TENANT_MISMATCH',
+        error: 'Inconsistência de tenant na sessão. Faça login novamente.',
+      };
+    }
   }
 
   return { ok: true, claims };

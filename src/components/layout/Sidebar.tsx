@@ -4,6 +4,7 @@ import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { getBackendModeLabel, isCloudflareApiConfigured } from '../../services/apiClient';
+import { isAdminRole } from '../../types';
 import {
   ADDON_NAV_ITEMS,
   ADMIN_NAV_ITEM,
@@ -20,7 +21,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
   const { user } = useAuth();
   const { currentRoute, navigate, hasModuleAccess } = useWorkspace();
 
-  const isMentor = user?.role === 'MENTOR_ADMIN';
+  const isMentor = isAdminRole(user?.role, user?.email);
   const cloudflareConnected = isCloudflareApiConfigured();
   const backendModeLabel = getBackendModeLabel();
 

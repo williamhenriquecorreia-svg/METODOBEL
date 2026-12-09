@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
-import type { AppRouteId } from '../../types';
+import { isAdminRole, type AppRouteId } from '../../types';
 import { BrandLogo } from '../ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import {
@@ -32,7 +32,7 @@ export function BottomNav() {
   const { currentRoute, navigate, hasModuleAccess } = useWorkspace();
   const [drawerOpen, setDrawerOpen] = useState(false);
 
-  const isMentor = user?.role === 'MENTOR_ADMIN';
+  const isMentor = isAdminRole(user?.role, user?.email);
 
   const handleDrawerNavigate = (route: AppRouteId) => {
     navigate(route);

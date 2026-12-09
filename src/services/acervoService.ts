@@ -5,137 +5,19 @@ import type {
   EventAssetAllocation,
 } from '../modules/acervo/types';
 
-const STORAGE_KEY = 'metodo_bel_acervo_v1';
+const STORAGE_KEY = 'buffetech_acervo_v2';
+const LEGACY_STORAGE_KEY = 'metodo_bel_acervo_v1';
 
 interface AcervoDb {
   assets: AssetItem[];
   allocations: EventAssetAllocation[];
 }
 
-function seedCompanyAcervo(companyId: string): AcervoDb {
-  const now = new Date().toISOString();
-  const isMentorSeed = companyId === 'comp-mentor-1' || companyId === 'comp-mentor-2';
-  const isDemoSeed = companyId.startsWith('demo-');
-  const ev1 = isMentorSeed ? 'ev-1' : isDemoSeed ? 'demo-ev-1' : `${companyId}-ev-1`;
-  const ev7 = isMentorSeed ? 'ev-7' : isDemoSeed ? 'demo-ev-7' : `${companyId}-ev-4`;
-  const ev2 = isMentorSeed ? 'ev-2' : isDemoSeed ? 'demo-ev-2' : `${companyId}-ev-2`;
-
-  const assets: AssetItem[] = [
-    {
-      id: `ast-${companyId}-prato`,
-      companyId,
-      sku: 'LOU-001',
-      name: 'Prato Raso Porcelana Branca',
-      category: 'Louças',
-      totalQuantity: 300,
-      replacementCost: 34,
-      updatedAt: now,
-    },
-    {
-      id: `ast-${companyId}-taca`,
-      companyId,
-      sku: 'TAC-014',
-      name: 'Taça Cristal Espumante 220ml',
-      category: 'Taças & Cristais',
-      totalQuantity: 280,
-      replacementCost: 26,
-      updatedAt: now,
-    },
-    {
-      id: `ast-${companyId}-talher`,
-      companyId,
-      sku: 'TAL-008',
-      name: 'Jogo Talheres Inox Polido (Faca + Garfo)',
-      category: 'Talheres',
-      totalQuantity: 320,
-      replacementCost: 19.5,
-      updatedAt: now,
-    },
-    {
-      id: `ast-${companyId}-rechaud`,
-      companyId,
-      sku: 'REC-003',
-      name: 'Rechaud Inox Retangular 9L com Banho-Maria',
-      category: 'Rechauds & Serviço',
-      totalQuantity: 14,
-      replacementCost: 680,
-      updatedAt: now,
-    },
-    {
-      id: `ast-${companyId}-toalha`,
-      companyId,
-      sku: 'TOA-021',
-      name: 'Toalha Jacquard Champagne Redonda 3,2m',
-      category: 'Toalhas & Têxteis',
-      totalQuantity: 32,
-      replacementCost: 190,
-      updatedAt: now,
-    },
-    {
-      id: `ast-${companyId}-aparador`,
-      companyId,
-      sku: 'MOB-005',
-      name: 'Mesa Aparador Madeira Nobre 2m',
-      category: 'Mobiliário',
-      totalQuantity: 8,
-      replacementCost: 1150,
-      updatedAt: now,
-    },
-  ];
-
-  // Intentional same-date conflict demonstration on 2026-12-14 (ev-1: 220 + ev-7: 120 = 340 > 300 -> faltam 40!)
-  const allocations: EventAssetAllocation[] = [
-    {
-      id: `alc-${companyId}-1`,
-      companyId,
-      eventId: ev1,
-      assetId: assets[0].id,
-      quantity: 220,
-      createdAt: now,
-    },
-    {
-      id: `alc-${companyId}-2`,
-      companyId,
-      eventId: ev7,
-      assetId: assets[0].id,
-      quantity: 120,
-      createdAt: now,
-    },
-    {
-      id: `alc-${companyId}-3`,
-      companyId,
-      eventId: ev1,
-      assetId: assets[1].id,
-      quantity: 220,
-      createdAt: now,
-    },
-    {
-      id: `alc-${companyId}-4`,
-      companyId,
-      eventId: ev1,
-      assetId: assets[3].id,
-      quantity: 10,
-      createdAt: now,
-    },
-    {
-      id: `alc-${companyId}-5`,
-      companyId,
-      eventId: ev2,
-      assetId: assets[1].id,
-      quantity: 160,
-      brokenQuantity: 3,
-      returnedQuantity: 157,
-      returnNotes: '3 taças avariadas na desmontagem do bar.',
-      returnedAt: now,
-      createdAt: now,
-    },
-  ];
-
-  return { assets, allocations };
-}
-
 function readDb(): AcervoDb {
   try {
+    if (window.localStorage.getItem(LEGACY_STORAGE_KEY)) {
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    }
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return { assets: [], allocations: [] };
     const parsed = JSON.parse(raw) as AcervoDb;
@@ -156,19 +38,7 @@ function writeDb(db: AcervoDb): void {
   }
 }
 
-function ensureCompanySeeded(companyId: string): AcervoDb {
-  const db = readDb();
-  const hasCompany = db.assets.some((a) => a.companyId === companyId);
-  if (!hasCompany) {
-    const seeded = seedCompanyAcervo(companyId);
-    db.assets = [...seeded.assets, ...db.assets];
-    db.allocations = [...seeded.allocations, ...db.allocations];
-    writeDb(db);
-  }
-  return db;
-}
-
-const delay = (ms = 35) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const delay = (ms = 25) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export const acervoService = {
   async getCompanyAcervoData(companyId: string): Promise<{
@@ -176,7 +46,7 @@ export const acervoService = {
     allocations: EventAssetAllocation[];
   }> {
     await delay();
-    const db = ensureCompanySeeded(companyId);
+    const db = readDb();
     return {
       assets: db.assets.filter((a) => a.companyId === companyId).map((a) => ({ ...a })),
       allocations: db.allocations.filter((al) => al.companyId === companyId).map((al) => ({ ...al })),
@@ -195,7 +65,7 @@ export const acervoService = {
     }
   ): Promise<AssetItem> {
     await delay();
-    const db = ensureCompanySeeded(companyId);
+    const db = readDb();
     const now = new Date().toISOString();
 
     if (input.id) {
@@ -245,7 +115,7 @@ export const acervoService = {
     quantity: number;
   }): Promise<EventAssetAllocation> {
     await delay();
-    const db = ensureCompanySeeded(input.companyId);
+    const db = readDb();
     const existingIdx = db.allocations.findIndex(
       (al) => al.companyId === input.companyId && al.eventId === input.eventId && al.assetId === input.assetId
     );

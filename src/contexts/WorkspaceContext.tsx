@@ -6,15 +6,16 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import type {
-  ActionPlanItem,
-  AddonModuleId,
-  AppRouteId,
-  Client,
-  Company,
-  EventItem,
-  NotificationItem,
-  SubscriptionState,
+import {
+  isAdminRole,
+  type ActionPlanItem,
+  type AddonModuleId,
+  type AppRouteId,
+  type Client,
+  type Company,
+  type EventItem,
+  type NotificationItem,
+  type SubscriptionState,
 } from '../types';
 import { DEFAULT_SUBSCRIPTION } from '../services/seedData';
 import { storageService } from '../services/storageService';
@@ -169,7 +170,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setActionPlan(loadedPlan);
         setNotifications(loadedNotifications);
 
-        if (user.role !== 'MENTOR_ADMIN' && currentRoute === 'torre-mentor') {
+        if (!isAdminRole(user.role, user.email) && currentRoute === 'torre-mentor') {
           setCurrentRoute('dashboard');
           window.history.replaceState({}, '', '/dashboard');
         }
@@ -216,8 +217,12 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const navigate = useCallback(
     (route: AppRouteId, options?: { force?: boolean }) => {
-      if (route === 'torre-mentor' && !options?.force && user?.role !== 'MENTOR_ADMIN') {
-        showToast('Acesso restrito ao perfil Super Admin / Mentor', { variant: 'warning' });
+      if (
+        route === 'torre-mentor' &&
+        !options?.force &&
+        !isAdminRole(user?.role, user?.email)
+      ) {
+        showToast('Acesso restrito aos administradores da plataforma', { variant: 'warning' });
         return;
       }
       setCurrentRoute(route);
@@ -235,10 +240,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const needsOnboarding = useMemo(() => {
     if (!user || user.mustChangePassword) return false;
+    if (isAdminRole(user.role, user.email)) return false;
     return !isLoadingWorkspace && companies.length === 0;
   }, [user, isLoadingWorkspace, companies.length]);
 
-  // Keep URL aligned during login / onboarding transitions (wait for auth bootstrap so ?autostart=1 is preserved)
+  // Keep URL aligned during login / onboarding transitions
   useEffect(() => {
     if (isAuthLoading) return;
     if (
@@ -449,7 +455,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const updated = await storageService.setAddonEnabled(user.id, moduleId, targetState);
       setSubscription(updated);
       showToast(
-        targetState ? 'Módulo ativado na sua conta' : 'Módulo desativado na simulação',
+        targetState ? 'Módulo ativado na sua conta' : 'Módulo desativado na sua conta',
         {
           description: targetState
             ? 'O acesso já está liberado imediatamente na barra lateral.'

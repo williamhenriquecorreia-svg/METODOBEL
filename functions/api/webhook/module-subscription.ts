@@ -2,6 +2,7 @@ import { bootstrapDatabase } from '../_lib/bootstrap';
 import { verifyWebhookKey } from '../_lib/crypto';
 import {
   errorJsonResponse,
+  guardFounderImmutability,
   jsonResponse,
   optionsResponse,
   parseActiveModulesToAddonMap,
@@ -9,6 +10,7 @@ import {
   resolveModuleAlias,
   safeHandler,
   type AddonModuleId,
+  type DbUserRole,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -41,7 +43,9 @@ const EVENT_TO_STATUS: Record<string, AllowedSubscriptionStatus> = {
 
 interface ExistingUserRow {
   id: string;
+  tenant_id: string;
   email: string;
+  role: DbUserRole;
   active_modules_json: string;
   subscription_status: AllowedSubscriptionStatus;
   plan_name: string;
@@ -54,6 +58,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * POST /api/webhook/module-subscription
  * Protected by `env.WEBHOOK_API_KEY`.
  * Updates `active_modules_json` and `subscription_status` in D1 based on billing events.
+ * Strictly blocks any mutation targeting a `founder` account (HTTP 403).
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -98,14 +103,14 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const user = userId
     ? await dbCheck.db
         .prepare(
-          `SELECT id, email, active_modules_json, subscription_status, plan_name
+          `SELECT id, tenant_id, email, role, active_modules_json, subscription_status, plan_name
            FROM users WHERE id = ? LIMIT 1`
         )
         .bind(userId)
         .first<ExistingUserRow>()
     : await dbCheck.db
         .prepare(
-          `SELECT id, email, active_modules_json, subscription_status, plan_name
+          `SELECT id, tenant_id, email, role, active_modules_json, subscription_status, plan_name
            FROM users WHERE email = ? LIMIT 1`
         )
         .bind(email)
@@ -114,6 +119,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   if (!user) {
     return errorJsonResponse('Assinante não encontrado no D1.', 'USER_NOT_FOUND', 404, request, env);
   }
+
+  // Garantia do Criador: never allow billing webhooks to suspend, cancel, or modify a founder account
+  const founderBlocked = guardFounderImmutability(user, request, env);
+  if (founderBlocked) return founderBlocked;
 
   let nextModules: Record<AddonModuleId, boolean> = parseActiveModulesToAddonMap(
     user.active_modules_json,
@@ -164,16 +173,25 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ? body.planName.trim().slice(0, 100)
       : user.plan_name;
 
+  const shouldRevokeSessions = nextStatus === 'SUSPENSA' || nextStatus === 'CANCELADA';
+
   await dbCheck.db
     .prepare(
       `UPDATE users
        SET active_modules_json = ?,
            subscription_status = ?,
            plan_name = ?,
+           token_version = CASE WHEN ? = 1 THEN COALESCE(token_version, 1) + 1 ELSE COALESCE(token_version, 1) END,
            updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
        WHERE id = ?`
     )
-    .bind(JSON.stringify(nextModules), nextStatus, nextPlanName, user.id)
+    .bind(
+      JSON.stringify(nextModules),
+      nextStatus,
+      nextPlanName,
+      shouldRevokeSessions ? 1 : 0,
+      user.id
+    )
     .run();
 
   return jsonResponse(
@@ -181,6 +199,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ok: true,
       updated: true,
       userId: user.id,
+      tenantId: user.tenant_id,
       email: user.email,
       subscriptionStatus: nextStatus,
       planName: nextPlanName,

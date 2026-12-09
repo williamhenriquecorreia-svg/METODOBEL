@@ -552,7 +552,7 @@ export function CobrancasSplitTab({
                                 type="button"
                                 onClick={() => onMarkPaid(chg.id)}
                                 aria-label={`Dar baixa manual em ${chg.description}`}
-                                title="Dar Baixa Manual (Demo)"
+                                title="Dar Baixa Manual"
                                 className="h-[34px] px-2.5 rounded-lg border border-emerald-200 hover:bg-emerald-600 hover:text-white text-emerald-700 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
                               >
                                 <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />

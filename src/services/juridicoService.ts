@@ -1,7 +1,6 @@
 import { BRAND_CONFIG } from '../config/brand';
 import {
   buildAddendumBody,
-  computeDeterministicHashHex,
 } from '../modules/juridico/contractEngine';
 import type {
   AddendumCategory,
@@ -16,21 +15,14 @@ import type {
 import { signatureProvider } from './signatureProvider';
 import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
-const JURIDICO_STORAGE_KEY = 'metodo_bel_juridico_state_v1';
+const JURIDICO_STORAGE_KEY = 'buffetech_juridico_state_v2';
+const LEGACY_JURIDICO_STORAGE_KEY = 'metodo_bel_juridico_state_v1';
 
 interface PersistedJuridicoDatabase {
   templates: ContractTemplate[];
   contracts: LegalContract[];
   addenda: ContractAddendum[];
-  seededCompanyIds?: string[];
 }
-
-// Clean SVG data URI representing a handwritten signature for the pre-seeded signed demo contract
-const SEED_HANDWRITTEN_SIGNATURE_SVG =
-  'data:image/svg+xml;utf8,' +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 110" width="360" height="110"><path d="M26 78 C38 28, 52 22, 56 72 C60 44, 78 36, 84 68 C90 48, 106 46, 112 66 C124 62, 136 46, 148 56 C158 64, 174 34, 186 64 C198 48, 214 50, 224 66 C236 52, 256 44, 272 62 C288 54, 308 48, 330 56" fill="none" stroke="#0f172a" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M36 88 Q 168 74, 318 82" fill="none" stroke="#334155" stroke-width="1.4" stroke-linecap="round" opacity="0.7"/></svg>`
-  );
 
 export const SYSTEM_CONTRACT_TEMPLATES: ContractTemplate[] = [
   {
@@ -183,285 +175,24 @@ Firmado em {{data_atual}}.`,
   },
 ];
 
-function createSeededDatabase(): PersistedJuridicoDatabase {
-  const marinaBody = SYSTEM_CONTRACT_TEMPLATES[0].body
-    .split('{{empresa_razao}}').join('Casa Imperial Eventos e Gastronomia Ltda')
-    .split('{{empresa_cnpj_cpf}}').join('11.222.333/0001-81')
-    .split('{{cliente_nome}}').join('Marina Vasconcelos & Lucas')
-    .split('{{cliente_documento}}').join('529.982.247-25')
-    .split('{{evento_nome}}').join('Casamento Marina & Lucas')
-    .split('{{evento_data}}').join('14/12/2026')
-    .split('{{evento_local}}').join('Espaço Villa Jardins · São Paulo/SP')
-    .split('{{evento_convidados}}').join('220 convidados')
-    .split('{{valor_total}}').join('R$ 48.600,00')
-    .split('{{resumo_parcelas}}').join(
-      'Plano financeiro composto por 3 parcelas totalizando R$ 48.600,00:\n' +
-        '1) Sinal 30% · Casamento Marina & Lucas: R$ 14.580,00 — vencimento em 15/08/2026 via Pix (Quitada);\n' +
-        '2) Parcela 2/3 · Casamento Marina & Lucas: R$ 17.010,00 — vencimento em 14/11/2026 via Cartão (Quitada);\n' +
-        '3) Quitação Final · Casamento Marina & Lucas: R$ 17.010,00 — vencimento em 05/12/2026 via Pix (Quitada).'
-    )
-    .split('{{data_atual}}').join('10/08/2026');
-
-  const verticeBody = SYSTEM_CONTRACT_TEMPLATES[0].body
-    .split('{{empresa_razao}}').join('Casa Imperial Eventos e Gastronomia Ltda')
-    .split('{{empresa_cnpj_cpf}}').join('11.222.333/0001-81')
-    .split('{{cliente_nome}}').join('Grupo Vértice Logística S/A')
-    .split('{{cliente_documento}}').join('11.222.333/0001-81')
-    .split('{{evento_nome}}').join('Confraternização Executiva Vértice')
-    .split('{{evento_data}}').join('18/12/2026')
-    .split('{{evento_local}}').join('Rooftop Faria Lima · São Paulo/SP')
-    .split('{{evento_convidados}}').join('160 convidados')
-    .split('{{valor_total}}').join('R$ 31.400,00')
-    .split('{{resumo_parcelas}}').join(
-      'Plano financeiro composto por 2 parcelas totalizando R$ 31.400,00:\n' +
-        '1) Sinal 50% · Confraternização Vértice: R$ 15.700,00 — vencimento em 18/10/2026 via Pix (Quitada);\n' +
-        '2) Parcela Final · Confraternização Vértice: R$ 15.700,00 — vencimento em 12/12/2026 via Boleto (A vencer).'
-    )
-    .split('{{data_atual}}').join('05/12/2026');
-
-  const med48Body = SYSTEM_CONTRACT_TEMPLATES[1].body
-    .split('{{empresa_razao}}').join('Casa Imperial Eventos e Gastronomia Ltda')
-    .split('{{empresa_cnpj_cpf}}').join('11.222.333/0001-81')
-    .split('{{cliente_nome}}').join('Comissão Medicina Turma 48')
-    .split('{{cliente_documento}}').join('A informar no ato da assinatura')
-    .split('{{evento_nome}}').join('Baile de Gala Medicina Turma 48')
-    .split('{{evento_data}}').join('22/12/2026')
-    .split('{{evento_local}}').join('Palácio das Convenções · São Paulo/SP')
-    .split('{{evento_convidados}}').join('320 convidados')
-    .split('{{valor_total}}').join('R$ 64.800,00')
-    .split('{{resumo_parcelas}}').join(
-      'Plano financeiro composto por 3 parcelas totalizando R$ 64.800,00:\n' +
-        '1) Reserva de Data · Gala Med48: R$ 24.200,00 — vencimento em 20/09/2026 via Boleto (Quitada);\n' +
-        '2) Parcela 2/3 · Baile de Gala Med48: R$ 20.300,00 — vencimento em 28/11/2026 via Boleto (Vencida);\n' +
-        '3) Parcela Final · Baile de Gala Med48: R$ 20.300,00 — vencimento em 19/12/2026 via Boleto (A vencer).'
-    )
-    .split('{{data_atual}}').join('06/12/2026');
-
-  const helenaBody = SYSTEM_CONTRACT_TEMPLATES[0].body
-    .split('{{empresa_razao}}').join('Beatriz Linhares')
-    .split('{{empresa_cnpj_cpf}}').join('529.982.247-25')
-    .split('{{cliente_nome}}').join('Helena & Jorge Andrade')
-    .split('{{cliente_documento}}').join('A informar no ato da assinatura')
-    .split('{{evento_nome}}').join('Bodas de Prata Helena & Jorge')
-    .split('{{evento_data}}').join('16/12/2026')
-    .split('{{evento_local}}').join('Residência Gramado · Campinas/SP')
-    .split('{{evento_convidados}}').join('65 convidados')
-    .split('{{valor_total}}').join('R$ 16.800,00')
-    .split('{{resumo_parcelas}}').join(
-      'Plano financeiro composto por 2 parcelas totalizando R$ 16.800,00:\n' +
-        '1) Sinal 50% · Bodas de Prata: R$ 8.400,00 — vencimento em 15/11/2026 via Pix (Quitada);\n' +
-        '2) Quitação · Bodas de Prata: R$ 8.400,00 — vencimento em 14/12/2026 via Pix (A vencer).'
-    )
-    .split('{{data_atual}}').join('20/11/2026');
-
-  const marinaHash = computeDeterministicHashHex(
-    `ENV-BEL-MARINA2026|CTR-2026-001|Marina Vasconcelos|529.982.247-25|2026-08-11T14:22:18.000Z|${marinaBody}`
-  );
-
-  const contracts: LegalContract[] = [
-    {
-      id: 'ctr-seed-1',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyLegalName: 'Casa Imperial Eventos e Gastronomia Ltda',
-      companyDocument: '11.222.333/0001-81',
-      companyCityState: 'São Paulo/SP',
-      code: 'CTR-2026-001',
-      templateId: 'tpl-buffet-eventos',
-      templateTitle: 'Contrato de Prestação de Serviços de Buffet e Eventos',
-      clientId: 'fc-1',
-      clientName: 'Marina Vasconcelos & Lucas',
-      clientDocument: '529.982.247-25',
-      clientEmail: 'marina.vasconcelos@email.com',
-      clientWhatsapp: '(11) 98211-4409',
-      eventId: 'ev-1',
-      eventTitle: 'Casamento Marina & Lucas',
-      eventDate: '2026-12-14',
-      eventVenue: 'Espaço Villa Jardins · São Paulo/SP',
-      eventGuests: 220,
-      totalValue: 48600,
-      paymentSummary: '3 parcelas vinculadas (R$ 48.600,00)',
-      title: 'Contrato de Buffet · Casamento Marina & Lucas',
-      body: marinaBody,
-      status: 'ASSINADO',
-      signatureToken: 'bel-marina-2026',
-      providerDocumentId: 'ENV-BEL-MARINA2026',
-      createdAt: '2026-08-10T10:15:00Z',
-      updatedAt: '2026-08-11T14:22:18Z',
-      sentAt: '2026-08-10T11:00:00Z',
-      signatureCertificate: {
-        signerName: 'Marina Vasconcelos',
-        signerCpf: '529.982.247-25',
-        signedAt: '2026-08-11T14:22:18.000Z',
-        sha256Hash: marinaHash,
-        signatureImageBase64: SEED_HANDWRITTEN_SIGNATURE_SVG,
-        acceptedTerms: true,
-        providerName: 'SANDBOX_BEL',
-        providerDocumentId: 'ENV-BEL-MARINA2026',
-        userAgentSummary: `Mobile Safari · Assinatura Eletrônica ${BRAND_CONFIG.name}`,
-      },
-    },
-    {
-      id: 'ctr-seed-2',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyLegalName: 'Casa Imperial Eventos e Gastronomia Ltda',
-      companyDocument: '11.222.333/0001-81',
-      companyCityState: 'São Paulo/SP',
-      code: 'CTR-2026-002',
-      templateId: 'tpl-buffet-eventos',
-      templateTitle: 'Contrato de Prestação de Serviços de Buffet e Eventos',
-      clientId: 'fc-2',
-      clientName: 'Grupo Vértice Logística S/A',
-      clientDocument: '11.222.333/0001-81',
-      clientEmail: 'eventos@verticelogistica.com.br',
-      clientWhatsapp: '(11) 97430-8821',
-      eventId: 'ev-2',
-      eventTitle: 'Confraternização Executiva Vértice',
-      eventDate: '2026-12-18',
-      eventVenue: 'Rooftop Faria Lima · São Paulo/SP',
-      eventGuests: 160,
-      totalValue: 31400,
-      paymentSummary: '2 parcelas vinculadas (R$ 31.400,00)',
-      title: 'Contrato Corporativo · Confraternização Executiva Vértice',
-      body: verticeBody,
-      status: 'AGUARDANDO_ASSINATURA',
-      signatureToken: 'bel-vertice-2026',
-      providerDocumentId: 'ENV-BEL-VERTICE2026',
-      createdAt: '2026-12-05T09:30:00Z',
-      updatedAt: '2026-12-05T09:45:00Z',
-      sentAt: '2026-12-05T09:45:00Z',
-    },
-    {
-      id: 'ctr-seed-3',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyLegalName: 'Casa Imperial Eventos e Gastronomia Ltda',
-      companyDocument: '11.222.333/0001-81',
-      companyCityState: 'São Paulo/SP',
-      code: 'CTR-2026-003',
-      templateId: 'tpl-locacao-espaco',
-      templateTitle: 'Contrato de Locação de Espaço e Infraestrutura',
-      clientId: 'fc-3',
-      clientName: 'Comissão Medicina Turma 48',
-      clientDocument: 'A informar no ato da assinatura',
-      clientEmail: 'financeiro@med48formatura.org.br',
-      clientWhatsapp: '(11) 99104-5532',
-      eventId: 'ev-3',
-      eventTitle: 'Baile de Gala Medicina Turma 48',
-      eventDate: '2026-12-22',
-      eventVenue: 'Palácio das Convenções · São Paulo/SP',
-      eventGuests: 320,
-      totalValue: 64800,
-      paymentSummary: '3 parcelas vinculadas (R$ 64.800,00)',
-      title: 'Minuta Espaço & Buffet · Baile de Gala Medicina Turma 48',
-      body: med48Body,
-      status: 'RASCUNHO',
-      signatureToken: 'bel-med48-2026',
-      createdAt: '2026-12-06T15:10:00Z',
-      updatedAt: '2026-12-06T15:10:00Z',
-    },
-    // Isolated contract for Company 2 (PF — Linhares Private Dining)
-    {
-      id: 'ctr-seed-4',
-      companyId: 'comp-mentor-2',
-      companyDisplayName: 'Linhares Private Dining (PF)',
-      companyLegalName: 'Beatriz Linhares',
-      companyDocument: '529.982.247-25',
-      companyCityState: 'Campinas/SP',
-      code: 'CTR-2026-101',
-      templateId: 'tpl-buffet-eventos',
-      templateTitle: 'Contrato de Prestação de Serviços de Buffet e Eventos',
-      clientId: 'fc-4',
-      clientName: 'Helena & Jorge Andrade',
-      clientDocument: 'A informar no ato da assinatura',
-      clientEmail: 'helena.andrade@email.com',
-      clientWhatsapp: '(19) 99812-3310',
-      eventId: 'ev-5',
-      eventTitle: 'Bodas de Prata Helena & Jorge',
-      eventDate: '2026-12-16',
-      eventVenue: 'Residência Gramado · Campinas/SP',
-      eventGuests: 65,
-      totalValue: 16800,
-      paymentSummary: '2 parcelas vinculadas (R$ 16.800,00)',
-      title: 'Contrato Private Dining · Bodas de Prata Helena & Jorge',
-      body: helenaBody,
-      status: 'AGUARDANDO_ASSINATURA',
-      signatureToken: 'bel-helena-2026',
-      providerDocumentId: 'ENV-BEL-HELENA2026',
-      createdAt: '2026-11-20T14:00:00Z',
-      updatedAt: '2026-11-20T14:00:00Z',
-      sentAt: '2026-11-20T14:00:00Z',
-    },
-  ];
-
-  const seedAddendumBody = buildAddendumBody({
-    addendumNumber: 1,
-    contractCode: 'CTR-2026-001',
-    contractTitle: 'Contrato de Buffet · Casamento Marina & Lucas',
-    companyLegalName: 'Casa Imperial Eventos e Gastronomia Ltda',
-    companyDocument: '11.222.333/0001-81',
-    companyCityState: 'São Paulo/SP',
-    clientName: 'Marina Vasconcelos & Lucas',
-    clientDocument: '529.982.247-25',
-    eventTitle: 'Casamento Marina & Lucas',
-    eventDate: '2026-12-14',
-    eventVenue: 'Espaço Villa Jardins · São Paulo/SP',
-    category: 'ILHA_OPEN_BAR',
-    description:
-      'Inclusão de Ilha Gastronômica de Risotos Artesanais ao vivo (3 sabores) e estação de drinks autorais durante 4 horas de recepção.',
-    additionalValue: 6800,
-    currentDateIso: '2026-11-28',
-  });
-
-  const addenda: ContractAddendum[] = [
-    {
-      id: 'add-seed-1',
-      companyId: 'comp-mentor-1',
-      companyDisplayName: 'Casa Imperial Buffet (Modelo)',
-      companyLegalName: 'Casa Imperial Eventos e Gastronomia Ltda',
-      companyDocument: '11.222.333/0001-81',
-      companyCityState: 'São Paulo/SP',
-      contractId: 'ctr-seed-1',
-      contractCode: 'CTR-2026-001',
-      contractTitle: 'Contrato de Buffet · Casamento Marina & Lucas',
-      clientId: 'fc-1',
-      clientName: 'Marina Vasconcelos & Lucas',
-      clientDocument: '529.982.247-25',
-      clientWhatsapp: '(11) 98211-4409',
-      eventId: 'ev-1',
-      eventTitle: 'Casamento Marina & Lucas',
-      eventDate: '2026-12-14',
-      eventVenue: 'Espaço Villa Jardins · São Paulo/SP',
-      number: 1,
-      title: 'Inclusão de Ilha de Risotos & Bar Autoral',
-      category: 'ILHA_OPEN_BAR',
-      description:
-        'Inclusão de Ilha Gastronômica de Risotos Artesanais ao vivo (3 sabores) e estação de drinks autorais durante 4 horas de recepção.',
-      additionalValue: 6800,
-      body: seedAddendumBody,
-      status: 'AGUARDANDO_ASSINATURA',
-      signatureToken: 'bel-aditivo-marina-01',
-      providerDocumentId: 'ENV-BEL-ADD01',
-      createdAt: '2026-11-28T16:10:00Z',
-    },
-  ];
-
+function createInitialDatabase(): PersistedJuridicoDatabase {
   return {
     templates: SYSTEM_CONTRACT_TEMPLATES.map((t) => ({ ...t })),
-    contracts,
-    addenda,
-    seededCompanyIds: ['comp-mentor-1', 'comp-mentor-2'],
+    contracts: [],
+    addenda: [],
   };
 }
 
 function readDb(): PersistedJuridicoDatabase {
   try {
+    if (window.localStorage.getItem(LEGACY_JURIDICO_STORAGE_KEY)) {
+      window.localStorage.removeItem(LEGACY_JURIDICO_STORAGE_KEY);
+    }
     const raw = window.localStorage.getItem(JURIDICO_STORAGE_KEY);
     if (!raw) {
-      const seeded = createSeededDatabase();
-      window.localStorage.setItem(JURIDICO_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const fresh = createInitialDatabase();
+      window.localStorage.setItem(JURIDICO_STORAGE_KEY, JSON.stringify(fresh));
+      return fresh;
     }
     const parsed = JSON.parse(raw) as PersistedJuridicoDatabase;
     if (
@@ -470,13 +201,13 @@ function readDb(): PersistedJuridicoDatabase {
       !Array.isArray(parsed.contracts) ||
       !Array.isArray(parsed.addenda)
     ) {
-      const seeded = createSeededDatabase();
-      window.localStorage.setItem(JURIDICO_STORAGE_KEY, JSON.stringify(seeded));
-      return seeded;
+      const fresh = createInitialDatabase();
+      window.localStorage.setItem(JURIDICO_STORAGE_KEY, JSON.stringify(fresh));
+      return fresh;
     }
     return parsed;
   } catch {
-    return createSeededDatabase();
+    return createInitialDatabase();
   }
 }
 
@@ -488,52 +219,12 @@ function writeDb(db: PersistedJuridicoDatabase): void {
   }
 }
 
-const delay = (ms = 35) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const delay = (ms = 30) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function generateNextContractCode(existing: LegalContract[]): string {
-  const year = 2026;
+  const year = new Date().getUTCFullYear();
   const nextNumber = existing.length + 1;
   return `CTR-${year}-${String(nextNumber).padStart(3, '0')}`;
-}
-
-function ensureCompanyLegalSeeded(db: PersistedJuridicoDatabase, companyId: string): PersistedJuridicoDatabase {
-  const seeded = new Set(db.seededCompanyIds || ['comp-mentor-1', 'comp-mentor-2']);
-  const hasContracts = db.contracts.some((c) => c.companyId === companyId);
-
-  if (!seeded.has(companyId) && !hasContracts) {
-    const base = createSeededDatabase();
-    const clonedContracts = base.contracts
-      .filter((c) => c.companyId === 'comp-mentor-1')
-      .map((c) => ({
-        ...c,
-        id: `${companyId}-${c.id}`,
-        companyId,
-        clientId: `${companyId}-${c.clientId}`,
-        eventId: `${companyId}-${c.eventId}`,
-        signatureToken: `${companyId}-${c.signatureToken}`,
-        providerDocumentId: c.providerDocumentId ? `${c.providerDocumentId}-${companyId.slice(-4)}` : undefined,
-      }));
-    const clonedAddenda = base.addenda
-      .filter((a) => a.companyId === 'comp-mentor-1')
-      .map((a) => ({
-        ...a,
-        id: `${companyId}-${a.id}`,
-        companyId,
-        contractId: `${companyId}-${a.contractId}`,
-        clientId: `${companyId}-${a.clientId}`,
-        eventId: `${companyId}-${a.eventId}`,
-        signatureToken: `${companyId}-${a.signatureToken}`,
-      }));
-
-    db.contracts = [...clonedContracts, ...db.contracts];
-    db.addenda = [...clonedAddenda, ...db.addenda];
-    seeded.add(companyId);
-    db.seededCompanyIds = Array.from(seeded);
-    writeDb(db);
-  } else if (!db.seededCompanyIds) {
-    db.seededCompanyIds = Array.from(seeded);
-  }
-  return db;
 }
 
 export const juridicoService = {
@@ -543,7 +234,7 @@ export const juridicoService = {
     templates: ContractTemplate[];
   }> {
     await delay(25);
-    const db = ensureCompanyLegalSeeded(readDb(), companyId);
+    const db = readDb();
     const contracts = db.contracts
       .filter((c) => c.companyId === companyId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))

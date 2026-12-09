@@ -28,7 +28,7 @@ import { comercialService } from '../../services/comercialService';
 import { financeService } from '../../services/financeService';
 import { operacionalService } from '../../services/operacionalService';
 import { ADDON_MODULES } from '../../services/seedData';
-import type { EventItem, EventStatus } from '../../types';
+import { isAdminRole, type EventItem, type EventStatus } from '../../types';
 import {
   formatCurrencyBRL,
   getCompanyDisplayName,
@@ -124,7 +124,8 @@ export function DashboardPage() {
     activeCompany,
     mentorshipProgressPercent,
     events,
-    clients
+    clients,
+    benchData.charges
   );
   const activeAddonsCount = countEnabledAddons(subscription);
 
@@ -246,11 +247,13 @@ export function DashboardPage() {
                 <span className="text-red-600 font-medium">
                   {snapshot.receivablesOverdueCount}{' '}
                   {snapshot.receivablesOverdueCount === 1
-                    ? 'sinal pendente'
-                    : 'sinais pendentes'}
+                    ? 'cobrança em atraso'
+                    : 'cobranças em atraso'}
                 </span>
-              ) : (
+              ) : snapshot.receivablesTotal > 0 ? (
                 <span className="text-emerald-700 font-medium">100% em dia no período</span>
+              ) : (
+                <span className="text-slate-500 font-normal">Nenhuma cobrança em aberto</span>
               )}
             </p>
           </div>
@@ -502,7 +505,7 @@ export function DashboardPage() {
                 <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
               </button>
 
-              {user?.role === 'MENTOR_ADMIN' && (
+              {isAdminRole(user?.role, user?.email) && (
                 <button
                   type="button"
                   onClick={() => navigate('torre-mentor')}

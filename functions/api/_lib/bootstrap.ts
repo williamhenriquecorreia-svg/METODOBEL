@@ -1,27 +1,32 @@
 /**
- * Idempotent Cloudflare D1 Auto-Initialization & Initial Admin Bootstrapper.
+ * Idempotent Cloudflare D1 Multi-Tenant Auto-Initialization, Schema Migration,
+ * Demo Data Purge, Founder Guarantee, and Admin Audit Logger.
  *
- * Runs automatically on API startup/auth requests with zero external CLI/PowerShell setup:
- *   1. Creates all BuffeTech D1 tables and indexes (`CREATE TABLE/INDEX IF NOT EXISTS`).
- *   2. Checks if the `users` table is empty. If so, provisions the initial administrator
- *      account (`willian.correia@buffetech.com.br`) using a Web Crypto PBKDF2-SHA-256 hash.
+ * Runs automatically on API requests with zero external CLI/PowerShell commands:
+ *   1. Creates all BuffeTech D1 tables & indexes (`tenant_id NOT NULL` on every business table).
+ *   2. Migrates legacy D1 installations cleanly to add `tenant_id`, `token_version`,
+ *      `founder`/`master_admin`/`client` role support, and `admin_audit_logs`.
+ *   3. Idempotently removes demo/test records (`TESTE LTDA`, mock companies/events/charges/clients)
+ *      while preserving `willian.correia@buffetech.com.br` intact with `role = 'founder'`.
+ *   4. Provisions the Founder account if `users` is empty.
  *
  * 100% Edge-Native — zero Node.js module imports.
  */
 
-import { hashPassword } from './crypto';
-import type { D1Database, Env } from './types';
+import { generateSecureToken, hashPassword } from './crypto';
+import { FOUNDER_EMAIL, type D1Database, type Env } from './types';
 
-// Precomputed PBKDF2-SHA-256 (100,000 iterations) hash for initial admin bootstrap.
+// Precomputed PBKDF2-SHA-256 (100,000 iterations) hash for initial founder bootstrap.
 // Can be overridden via Cloudflare Pages Secret `INITIAL_ADMIN_PASSWORD`.
-const DEFAULT_INITIAL_ADMIN_PASSWORD_HASH =
+const DEFAULT_INITIAL_FOUNDER_PASSWORD_HASH =
   'pbkdf2_sha256$100000$s7tXJU2Q2AtWBrXgktDLEg$YO76OS5NJEdV85W8uCgRA_q36EiwNDciuD-tZThzFQA';
 
-const INITIAL_ADMIN_CONFIG = {
+export const FOUNDER_BOOTSTRAP_CONFIG = {
   id: 'usr-admin-william',
+  tenantId: 'tenant-founder-william',
   name: 'William',
-  email: 'willian.correia@buffetech.com.br',
-  role: 'admin',
+  email: FOUNDER_EMAIL,
+  role: 'founder',
   activeModulesJson: JSON.stringify([
     'finance',
     'juridical',
@@ -31,29 +36,49 @@ const INITIAL_ADMIN_CONFIG = {
     'mentorship',
   ]),
   subscriptionStatus: 'ATIVA',
-  planName: 'Torre Super Admin BuffeTech',
+  planName: 'Soberania Fundador BuffeTech',
 } as const;
+
+const BUSINESS_TABLES_WITH_TENANT = [
+  'companies',
+  'clients',
+  'events',
+  'charges',
+  'contracts',
+  'proposals',
+  'expenses',
+  'inventory_items',
+  'freelancers',
+  'mentorship_tasks',
+] as const;
 
 export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'CLIENT' CHECK (role IN ('CLIENT', 'MENTOR_ADMIN', 'admin')),
+    role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
     phone TEXT,
+    company_name TEXT,
+    company_type TEXT DEFAULT 'PJ',
+    city_state TEXT,
     must_change_password INTEGER NOT NULL DEFAULT 1 CHECK (must_change_password IN (0, 1)),
     active_modules_json TEXT NOT NULL DEFAULT '{"financeiro":false,"juridico":false,"comercial":false,"operacional":false,"equipe":false,"acervo":false}',
     subscription_status TEXT NOT NULL DEFAULT 'ATIVA' CHECK (subscription_status IN ('ATIVA', 'TRIAL', 'ATRASADA', 'SUSPENSA', 'PENDENTE_PRIMEIRO_ACESSO', 'CANCELADA')),
     plan_name TEXT NOT NULL DEFAULT 'Plano Aceleração BuffeTech',
+    token_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)`,
   `CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users (subscription_status)`,
 
   `CREATE TABLE IF NOT EXISTS companies (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     type TEXT NOT NULL CHECK (type IN ('PF', 'PJ')),
     legal_name TEXT NOT NULL,
@@ -68,11 +93,13 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_companies_tenant ON companies (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_owner ON companies (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_owner_active ON companies (owner_id, active)`,
 
   `CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -85,12 +112,14 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_clients_tenant ON clients (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_clients_company ON clients (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_clients_owner_company ON clients (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_clients_tenant_company ON clients (tenant_id, company_id)`,
 
   `CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     client_id TEXT NOT NULL,
@@ -109,14 +138,16 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE,
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_events_tenant ON events (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_events_owner ON events (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_events_company ON events (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_events_owner_company_date ON events (owner_id, company_id, event_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_events_tenant_company_date ON events (tenant_id, company_id, event_date)`,
   `CREATE INDEX IF NOT EXISTS idx_events_client ON events (client_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_events_portal_token ON events (portal_token) WHERE portal_token IS NOT NULL`,
 
   `CREATE TABLE IF NOT EXISTS charges (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     event_id TEXT,
@@ -140,14 +171,16 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE SET NULL,
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_charges_tenant ON charges (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_owner ON charges (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_company ON charges (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_charges_owner_company_status ON charges (owner_id, company_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_charges_tenant_company_status ON charges (tenant_id, company_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_event ON charges (event_id)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_due_date ON charges (company_id, due_date)`,
 
   `CREATE TABLE IF NOT EXISTS contracts (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     event_id TEXT,
@@ -169,14 +202,16 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE SET NULL,
     FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_contracts_tenant ON contracts (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_contracts_owner ON contracts (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_contracts_company ON contracts (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_contracts_owner_company ON contracts (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_contracts_tenant_company ON contracts (tenant_id, company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_contracts_event ON contracts (event_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_contracts_sign_token ON contracts (sign_token) WHERE sign_token IS NOT NULL`,
 
   `CREATE TABLE IF NOT EXISTS proposals (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     code TEXT,
@@ -200,13 +235,15 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE,
     FOREIGN KEY (approved_event_id) REFERENCES events (id) ON DELETE SET NULL
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_proposals_tenant ON proposals (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_proposals_owner ON proposals (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_proposals_company ON proposals (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_proposals_owner_company_status ON proposals (owner_id, company_id, status)`,
+  `CREATE INDEX IF NOT EXISTS idx_proposals_tenant_company_status ON proposals (tenant_id, company_id, status)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_public_token ON proposals (public_token)`,
 
   `CREATE TABLE IF NOT EXISTS expenses (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     event_id TEXT,
@@ -224,13 +261,15 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE,
     FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE SET NULL
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_expenses_tenant ON expenses (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_owner ON expenses (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_company ON expenses (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_expenses_owner_company ON expenses (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_expenses_tenant_company ON expenses (tenant_id, company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_event ON expenses (event_id)`,
 
   `CREATE TABLE IF NOT EXISTS inventory_items (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -245,12 +284,14 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_inventory_tenant ON inventory_items (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_owner ON inventory_items (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_company ON inventory_items (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_inventory_owner_company ON inventory_items (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_inventory_tenant_company ON inventory_items (tenant_id, company_id)`,
 
   `CREATE TABLE IF NOT EXISTS freelancers (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
     name TEXT NOT NULL,
@@ -266,12 +307,14 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_freelancers_tenant ON freelancers (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_freelancers_owner ON freelancers (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_freelancers_company ON freelancers (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_freelancers_owner_company ON freelancers (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_freelancers_tenant_company ON freelancers (tenant_id, company_id)`,
 
   `CREATE TABLE IF NOT EXISTS mentorship_tasks (
     id TEXT PRIMARY KEY,
+    tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT,
     pillar TEXT NOT NULL,
@@ -284,57 +327,309 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
     FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE SET NULL
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_tenant ON mentorship_tasks (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_owner ON mentorship_tasks (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_company ON mentorship_tasks (company_id)`,
-  `CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_owner_company ON mentorship_tasks (owner_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_tenant_company ON mentorship_tasks (tenant_id, company_id)`,
+
+  `CREATE TABLE IF NOT EXISTS admin_audit_logs (
+    id TEXT PRIMARY KEY,
+    actor_user_id TEXT NOT NULL,
+    actor_email TEXT NOT NULL,
+    actor_role TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_user_id TEXT,
+    target_email TEXT,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_logs (actor_user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_logs (target_user_id)`,
 ];
 
 let cachedBootstrapPromise: Promise<void> | null = null;
 let cachedDbInstance: D1Database | null = null;
 
-async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
-  // 1. Ensure all tables and indexes exist in D1 (idempotent)
-  const preparedStatements = D1_SCHEMA_STATEMENTS.map((sql) => db.prepare(sql));
-  await db.batch(preparedStatements);
-
-  // 2. Seed initial administrator only if `users` table is completely empty
-  const countRow = await db
-    .prepare('SELECT COUNT(*) AS total FROM users')
-    .first<{ total?: number | string }>();
-
-  const totalUsers = Number(countRow?.total ?? 0);
-  if (totalUsers === 0) {
-    const customInitialPassword =
-      typeof env?.INITIAL_ADMIN_PASSWORD === 'string' ? env.INITIAL_ADMIN_PASSWORD.trim() : '';
-    const passwordHash = customInitialPassword
-      ? await hashPassword(customInitialPassword)
-      : DEFAULT_INITIAL_ADMIN_PASSWORD_HASH;
-
-    await db
-      .prepare(
-        `INSERT OR IGNORE INTO users (
-           id, name, email, password_hash, role, must_change_password,
-           active_modules_json, subscription_status, plan_name
-         ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`
-      )
-      .bind(
-        INITIAL_ADMIN_CONFIG.id,
-        INITIAL_ADMIN_CONFIG.name,
-        INITIAL_ADMIN_CONFIG.email,
-        passwordHash,
-        INITIAL_ADMIN_CONFIG.role,
-        INITIAL_ADMIN_CONFIG.activeModulesJson,
-        INITIAL_ADMIN_CONFIG.subscriptionStatus,
-        INITIAL_ADMIN_CONFIG.planName
-      )
-      .run();
+async function getTableColumns(db: D1Database, tableName: string): Promise<Set<string>> {
+  try {
+    const res = await db.prepare(`PRAGMA table_info(${tableName})`).all<{ name?: string }>();
+    return new Set(
+      (res.results || [])
+        .map((row) => (typeof row.name === 'string' ? row.name.toLowerCase() : ''))
+        .filter(Boolean)
+    );
+  } catch {
+    return new Set();
   }
 }
 
 /**
- * Idempotently initializes the Cloudflare D1 schema and seeds the initial admin user
- * if the database is empty. Uses single-flight caching per Worker isolate and clears
- * the cache on error so transient D1 hiccups recover automatically.
+ * Safely migrates pre-existing D1 databases that were provisioned before
+ * `tenant_id`, `token_version`, or `founder`/`master_admin` roles existed.
+ */
+async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
+  // 1. Check if `users` table has legacy CHECK constraint lacking 'founder' or 'master_admin'
+  try {
+    const meta = await db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users' LIMIT 1`)
+      .first<{ sql?: string }>();
+
+    const existingSql = meta?.sql || '';
+    const userCols = await getTableColumns(db, 'users');
+
+    if (
+      existingSql &&
+      (!existingSql.includes("'founder'") ||
+        !existingSql.includes("'master_admin'") ||
+        !userCols.has('tenant_id'))
+    ) {
+      const hasTenant = userCols.has('tenant_id');
+      const hasCompanyName = userCols.has('company_name');
+      const hasCompanyType = userCols.has('company_type');
+      const hasCityState = userCols.has('city_state');
+      const hasTokenVersion = userCols.has('token_version');
+
+      await db.batch([
+        db.prepare(`PRAGMA foreign_keys = OFF`),
+        db.prepare(`CREATE TABLE IF NOT EXISTS users_migrated (
+          id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          name TEXT NOT NULL,
+          email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
+          phone TEXT,
+          company_name TEXT,
+          company_type TEXT DEFAULT 'PJ',
+          city_state TEXT,
+          must_change_password INTEGER NOT NULL DEFAULT 1 CHECK (must_change_password IN (0, 1)),
+          active_modules_json TEXT NOT NULL DEFAULT '{"financeiro":false,"juridico":false,"comercial":false,"operacional":false,"equipe":false,"acervo":false}',
+          subscription_status TEXT NOT NULL DEFAULT 'ATIVA' CHECK (subscription_status IN ('ATIVA', 'TRIAL', 'ATRASADA', 'SUSPENSA', 'PENDENTE_PRIMEIRO_ACESSO', 'CANCELADA')),
+          plan_name TEXT NOT NULL DEFAULT 'Plano Aceleração BuffeTech',
+          token_version INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+          updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )`),
+        db.prepare(
+          `INSERT OR REPLACE INTO users_migrated (
+             id, tenant_id, name, email, password_hash, role, phone,
+             company_name, company_type, city_state,
+             must_change_password, active_modules_json, subscription_status, plan_name,
+             token_version, created_at, updated_at
+           )
+           SELECT
+             id,
+             ${hasTenant ? `COALESCE(NULLIF(tenant_id, ''), 'tenant-' || id)` : `CASE WHEN LOWER(email) = '${FOUNDER_EMAIL}' THEN '${FOUNDER_BOOTSTRAP_CONFIG.tenantId}' ELSE 'tenant-' || id END`},
+             name,
+             email,
+             password_hash,
+             CASE
+               WHEN LOWER(email) = '${FOUNDER_EMAIL}' THEN 'founder'
+               WHEN LOWER(role) IN ('admin', 'mentor_admin', 'master_admin') THEN 'master_admin'
+               ELSE 'client'
+             END,
+             phone,
+             ${hasCompanyName ? 'company_name' : 'NULL'},
+             ${hasCompanyType ? `COALESCE(company_type, 'PJ')` : `'PJ'`},
+             ${hasCityState ? 'city_state' : 'NULL'},
+             must_change_password,
+             active_modules_json,
+             subscription_status,
+             plan_name,
+             ${hasTokenVersion ? 'COALESCE(token_version, 1)' : '1'},
+             created_at,
+             updated_at
+           FROM users`
+        ),
+        db.prepare(`DROP TABLE users`),
+        db.prepare(`ALTER TABLE users_migrated RENAME TO users`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id)`),
+        db.prepare(`CREATE INDEX IF NOT EXISTS idx_users_role ON users (role)`),
+        db.prepare(
+          `CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users (subscription_status)`
+        ),
+        db.prepare(`PRAGMA foreign_keys = ON`),
+      ]);
+    } else if (userCols.size > 0) {
+      if (!userCols.has('token_version')) {
+        await db.prepare(`ALTER TABLE users ADD COLUMN token_version INTEGER NOT NULL DEFAULT 1`).run();
+      }
+      if (!userCols.has('company_name')) {
+        await db.prepare(`ALTER TABLE users ADD COLUMN company_name TEXT`).run();
+      }
+      if (!userCols.has('company_type')) {
+        await db.prepare(`ALTER TABLE users ADD COLUMN company_type TEXT DEFAULT 'PJ'`).run();
+      }
+      if (!userCols.has('city_state')) {
+        await db.prepare(`ALTER TABLE users ADD COLUMN city_state TEXT`).run();
+      }
+    }
+  } catch (err) {
+    console.error('[BuffeTech D1 Users Migration Warning]', err instanceof Error ? err.message : err);
+  }
+
+  // 2. Ensure every business table has `tenant_id NOT NULL` + index and backfills any empty tenant_id
+  for (const table of BUSINESS_TABLES_WITH_TENANT) {
+    try {
+      const cols = await getTableColumns(db, table);
+      if (cols.size > 0 && !cols.has('tenant_id')) {
+        await db.prepare(`ALTER TABLE ${table} ADD COLUMN tenant_id TEXT NOT NULL DEFAULT ''`).run();
+        await db
+          .prepare(
+            `UPDATE ${table}
+             SET tenant_id = COALESCE(
+               (SELECT u.tenant_id FROM users u WHERE u.id = ${table}.owner_id LIMIT 1),
+               'tenant-' || owner_id
+             )
+             WHERE tenant_id = '' OR tenant_id IS NULL`
+          )
+          .run();
+        await db.prepare(`CREATE INDEX IF NOT EXISTS idx_${table}_tenant ON ${table} (tenant_id)`).run();
+      }
+    } catch (err) {
+      console.error(
+        `[BuffeTech D1 Migration Warning:${table}]`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+}
+
+/**
+ * Idempotently purges initial demo / placeholder records (`TESTE LTDA`, mock companies,
+ * mock events, charges, contracts, leads) from D1 while strictly preserving
+ * `willian.correia@buffetech.com.br` and any real production accounts.
+ */
+async function cleanupLegacyDemoRecords(db: D1Database): Promise<void> {
+  try {
+    const demoCompanies = await db
+      .prepare(
+        `SELECT id FROM companies
+         WHERE UPPER(TRIM(COALESCE(legal_name, ''))) LIKE '%TESTE LTDA%'
+            OR UPPER(TRIM(COALESCE(trade_name, ''))) LIKE '%TESTE LTDA%'
+            OR id LIKE 'comp-mentor-%'
+            OR id LIKE 'comp-demo-%'
+            OR trade_name IN ('Casa Imperial Buffet (Modelo)', 'Linhares Private Dining (PF)')`
+      )
+      .all<{ id: string }>();
+
+    const companyIds = (demoCompanies.results || []).map((r) => r.id).filter(Boolean);
+    for (const cid of companyIds) {
+      await db.batch([
+        db.prepare(`DELETE FROM charges WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM expenses WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM contracts WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM proposals WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM inventory_items WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM freelancers WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM mentorship_tasks WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM events WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM clients WHERE company_id = ?`).bind(cid),
+        db.prepare(`DELETE FROM companies WHERE id = ?`).bind(cid),
+      ]);
+    }
+
+    // Remove legacy demo accounts while strictly preserving Founder account
+    await db
+      .prepare(
+        `DELETE FROM users
+         WHERE (
+           LOWER(email) IN (
+             'carolina@casaimperialbuffet.com.br',
+             'mentor@buffetech.com.br',
+             'mentor@metodobel.com.br',
+             'contato@buffetexemplo.com.br'
+           )
+           OR id LIKE 'usr-demo-%'
+         )
+         AND LOWER(email) != ?`
+      )
+      .bind(FOUNDER_EMAIL)
+      .run();
+  } catch (err) {
+    console.error('[BuffeTech D1 Demo Cleanup Warning]', err instanceof Error ? err.message : err);
+  }
+}
+
+async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
+  // 1. Ensure all tables exist first (without indexes yet, so legacy tables lacking `tenant_id` don't fail)
+  const tableStatements = D1_SCHEMA_STATEMENTS.filter((sql) =>
+    sql.trimStart().toUpperCase().startsWith('CREATE TABLE')
+  );
+  const indexStatements = D1_SCHEMA_STATEMENTS.filter((sql) =>
+    !sql.trimStart().toUpperCase().startsWith('CREATE TABLE')
+  );
+
+  await db.batch(tableStatements.map((sql) => db.prepare(sql)));
+
+  // 2. Migrate any legacy D1 tables to add `tenant_id`, `token_version`, and `founder`/`master_admin` roles
+  await migrateLegacySchemaIfNeeded(db);
+
+  // 3. Create all indexes now that `tenant_id` exists on every table
+  await db.batch(indexStatements.map((sql) => db.prepare(sql)));
+
+  // 4. Idempotently clean demo/placeholder records (`TESTE LTDA` and mock records)
+  await cleanupLegacyDemoRecords(db);
+
+  // 4. Guarantee Founder account (`willian.correia@buffetech.com.br`) exists and holds `role = 'founder'`
+  const existingFounder = await db
+    .prepare(`SELECT id, role, tenant_id FROM users WHERE LOWER(email) = ? LIMIT 1`)
+    .bind(FOUNDER_EMAIL)
+    .first<{ id: string; role: string; tenant_id: string }>();
+
+  if (existingFounder) {
+    if (existingFounder.role !== 'founder' || !existingFounder.tenant_id) {
+      await db
+        .prepare(
+          `UPDATE users
+           SET role = 'founder',
+               tenant_id = COALESCE(NULLIF(tenant_id, ''), ?),
+               subscription_status = 'ATIVA',
+               active_modules_json = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`
+        )
+        .bind(
+          FOUNDER_BOOTSTRAP_CONFIG.tenantId,
+          FOUNDER_BOOTSTRAP_CONFIG.activeModulesJson,
+          existingFounder.id
+        )
+        .run();
+    }
+    return;
+  }
+
+  // Only auto-provision Founder if no users exist yet (or Founder row is missing)
+  const customInitialPassword =
+    typeof env?.INITIAL_ADMIN_PASSWORD === 'string' ? env.INITIAL_ADMIN_PASSWORD.trim() : '';
+  const passwordHash = customInitialPassword
+    ? await hashPassword(customInitialPassword)
+    : DEFAULT_INITIAL_FOUNDER_PASSWORD_HASH;
+
+  await db
+    .prepare(
+      `INSERT OR IGNORE INTO users (
+         id, tenant_id, name, email, password_hash, role, must_change_password,
+         active_modules_json, subscription_status, plan_name, token_version
+       ) VALUES (?, ?, ?, ?, ?, 'founder', 1, ?, ?, ?, 1)`
+    )
+    .bind(
+      FOUNDER_BOOTSTRAP_CONFIG.id,
+      FOUNDER_BOOTSTRAP_CONFIG.tenantId,
+      FOUNDER_BOOTSTRAP_CONFIG.name,
+      FOUNDER_BOOTSTRAP_CONFIG.email,
+      passwordHash,
+      FOUNDER_BOOTSTRAP_CONFIG.activeModulesJson,
+      FOUNDER_BOOTSTRAP_CONFIG.subscriptionStatus,
+      FOUNDER_BOOTSTRAP_CONFIG.planName
+    )
+    .run();
+}
+
+/**
+ * Idempotently initializes the Cloudflare D1 schema, enforces multi-tenant `tenant_id`,
+ * purges legacy demo records (`TESTE LTDA`), and guarantees the `founder` account.
  */
 export async function bootstrapDatabase(db: D1Database, env?: Env): Promise<void> {
   if (cachedBootstrapPromise && cachedDbInstance === db) {
@@ -349,6 +644,43 @@ export async function bootstrapDatabase(db: D1Database, env?: Env): Promise<void
   });
 
   return cachedBootstrapPromise;
+}
+
+export async function recordAdminAuditLog(
+  db: D1Database,
+  entry: {
+    actorUserId: string;
+    actorEmail: string;
+    actorRole: string;
+    action: string;
+    targetUserId?: string | null;
+    targetEmail?: string | null;
+    detail: string;
+  }
+): Promise<void> {
+  try {
+    const id = generateSecureToken('aud', 9);
+    await db
+      .prepare(
+        `INSERT INTO admin_audit_logs (
+           id, actor_user_id, actor_email, actor_role, action,
+           target_user_id, target_email, detail
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(
+        id,
+        entry.actorUserId,
+        entry.actorEmail,
+        entry.actorRole,
+        entry.action,
+        entry.targetUserId ?? null,
+        entry.targetEmail ?? null,
+        entry.detail.slice(0, 500)
+      )
+      .run();
+  } catch (err) {
+    console.error('[BuffeTech Audit Log Error]', err instanceof Error ? err.message : err);
+  }
 }
 
 /**

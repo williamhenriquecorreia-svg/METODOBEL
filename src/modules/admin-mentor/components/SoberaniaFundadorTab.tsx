@@ -1,0 +1,863 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertOctagon,
+  Check,
+  Copy,
+  KeyRound,
+  Lock,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldAlert,
+  ShieldCheck,
+  Trash2,
+  Unlock,
+  UserCog,
+} from 'lucide-react';
+import { Modal } from '../../../components/common/Modal';
+import { StatusBadge } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
+import { useAuth } from '../../../contexts/AuthContext';
+import { useToast } from '../../../contexts/ToastContext';
+import { storageService } from '../../../services/storageService';
+import {
+  FOUNDER_EMAIL,
+  getUserRoleLabel,
+  isFounderRole,
+  type AdminAccountSummary,
+  type SoberaniaSnapshot,
+} from '../../../types';
+import { validateEmail } from '../../../utils/validation';
+
+function formatAuditDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
+function getAccountStatusBadge(status: AdminAccountSummary['subscriptionStatus']) {
+  switch (status) {
+    case 'ATIVA':
+      return { label: 'Ativa', tone: 'success' as const };
+    case 'TRIAL':
+      return { label: 'Trial', tone: 'warning' as const };
+    case 'PENDENTE_PRIMEIRO_ACESSO':
+      return { label: 'Aguardando 1º acesso', tone: 'neutral' as const };
+    case 'ATRASADA':
+      return { label: 'Pagamento atrasado', tone: 'danger' as const };
+    case 'SUSPENSA':
+      return { label: 'Bloqueada / Suspensa', tone: 'danger' as const };
+    default:
+      return { label: status || 'Indefinido', tone: 'neutral' as const };
+  }
+}
+
+function getAuditActionMeta(action: string): {
+  label: string;
+  tone: 'success' | 'warning' | 'danger' | 'neutral';
+} {
+  switch (action) {
+    case 'CREATE_MASTER_ADMIN':
+      return { label: 'Novo Admin Mestre', tone: 'success' };
+    case 'CREATE_CLIENT':
+      return { label: 'Novo Cliente', tone: 'success' };
+    case 'DELETE_MASTER_ADMIN':
+    case 'DELETE_USER':
+      return { label: 'Exclusão de Conta', tone: 'danger' };
+    case 'EMERGENCY_LOCK':
+      return { label: 'Bloqueio Emergencial', tone: 'danger' };
+    case 'EMERGENCY_RECOVER':
+      return { label: 'Recuperação Emergencial', tone: 'warning' };
+    case 'SUSPEND_MASTER_ADMIN':
+      return { label: 'Admin Suspenso', tone: 'warning' };
+    case 'REACTIVATE_MASTER_ADMIN':
+      return { label: 'Admin Reativado', tone: 'success' };
+    case 'UPDATE_USER':
+      return { label: 'Alteração de Conta', tone: 'neutral' };
+    default:
+      return { label: action, tone: 'neutral' };
+  }
+}
+
+export function SoberaniaFundadorTab() {
+  const { user } = useAuth();
+  const { showToast } = useToast();
+
+  const isFounder = isFounderRole(user?.role, user?.email);
+
+  const [snapshot, setSnapshot] = useState<SoberaniaSnapshot | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [busyActionId, setBusyActionId] = useState<string | null>(null);
+
+  // Create Master Admin modal
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [masterName, setMasterName] = useState('');
+  const [masterEmail, setMasterEmail] = useState('');
+  const [masterPhone, setMasterPhone] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [creatingMaster, setCreatingMaster] = useState(false);
+
+  // Generated credentials / recovery credentials modal
+  const [credentialsModal, setCredentialsModal] = useState<{
+    title: string;
+    subtitle: string;
+    email: string;
+    password: string;
+  } | null>(null);
+  const [copiedCreds, setCopiedCreds] = useState(false);
+
+  // Inline confirmation modal (no window.confirm)
+  const [confirmModal, setConfirmModal] = useState<{
+    type: 'DELETE_MASTER' | 'EMERGENCY_LOCK' | 'EMERGENCY_RECOVER';
+    account: AdminAccountSummary;
+    reason: string;
+  } | null>(null);
+
+  // Emergency list search
+  const [accountSearch, setAccountSearch] = useState('');
+
+  const loadSnapshot = useCallback(async () => {
+    if (!isFounder) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await storageService.getFounderSovereignty();
+      setSnapshot(data);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar o painel de Soberania do Fundador.'
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [isFounder]);
+
+  useEffect(() => {
+    loadSnapshot();
+  }, [loadSnapshot]);
+
+  const filteredEmergencyAccounts = useMemo(() => {
+    if (!snapshot) return [];
+    const q = accountSearch.trim().toLowerCase();
+    return snapshot.allAccounts.filter((acc) => {
+      if (acc.role === 'founder' || acc.email.toLowerCase() === FOUNDER_EMAIL) return false;
+      if (!q) return true;
+      return `${acc.name} ${acc.email} ${acc.companyName || ''} ${acc.tenantId}`
+        .toLowerCase()
+        .includes(q);
+    });
+  }, [snapshot, accountSearch]);
+
+  if (!isFounder) {
+    return (
+      <section className="bg-white border border-red-200 rounded-2xl p-8 text-center space-y-3">
+        <div className="w-12 h-12 rounded-xl bg-red-50 text-red-600 flex items-center justify-center mx-auto">
+          <ShieldAlert className="w-6 h-6" aria-hidden="true" />
+        </div>
+        <h2 className="text-lg font-semibold text-slate-900">
+          Acesso Exclusivo do Fundador
+        </h2>
+        <p className="text-sm text-slate-600 max-w-lg mx-auto leading-relaxed">
+          Esta seção é restrita à conta fundadora imutável da plataforma {BRAND_CONFIG.name} e
+          possui validação estrita no servidor (HTTP 403).
+        </p>
+      </section>
+    );
+  }
+
+  const handleCreateMasterAdmin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreateError(null);
+    if (masterName.trim().length < 2) {
+      setCreateError('Informe o nome completo do administrador.');
+      return;
+    }
+    if (!validateEmail(masterEmail)) {
+      setCreateError('Informe um e-mail válido.');
+      return;
+    }
+
+    setCreatingMaster(true);
+    try {
+      const submittedEmail = masterEmail.trim().toLowerCase();
+      const result = await storageService.createMasterAdmin({
+        name: masterName.trim(),
+        email: submittedEmail,
+        phone: masterPhone.trim() || undefined,
+      });
+      setCreateModalOpen(false);
+      setMasterName('');
+      setMasterEmail('');
+      setMasterPhone('');
+      setCopiedCreds(false);
+      setCredentialsModal({
+        title: 'Novo Admin Mestre Provisionado',
+        subtitle:
+          'Envie esta senha provisória por canal seguro. O sistema exigirá troca imediata no primeiro acesso.',
+        email: submittedEmail,
+        password: result.provisionalPassword,
+      });
+      showToast('Admin Mestre criado com sucesso', { variant: 'success' });
+      await loadSnapshot();
+    } catch (err) {
+      setCreateError(
+        err instanceof Error ? err.message : 'Não foi possível criar o Admin Mestre.'
+      );
+    } finally {
+      setCreatingMaster(false);
+    }
+  };
+
+  const handleToggleMasterStatus = async (account: AdminAccountSummary) => {
+    const nextStatus = account.subscriptionStatus === 'SUSPENSA' ? 'ATIVA' : 'SUSPENSA';
+    setBusyActionId(account.id);
+    try {
+      await storageService.toggleMasterAdminStatus(account.id);
+      showToast(
+        nextStatus === 'SUSPENSA'
+          ? `Admin Mestre ${account.name} suspenso e sessões revogadas`
+          : `Admin Mestre ${account.name} reativado`,
+        { variant: nextStatus === 'SUSPENSA' ? 'warning' : 'success' }
+      );
+      await loadSnapshot();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Falha ao atualizar status do Admin Mestre.',
+        { variant: 'error' }
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmModal) return;
+    const { type, account } = confirmModal;
+    setBusyActionId(account.id);
+    try {
+      if (type === 'DELETE_MASTER') {
+        await storageService.deleteMasterAdmin(account.id);
+        showToast(`Admin Mestre ${account.email} removido permanentemente`, { variant: 'info' });
+      } else if (type === 'EMERGENCY_LOCK') {
+        await storageService.emergencyLockAccount(account.id);
+        showToast(`Conta ${account.email} bloqueada e tokens revogados`, { variant: 'warning' });
+      } else if (type === 'EMERGENCY_RECOVER') {
+        const result = await storageService.emergencyRecoverAccount(account.id);
+        setCopiedCreds(false);
+        setCredentialsModal({
+          title: 'Conta Recuperada em Modo Emergencial',
+          subtitle:
+            'A conta foi reativada, todas as sessões anteriores foram invalidadas e uma nova senha temporária foi emitida.',
+          email: account.email,
+          password: result.recoveryPassword,
+        });
+        showToast(`Conta ${account.email} recuperada com nova senha temporária`, {
+          variant: 'success',
+        });
+      }
+      setConfirmModal(null);
+      await loadSnapshot();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível concluir a ação administrativa.',
+        { variant: 'error' }
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleCopyCredentials = async () => {
+    if (!credentialsModal) return;
+    const text = `Acesso Administrativo ${BRAND_CONFIG.name}\nE-mail: ${credentialsModal.email}\nSenha temporária: ${credentialsModal.password}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedCreds(true);
+      showToast('Credenciais copiadas para a área de transferência', { variant: 'info' });
+    } catch {
+      showToast('Copie as credenciais exibidas na tela', { variant: 'info' });
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Founder Immutability Guarantee Banner */}
+      <section className="bg-zinc-950 text-white rounded-2xl p-6 border border-amber-500/30 space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-400 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-amber-400 tracking-wide">
+                Garantia do Criador · Proteção Dupla Ativa (API HTTP 403 + UI)
+              </p>
+              <h2 className="text-lg sm:text-xl font-semibold text-white mt-0.5">
+                Soberania do Fundador {BRAND_CONFIG.name}
+              </h2>
+              <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-2xl leading-relaxed">
+                A conta fundadora (<span className="font-mono text-amber-300">{snapshot?.founder?.email || FOUNDER_EMAIL}</span>) possui
+                imunidade absoluta no backend: nenhum Admin Mestre ou webhook pode excluí-la,
+                suspendê-la, rebaixar seu perfil ou alterar suas credenciais.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={loadSnapshot}
+              disabled={loading}
+              className="h-10 px-3.5 rounded-lg border border-zinc-700 hover:bg-zinc-900 text-zinc-200 text-xs font-medium inline-flex items-center gap-1.5 transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              Atualizar
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setCreateModalOpen(true);
+              }}
+              className="h-10 px-4 rounded-lg bg-amber-500 hover:bg-amber-600 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+            >
+              <Plus className="w-4 h-4" aria-hidden="true" />
+              Criar Novo Admin Mestre
+            </button>
+          </div>
+        </div>
+
+        {snapshot?.founder && (
+          <div className="pt-4 border-t border-zinc-800 grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <span className="text-zinc-400 block">Titular Fundador</span>
+              <span className="font-semibold text-white mt-0.5 block">{snapshot.founder.name}</span>
+            </div>
+            <div>
+              <span className="text-zinc-400 block">Tenant Isolado</span>
+              <span className="font-mono text-zinc-200 mt-0.5 block">{snapshot.founder.tenantId}</span>
+            </div>
+            <div>
+              <span className="text-zinc-400 block">Admins Mestres Delegados</span>
+              <span className="font-mono text-amber-400 font-semibold mt-0.5 block">
+                {snapshot.masterAdmins.length} conta(s)
+              </span>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {error && (
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700"
+        >
+          {error}
+        </div>
+      )}
+
+      {loading && !snapshot ? (
+        <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-3">
+          {[1, 2, 3].map((i) => (
+            <div key={i} className="h-12 rounded-lg bg-slate-100" />
+          ))}
+        </div>
+      ) : (
+        <>
+          {/* Master Admins Management */}
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <UserCog className="w-5 h-5 text-amber-600 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Administradores Mestres (<span className="font-mono text-xs">master_admin</span>)
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Operam a gestão de clientes e mentoria sem permissão para alterar o Fundador ou criar outros administradores.
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono tabular-nums text-xs font-semibold text-slate-600">
+                {snapshot?.masterAdmins.length || 0} ativo(s)/cadastrado(s)
+              </span>
+            </div>
+
+            {!snapshot || snapshot.masterAdmins.length === 0 ? (
+              <div className="p-8 text-center space-y-2">
+                <p className="text-sm font-medium text-slate-700">
+                  Nenhum Admin Mestre secundário cadastrado
+                </p>
+                <p className="text-xs text-slate-500 max-w-md mx-auto">
+                  Apenas sua conta de Fundador tem acesso administrativo hoje. Clique em &quot;Criar Novo Admin Mestre&quot; quando desejar delegar operação.
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {snapshot.masterAdmins.map((admin) => {
+                  const st = getAccountStatusBadge(admin.subscriptionStatus);
+                  const isSuspended = admin.subscriptionStatus === 'SUSPENSA';
+                  const isBusy = busyActionId === admin.id;
+                  return (
+                    <div
+                      key={admin.id}
+                      className="px-6 py-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-slate-900">{admin.name}</p>
+                          <StatusBadge label={st.label} tone={st.tone} />
+                        </div>
+                        <p className="text-xs font-mono text-slate-500 break-all">
+                          {admin.email} · tenant: {admin.tenantId}
+                        </p>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleToggleMasterStatus(admin)}
+                          className={`h-9 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
+                            isSuspended
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                              : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          {isSuspended ? (
+                            <>
+                              <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                              Reativar
+                            </>
+                          ) : (
+                            <>
+                              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                              Suspender
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            setConfirmModal({
+                              type: 'DELETE_MASTER',
+                              account: admin,
+                              reason: '',
+                            })
+                          }
+                          className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Excluir
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Emergency Lock & Recovery Panel */}
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <AlertOctagon className="w-5 h-5 text-red-600 shrink-0" aria-hidden="true" />
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900">
+                    Bloqueio &amp; Recuperação de Emergência
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Revogue sessões JWT imediatamente ou emita nova senha temporária de recuperação para qualquer conta não-fundadora.
+                  </p>
+                </div>
+              </div>
+
+              <div className="relative w-full lg:w-72">
+                <Search
+                  className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  value={accountSearch}
+                  onChange={(e) => setAccountSearch(e.target.value)}
+                  placeholder="Filtrar conta ou tenant..."
+                  aria-label="Filtrar contas para ação emergencial"
+                  className="w-full h-9 pl-9 pr-3 rounded-lg border border-slate-200 text-xs text-slate-900 placeholder:text-slate-400"
+                />
+              </div>
+            </div>
+
+            {filteredEmergencyAccounts.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                Nenhuma conta secundária encontrada para gestão emergencial.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                      <th className="py-3 px-6">Conta &amp; Tenant</th>
+                      <th className="py-3 px-4">Perfil</th>
+                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-6 text-right">Ações de Emergência</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {filteredEmergencyAccounts.map((acc) => {
+                      const st = getAccountStatusBadge(acc.subscriptionStatus);
+                      const isBusy = busyActionId === acc.id;
+                      return (
+                        <tr key={acc.id} className="hover:bg-slate-50/70">
+                          <td className="py-3.5 px-6">
+                            <p className="font-semibold text-slate-900 text-sm">{acc.name}</p>
+                            <p className="font-mono text-[11px] text-slate-500 mt-0.5">
+                              {acc.email} · {acc.tenantId}
+                            </p>
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap text-slate-700 font-medium">
+                            {getUserRoleLabel(acc.role, acc.email)}
+                          </td>
+                          <td className="py-3.5 px-4 whitespace-nowrap">
+                            <StatusBadge label={st.label} tone={st.tone} />
+                          </td>
+                          <td className="py-3.5 px-6 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={isBusy || acc.subscriptionStatus === 'SUSPENSA'}
+                                onClick={() =>
+                                  setConfirmModal({
+                                    type: 'EMERGENCY_LOCK',
+                                    account: acc,
+                                    reason: '',
+                                  })
+                                }
+                                className="h-8 px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-700 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                Bloquear Agora
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setConfirmModal({
+                                    type: 'EMERGENCY_RECOVER',
+                                    account: acc,
+                                    reason: '',
+                                  })
+                                }
+                                className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                                Recuperar Acesso
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Immutable Admin Audit Logs */}
+          <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-base font-semibold text-slate-900">
+                  Log de Auditoria de Ações Administrativas
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Registro cronológico de criação, suspensão, exclusão, bloqueios e recuperações realizados na plataforma.
+                </p>
+              </div>
+              <span className="font-mono tabular-nums text-xs text-slate-500">
+                {snapshot?.auditLogs.length || 0} registro(s)
+              </span>
+            </div>
+
+            {!snapshot || snapshot.auditLogs.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500">
+                Nenhuma ação administrativa registrada ainda.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
+                      <th className="py-3 px-6">Data / Hora</th>
+                      <th className="py-3 px-4">Ação</th>
+                      <th className="py-3 px-4">Autor</th>
+                      <th className="py-3 px-4">Alvo</th>
+                      <th className="py-3 px-6">Detalhe</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 text-xs">
+                    {snapshot.auditLogs.map((entry) => {
+                      const meta = getAuditActionMeta(entry.action);
+                      return (
+                        <tr key={entry.id} className="hover:bg-slate-50/60">
+                          <td className="py-3 px-6 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {formatAuditDate(entry.createdAt)}
+                          </td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <StatusBadge label={meta.label} tone={meta.tone} />
+                          </td>
+                          <td className="py-3 px-4">
+                            <p className="font-mono text-slate-800">{entry.actorEmail}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {getUserRoleLabel(entry.actorRole, entry.actorEmail)}
+                            </p>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            {entry.targetEmail || entry.targetUserId || '—'}
+                          </td>
+                          <td className="py-3 px-6 text-slate-600 max-w-xs">{entry.detail}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* Create Master Admin Modal */}
+      <Modal
+        open={createModalOpen}
+        title="Criar Novo Administrador Mestre"
+        description="Provisiona uma conta com perfil master_admin em tenant isolado. Este perfil não pode alterar nem excluir o Fundador."
+        onClose={() => setCreateModalOpen(false)}
+      >
+        <form onSubmit={handleCreateMasterAdmin} className="space-y-4" noValidate>
+          <div>
+            <label
+              htmlFor="master-admin-name"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              Nome Completo
+            </label>
+            <input
+              id="master-admin-name"
+              type="text"
+              value={masterName}
+              onChange={(e) => setMasterName(e.target.value)}
+              placeholder="Ex: Juliana Mendes"
+              className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="master-admin-email"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              E-mail Corporativo
+            </label>
+            <input
+              id="master-admin-email"
+              type="email"
+              value={masterEmail}
+              onChange={(e) => setMasterEmail(e.target.value)}
+              placeholder="gestor@buffetech.com.br"
+              className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="master-admin-phone"
+              className="block text-xs font-medium text-slate-700 mb-1.5"
+            >
+              Telefone / WhatsApp (opcional)
+            </label>
+            <input
+              id="master-admin-phone"
+              type="tel"
+              value={masterPhone}
+              onChange={(e) => setMasterPhone(e.target.value)}
+              placeholder="(11) 99999-9999"
+              className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+            />
+          </div>
+
+          {createError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+            >
+              {createError}
+            </div>
+          )}
+
+          <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setCreateModalOpen(false)}
+              className="h-10 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={creatingMaster}
+              className="h-10 px-5 rounded-lg bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-amber-400 text-xs font-semibold"
+            >
+              {creatingMaster ? 'Provisionando...' : 'Criar Admin Mestre'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* One-time Credentials Display Modal */}
+      <Modal
+        open={Boolean(credentialsModal)}
+        title={credentialsModal?.title || ''}
+        description={credentialsModal?.subtitle || ''}
+        onClose={() => setCredentialsModal(null)}
+      >
+        {credentialsModal && (
+          <div className="space-y-5">
+            <div className="p-5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
+              <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
+                <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
+                Credencial temporária gerada com segurança
+              </div>
+              <dl className="bg-white border border-emerald-200/80 rounded-lg p-4 space-y-2 text-xs">
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">E-mail:</dt>
+                  <dd className="font-mono text-slate-900">{credentialsModal.email}</dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">Senha temporária:</dt>
+                  <dd className="font-mono font-semibold text-amber-700">
+                    {credentialsModal.password}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={handleCopyCredentials}
+                className="h-10 px-4 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-2"
+              >
+                {copiedCreds ? (
+                  <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                )}
+                {copiedCreds ? 'Copiado' : 'Copiar Credenciais'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCredentialsModal(null)}
+                className="h-10 px-5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Emergency / Deletion Confirmation Modal */}
+      <Modal
+        open={Boolean(confirmModal)}
+        title={
+          confirmModal?.type === 'DELETE_MASTER'
+            ? 'Confirmar Exclusão de Admin Mestre'
+            : confirmModal?.type === 'EMERGENCY_LOCK'
+              ? 'Confirmar Bloqueio de Emergência'
+              : 'Confirmar Recuperação de Emergência'
+        }
+        description={
+          confirmModal
+            ? `Conta alvo: ${confirmModal.account.name} (${confirmModal.account.email})`
+            : ''
+        }
+        onClose={() => setConfirmModal(null)}
+      >
+        {confirmModal && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {confirmModal.type === 'DELETE_MASTER'
+                ? 'Esta ação remove permanentemente o acesso deste Administrador Mestre e registra o evento no log de auditoria.'
+                : confirmModal.type === 'EMERGENCY_LOCK'
+                  ? 'A conta será suspensa imediatamente e todas as sessões JWT ativas serão revogadas pelo servidor.'
+                  : 'A conta será reativada, todas as sessões antigas serão encerradas e uma nova senha temporária será gerada com troca obrigatória.'}
+            </p>
+
+            {confirmModal.type === 'EMERGENCY_LOCK' && (
+              <div>
+                <label
+                  htmlFor="emergency-lock-reason"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Motivo do bloqueio (registrado em auditoria)
+                </label>
+                <input
+                  id="emergency-lock-reason"
+                  type="text"
+                  value={confirmModal.reason}
+                  onChange={(e) =>
+                    setConfirmModal((prev) => (prev ? { ...prev, reason: e.target.value } : null))
+                  }
+                  placeholder="Ex: Suspeita de acesso indevido ou desligamento"
+                  className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+                />
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-200 flex items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setConfirmModal(null)}
+                className="h-10 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={busyActionId === confirmModal.account.id}
+                onClick={handleConfirmAction}
+                className={`h-10 px-5 rounded-lg text-xs font-semibold text-white disabled:opacity-60 ${
+                  confirmModal.type === 'EMERGENCY_RECOVER'
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-red-600 hover:bg-red-700'
+                }`}
+              >
+                {confirmModal.type === 'DELETE_MASTER'
+                  ? 'Excluir Permanentemente'
+                  : confirmModal.type === 'EMERGENCY_LOCK'
+                    ? 'Confirmar Bloqueio'
+                    : 'Gerar Senha de Recuperação'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

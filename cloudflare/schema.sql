@@ -1,37 +1,44 @@
 -- =============================================================================
--- BuffeTech — Cloudflare D1 (SQLite) Relational Schema
--- Multi-tenant architecture isolated by `owner_id` and `company_id`
--- Apply via: wrangler d1 execute buffetech-db --file=./cloudflare/schema.sql
+-- BuffeTech — Cloudflare D1 (SQLite) Multi-Tenant Production Schema
+-- Strict tenant isolation via `tenant_id NOT NULL` across all business tables
+-- Role hierarchy: `founder` (Creator, immutable) > `master_admin` > `client`
 -- =============================================================================
 
 PRAGMA foreign_keys = ON;
 
 -- -----------------------------------------------------------------------------
--- 1. Users (Subscribers & Mentor Super Admins)
+-- 1. Users (Founder, Master Admins & Buffet Subscribers)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'CLIENT' CHECK (role IN ('CLIENT', 'MENTOR_ADMIN', 'admin')),
+  role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
   phone TEXT,
+  company_name TEXT,
+  company_type TEXT DEFAULT 'PJ',
+  city_state TEXT,
   must_change_password INTEGER NOT NULL DEFAULT 1 CHECK (must_change_password IN (0, 1)),
   active_modules_json TEXT NOT NULL DEFAULT '{"financeiro":false,"juridico":false,"comercial":false,"operacional":false,"equipe":false,"acervo":false}',
   subscription_status TEXT NOT NULL DEFAULT 'ATIVA' CHECK (subscription_status IN ('ATIVA', 'TRIAL', 'ATRASADA', 'SUSPENSA', 'PENDENTE_PRIMEIRO_ACESSO', 'CANCELADA')),
   plan_name TEXT NOT NULL DEFAULT 'Plano Aceleração BuffeTech',
+  token_version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
+CREATE INDEX IF NOT EXISTS idx_users_tenant ON users (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_users_role ON users (role);
 CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users (subscription_status);
 
 -- -----------------------------------------------------------------------------
--- 2. Companies (Multi-company PF / PJ per Owner)
+-- 2. Companies (Multi-company PF / PJ isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS companies (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('PF', 'PJ')),
   legal_name TEXT NOT NULL,
@@ -47,14 +54,16 @@ CREATE TABLE IF NOT EXISTS companies (
   FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_companies_tenant ON companies (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_companies_owner ON companies (owner_id);
 CREATE INDEX IF NOT EXISTS idx_companies_owner_active ON companies (owner_id, active);
 
 -- -----------------------------------------------------------------------------
--- 3. Clients (Final Buffet Customers scoped by owner_id + company_id)
+-- 3. Clients (Final Buffet Customers isolated by tenant_id + company_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS clients (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -68,15 +77,17 @@ CREATE TABLE IF NOT EXISTS clients (
   FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_clients_tenant ON clients (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients (owner_id);
 CREATE INDEX IF NOT EXISTS idx_clients_company ON clients (company_id);
-CREATE INDEX IF NOT EXISTS idx_clients_owner_company ON clients (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_clients_tenant_company ON clients (tenant_id, company_id);
 
 -- -----------------------------------------------------------------------------
 -- 4. Events (Includes unique portal_token for public Client Portal access)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   client_id TEXT NOT NULL,
@@ -96,17 +107,19 @@ CREATE TABLE IF NOT EXISTS events (
   FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
 
+CREATE INDEX IF NOT EXISTS idx_events_tenant ON events (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_events_owner ON events (owner_id);
 CREATE INDEX IF NOT EXISTS idx_events_company ON events (company_id);
-CREATE INDEX IF NOT EXISTS idx_events_owner_company_date ON events (owner_id, company_id, event_date);
+CREATE INDEX IF NOT EXISTS idx_events_tenant_company_date ON events (tenant_id, company_id, event_date);
 CREATE INDEX IF NOT EXISTS idx_events_client ON events (client_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_events_portal_token ON events (portal_token) WHERE portal_token IS NOT NULL;
 
 -- -----------------------------------------------------------------------------
--- 5. Charges (BuffeTech Pay Split Billing)
+-- 5. Charges (BuffeTech Pay Split Billing isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS charges (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   event_id TEXT,
@@ -131,9 +144,10 @@ CREATE TABLE IF NOT EXISTS charges (
   FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
 
+CREATE INDEX IF NOT EXISTS idx_charges_tenant ON charges (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_charges_owner ON charges (owner_id);
 CREATE INDEX IF NOT EXISTS idx_charges_company ON charges (company_id);
-CREATE INDEX IF NOT EXISTS idx_charges_owner_company_status ON charges (owner_id, company_id, status);
+CREATE INDEX IF NOT EXISTS idx_charges_tenant_company_status ON charges (tenant_id, company_id, status);
 CREATE INDEX IF NOT EXISTS idx_charges_event ON charges (event_id);
 CREATE INDEX IF NOT EXISTS idx_charges_due_date ON charges (company_id, due_date);
 
@@ -142,6 +156,7 @@ CREATE INDEX IF NOT EXISTS idx_charges_due_date ON charges (company_id, due_date
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS contracts (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   event_id TEXT,
@@ -164,9 +179,10 @@ CREATE TABLE IF NOT EXISTS contracts (
   FOREIGN KEY (client_id) REFERENCES clients (id) ON DELETE RESTRICT
 );
 
+CREATE INDEX IF NOT EXISTS idx_contracts_tenant ON contracts (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_owner ON contracts (owner_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_company ON contracts (company_id);
-CREATE INDEX IF NOT EXISTS idx_contracts_owner_company ON contracts (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_contracts_tenant_company ON contracts (tenant_id, company_id);
 CREATE INDEX IF NOT EXISTS idx_contracts_event ON contracts (event_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_contracts_sign_token ON contracts (sign_token) WHERE sign_token IS NOT NULL;
 
@@ -175,6 +191,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_contracts_sign_token ON contracts (sign_to
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS proposals (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   code TEXT,
@@ -199,16 +216,18 @@ CREATE TABLE IF NOT EXISTS proposals (
   FOREIGN KEY (approved_event_id) REFERENCES events (id) ON DELETE SET NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_proposals_tenant ON proposals (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_proposals_owner ON proposals (owner_id);
 CREATE INDEX IF NOT EXISTS idx_proposals_company ON proposals (company_id);
-CREATE INDEX IF NOT EXISTS idx_proposals_owner_company_status ON proposals (owner_id, company_id, status);
+CREATE INDEX IF NOT EXISTS idx_proposals_tenant_company_status ON proposals (tenant_id, company_id, status);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_public_token ON proposals (public_token);
 
 -- -----------------------------------------------------------------------------
--- 8. Expenses (Fixed Company Costs & Event Direct Costs)
+-- 8. Expenses (Fixed Company Costs & Event Direct Costs isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS expenses (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   event_id TEXT,
@@ -227,16 +246,18 @@ CREATE TABLE IF NOT EXISTS expenses (
   FOREIGN KEY (event_id) REFERENCES events (id) ON DELETE SET NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_expenses_tenant ON expenses (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_owner ON expenses (owner_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_company ON expenses (company_id);
-CREATE INDEX IF NOT EXISTS idx_expenses_owner_company ON expenses (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_expenses_tenant_company ON expenses (tenant_id, company_id);
 CREATE INDEX IF NOT EXISTS idx_expenses_event ON expenses (event_id);
 
 -- -----------------------------------------------------------------------------
--- 9. Inventory Items (Acervo & Estoque Patrimonial)
+-- 9. Inventory Items (Acervo & Estoque Patrimonial isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS inventory_items (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -252,15 +273,17 @@ CREATE TABLE IF NOT EXISTS inventory_items (
   FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_inventory_tenant ON inventory_items (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_owner ON inventory_items (owner_id);
 CREATE INDEX IF NOT EXISTS idx_inventory_company ON inventory_items (company_id);
-CREATE INDEX IF NOT EXISTS idx_inventory_owner_company ON inventory_items (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_tenant_company ON inventory_items (tenant_id, company_id);
 
 -- -----------------------------------------------------------------------------
--- 10. Freelancers (Equipe & Brigada de Eventos)
+-- 10. Freelancers (Equipe & Brigada de Eventos isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS freelancers (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -277,15 +300,17 @@ CREATE TABLE IF NOT EXISTS freelancers (
   FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE CASCADE
 );
 
+CREATE INDEX IF NOT EXISTS idx_freelancers_tenant ON freelancers (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_freelancers_owner ON freelancers (owner_id);
 CREATE INDEX IF NOT EXISTS idx_freelancers_company ON freelancers (company_id);
-CREATE INDEX IF NOT EXISTS idx_freelancers_owner_company ON freelancers (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_freelancers_tenant_company ON freelancers (tenant_id, company_id);
 
 -- -----------------------------------------------------------------------------
--- 11. Mentorship Tasks (Plano de Ação da Mentoria BuffeTech)
+-- 11. Mentorship Tasks (Plano de Ação da Mentoria isolated by tenant_id)
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS mentorship_tasks (
   id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
   owner_id TEXT NOT NULL,
   company_id TEXT,
   pillar TEXT NOT NULL,
@@ -299,6 +324,26 @@ CREATE TABLE IF NOT EXISTS mentorship_tasks (
   FOREIGN KEY (company_id) REFERENCES companies (id) ON DELETE SET NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_tenant ON mentorship_tasks (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_owner ON mentorship_tasks (owner_id);
 CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_company ON mentorship_tasks (company_id);
-CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_owner_company ON mentorship_tasks (owner_id, company_id);
+CREATE INDEX IF NOT EXISTS idx_mentorship_tasks_tenant_company ON mentorship_tasks (tenant_id, company_id);
+
+-- -----------------------------------------------------------------------------
+-- 12. Admin Audit Logs (Soberania do Fundador — Immutable Action Trail)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS admin_audit_logs (
+  id TEXT PRIMARY KEY,
+  actor_user_id TEXT NOT NULL,
+  actor_email TEXT NOT NULL,
+  actor_role TEXT NOT NULL,
+  action TEXT NOT NULL,
+  target_user_id TEXT,
+  target_email TEXT,
+  detail TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_logs (actor_user_id);
+CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_logs (target_user_id);
