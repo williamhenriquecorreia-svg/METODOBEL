@@ -5,6 +5,7 @@
 name = "buffetech"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
 
 # Cloudflare D1 Relational Database Binding (`env.DB`)
 [[d1_databases]]
