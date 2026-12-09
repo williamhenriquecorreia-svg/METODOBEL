@@ -3,11 +3,12 @@
  * Para renomear a plataforma no futuro, edite apenas este arquivo.
  */
 export const BRAND_CONFIG = {
-  name: 'Método B.E.L',
-  shortName: 'B.E.L',
-  monogram: 'B',
-  tagline: 'Gestão, Aceleração e Mentoria Executiva para Buffets e Eventos',
-  supportEmail: 'suporte@metodobel.com.br',
+  name: 'BuffeTech',
+  shortName: 'BuffeTech',
+  payName: 'BuffeTech Pay',
+  monogram: 'BT',
+  tagline: 'Gestão & Fintech para Buffets e Eventos',
+  supportEmail: 'suporte@buffetech.com.br',
   defaultSplitFee: {
     pixFixedFee: 2.9,
     boletoFixedFee: 2.9,

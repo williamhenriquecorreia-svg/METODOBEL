@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import {
   buildSignaturePublicUrl,
   generateSha256Hex,
@@ -128,7 +129,7 @@ class SandboxBelSignatureProvider implements SignatureProviderAdapter {
     return {
       activeProvider: this.providerName,
       mode: 'SANDBOX',
-      label: 'Assinatura Eletrônica B.E.L (Pronto para ZapSign · Autentique · Clicksign)',
+      label: `Assinatura Eletrônica ${BRAND_CONFIG.name} (Pronto para ZapSign · Autentique · Clicksign)`,
       supportedOfficialProviders: ['ZapSign', 'Autentique', 'Clicksign'],
       legalBasis: 'MP 2.200-2/2001 · Lei nº 14.063/2020 (Assinatura Eletrônica Avançada)',
     };

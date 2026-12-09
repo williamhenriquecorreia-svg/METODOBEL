@@ -19,7 +19,7 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
-import { Modal, StatusBadge } from '../../components/ui';
+import { BrandLogo, Modal, StatusBadge } from '../../components/ui';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
 import {
@@ -293,8 +293,8 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-xl bg-zinc-950 text-amber-400 font-serif font-bold flex items-center justify-center">
-            B
+          <div className="w-12 h-12 mx-auto rounded-xl bg-zinc-950 flex items-center justify-center">
+            <BrandLogo variant="icon" surface="dark" size="sm" />
           </div>
           <p className="text-sm font-medium text-slate-600">
             Abrindo seu Portal Exclusivo do Cliente...
@@ -345,8 +345,8 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
       <header className="no-print sticky top-0 z-30 bg-zinc-950 text-white border-b border-zinc-800">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/15 border border-amber-400/30 text-amber-400 font-serif font-bold text-sm flex items-center justify-center shrink-0">
-              {BRAND_CONFIG.monogram}
+            <div className="w-9 h-9 rounded-lg bg-zinc-900 border border-zinc-800 flex items-center justify-center shrink-0">
+              <BrandLogo variant="icon" surface="dark" size="sm" />
             </div>
             <div className="min-w-0">
               <p className="text-xs sm:text-sm font-semibold text-white truncate">
@@ -928,11 +928,11 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
         )}
 
         {/* Quiet Public Footer */}
-        <footer className="py-4 text-center space-y-2">
-          <p className="text-xs text-slate-500">
-            Portal Exclusivo do Cliente · {portal.companyDisplayName} · Powered by{' '}
-            {BRAND_CONFIG.name}
-          </p>
+        <footer className="py-5 text-center space-y-2.5">
+          <div className="flex items-center justify-center gap-2 text-xs text-slate-500 flex-wrap">
+            <span>Portal Exclusivo do Cliente · {portal.companyDisplayName} ·</span>
+            <BrandLogo variant="full" surface="light" size="sm" />
+          </div>
           <button
             type="button"
             onClick={() => navigateInternal('/clientes-eventos')}

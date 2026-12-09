@@ -1,4 +1,5 @@
 import { ShieldCheck } from 'lucide-react';
+import { BrandLogo } from '../../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../../config/brand';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import { formatTimestampBR } from '../contractEngine';
@@ -52,9 +53,15 @@ export function ContractA4Preview({
       {/* Institutional Letterhead */}
       <header className="pb-6 border-b-2 border-slate-900 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
         <div className="min-w-0">
-          <p className="text-xs font-medium text-amber-700 tracking-wide">
-            Documento Jurídico · {companyDisplayName}
-          </p>
+          <div className="flex items-center gap-2 mb-1.5">
+            <BrandLogo variant="full" surface="light" size="sm" />
+            <span className="text-slate-300" aria-hidden="true">
+              |
+            </span>
+            <p className="text-xs font-medium text-amber-700 tracking-wide">
+              Documento Jurídico · {companyDisplayName}
+            </p>
+          </div>
           <h2 className="font-serif text-xl sm:text-2xl font-bold text-slate-900 mt-1 leading-snug">
             {companyLegalName}
           </h2>

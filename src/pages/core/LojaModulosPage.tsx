@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowUpRight, CheckCircle2, Lock } from 'lucide-react';
 import { MODULE_ICON_MAP } from '../../components/layout/navigationConfig';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { ADDON_MODULES, CORE_MODULES } from '../../services/seedData';
 import type { AddonModuleId } from '../../types';
@@ -208,7 +209,7 @@ export function LojaModulosPage() {
             Núcleo Base (Sempre Ativos na Assinatura)
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Recursos essenciais incluídos sem custo adicional em todos os planos do Método B.E.L.
+            Recursos essenciais incluídos sem custo adicional em todos os planos {BRAND_CONFIG.name}.
           </p>
         </div>
 

@@ -17,7 +17,8 @@ import {
   type CopilotContext,
 } from '../../../components/common/WhatsAppCopilotModal';
 import { PaymentReceiptPdfTemplate, PdfReportModal } from '../../../components/pdf';
-import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { BrandLogo, EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
 import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { Client, EventItem } from '../../../types';
@@ -378,7 +379,7 @@ export function CobrancasSplitTab({
               </div>
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Régua de Cobrança Automática & Regras de Split B.E.L
+                  Régua de Cobrança Automática &amp; Regras {BRAND_CONFIG.payName}
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Configure os disparos automáticos via WhatsApp/E-mail e encargos por atraso da
@@ -456,7 +457,7 @@ export function CobrancasSplitTab({
         <EmptyState
           icon={<CreditCard className="w-6 h-6" aria-hidden="true" />}
           title="Nenhuma cobrança encontrada"
-          description="Emita cobranças únicas ou parceladas com Pix, Boleto ou Link de Cartão e cálculo transparente de Split B.E.L."
+          description={`Emita cobranças únicas ou parceladas com Pix, Boleto ou Link de Cartão e cálculo transparente ${BRAND_CONFIG.payName}.`}
           actionLabel="Emitir Nova Cobrança"
           onAction={openChargeModal}
         />
@@ -466,10 +467,10 @@ export function CobrancasSplitTab({
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-3.5 px-5">Cobrança & Cliente</th>
+                  <th className="py-3.5 px-5">Cobrança &amp; Cliente</th>
                   <th className="py-3.5 px-4">Vencimento · Método</th>
                   <th className="py-3.5 px-4 text-right">Valor Bruto</th>
-                  <th className="py-3.5 px-4 text-right">Split B.E.L</th>
+                  <th className="py-3.5 px-4 text-right">{BRAND_CONFIG.payName}</th>
                   <th className="py-3.5 px-4 text-right">Líquido Buffet</th>
                   <th className="py-3.5 px-4">Status</th>
                   <th className="py-3.5 px-5 text-right">Ações</th>
@@ -582,7 +583,7 @@ export function CobrancasSplitTab({
       {/* Modal: Nova Cobrança com Split Transparente */}
       <Modal
         open={isChargeModalVisible}
-        title="Nova Cobrança com Split B.E.L"
+        title={`Nova Cobrança com ${BRAND_CONFIG.payName}`}
         description="Gere cobranças únicas ou parceladas com cálculo transparente da taxa de intermediação."
         onClose={closeChargeModal}
         maxWidthClass="max-w-2xl"
@@ -794,9 +795,12 @@ export function CobrancasSplitTab({
             {/* Transparent Payment Split Simulator */}
             <div className="rounded-xl bg-zinc-950 text-white p-4 sm:p-5 space-y-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-amber-400">
-                  Simulador Transparente de Split de Pagamento
-                </p>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <BrandLogo variant="pay" surface="dark" size="sm" />
+                  <p className="text-xs font-medium text-zinc-400">
+                    Simulador Transparente de Split
+                  </p>
+                </div>
                 <span className="text-[11px] text-zinc-400 font-mono">
                   {installmentPreview.length}{' '}
                   {installmentPreview.length === 1 ? 'cobrança' : 'cobranças'}
@@ -811,7 +815,7 @@ export function CobrancasSplitTab({
                   </p>
                 </div>
                 <div className="p-3 rounded-lg bg-zinc-900 border border-zinc-800">
-                  <p className="text-[11px] text-zinc-400">Taxa Plataforma (Split B.E.L)</p>
+                  <p className="text-[11px] text-zinc-400">Taxa {BRAND_CONFIG.payName}</p>
                   <p className="font-mono tabular-nums text-base font-semibold text-amber-400 mt-0.5">
                     - {formatCurrencyBRL(previewTotals.fee)}
                   </p>
@@ -912,7 +916,7 @@ export function CobrancasSplitTab({
             {invoicePenalty && invoicePenalty.daysOverdue > 0 && (
               <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-1">
                 <p className="font-semibold">
-                  Encargos por atraso ({invoicePenalty.daysOverdue} dias · Régua B.E.L)
+                  Encargos por atraso ({invoicePenalty.daysOverdue} dias · Régua {BRAND_CONFIG.payName})
                 </p>
                 <p className="font-mono tabular-nums">
                   Multa ({billingRules.lateFinePercent}%): {formatCurrencyBRL(invoicePenalty.fineAmount)}{' '}
@@ -932,7 +936,7 @@ export function CobrancasSplitTab({
                 </p>
               </div>
               <div className="p-3 rounded-lg border border-slate-200">
-                <p className="text-slate-500">Split B.E.L</p>
+                <p className="text-slate-500">{BRAND_CONFIG.payName}</p>
                 <p className="font-mono tabular-nums font-semibold text-amber-700 mt-0.5">
                   - {formatCurrencyBRL(selectedInvoice.platformFee)}
                 </p>

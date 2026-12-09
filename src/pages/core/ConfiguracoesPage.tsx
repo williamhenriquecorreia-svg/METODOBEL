@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Building2, KeyRound, RotateCcw, ShieldCheck, Smartphone, UserCheck } from 'lucide-react';
 import { PWAInstallButton } from '../../components/common/PWAInstallButton';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
@@ -49,7 +50,7 @@ export function ConfiguracoesPage() {
           <div>
             <h2 className="text-base font-semibold text-slate-900">Perfil Autenticado</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Dados principais vinculados à sua conta Método B.E.L.
+              Dados principais vinculados à sua conta {BRAND_CONFIG.name}.
             </p>
           </div>
           <button
@@ -196,7 +197,7 @@ export function ConfiguracoesPage() {
               Aplicativo no Smartphone (PWA)
             </h2>
             <p className="text-xs text-slate-500 mt-1 max-w-xl leading-relaxed">
-              Instale o Método B.E.L na tela inicial do seu Android ou iPhone para abrir em tela
+              Instale a {BRAND_CONFIG.name} na tela inicial do seu Android ou iPhone para abrir em tela
               cheia sem barra do navegador durante eventos.
             </p>
           </div>

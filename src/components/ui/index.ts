@@ -1,4 +1,4 @@
-export { BrandLogo } from '../common/BrandLogo';
+export { BrandLogo, BrandLogoMark } from './BrandLogo';
 export { CompanyFormFields } from '../common/CompanyFormFields';
 export { EmptyState } from '../common/EmptyState';
 export { Modal } from '../common/Modal';

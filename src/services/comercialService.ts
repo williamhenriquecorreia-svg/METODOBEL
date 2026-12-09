@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import {
   calculateDepositAmount,
   calculateProposalTotals,
@@ -24,6 +25,7 @@ import { getCompanyDisplayName, getCompanyDocument } from '../utils/formatters';
 import { financeService } from './financeService';
 import { juridicoService, SYSTEM_CONTRACT_TEMPLATES } from './juridicoService';
 import { storageService } from './storageService';
+import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
 const COMERCIAL_STORAGE_KEY = 'metodo_bel_comercial_state_v1';
 const REFERENCE_DATE_ISO = '2026-12-07';
@@ -118,7 +120,7 @@ function createSeededDatabase(): PersistedComercialDatabase {
       estimatedValue: 41800,
       temperature: 'MORNO',
       stage: 'NOVO_LEAD',
-      notes: 'Solicitou contato via Instagram B.E.L.',
+      notes: `Solicitou contato via Instagram ${BRAND_CONFIG.name}.`,
       createdAt: '2026-12-07T08:40:00Z',
       updatedAt: '2026-12-07T08:40:00Z',
     },
@@ -178,7 +180,7 @@ function createSeededDatabase(): PersistedComercialDatabase {
   const itemsSeed1: ProposalLineItem[] = [
     {
       id: 'pi-1',
-      name: 'Cardápio Signature B.E.L (Coquetel + Jantar Empratado)',
+      name: `Cardápio Signature ${BRAND_CONFIG.name} (Coquetel + Jantar Empratado)`,
       category: 'CARDAPIO',
       billingMode: 'POR_CONVIDADO',
       unitPrice: 175,
@@ -676,9 +678,12 @@ export const comercialService = {
   },
 
   async getPublicProposalByToken(token: string): Promise<CommercialProposal | null> {
-    await delay(25);
     const normalized = decodeURIComponent(token.trim());
     if (!normalized) return null;
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getPublicProposal(normalized);
+    }
+    await delay(25);
     const db = readDb();
     const found = db.proposals.find((p) => p.publicToken === normalized);
     return found ? { ...found, items: found.items.map((i) => ({ ...i })) } : null;
@@ -701,8 +706,28 @@ export const comercialService = {
       clientEmail?: string;
     }
   ): Promise<CommercialProposal> {
-    await delay(70);
     const normalized = decodeURIComponent(token.trim());
+    if (isCloudflareApiConfigured()) {
+      const approved = await apiClient.approvePublicProposal({
+        token: normalized,
+        clientName: confirmation.clientName,
+        clientCpfOrCnpj: confirmation.clientCpfOrCnpj,
+        clientWhatsapp: confirmation.clientWhatsapp,
+        clientEmail: confirmation.clientEmail,
+      });
+      const refreshed = await apiClient.getPublicProposal(normalized);
+      if (refreshed) {
+        return {
+          ...refreshed,
+          status: 'APROVADA',
+          portalToken: approved.portalToken || refreshed.portalToken,
+          generatedChargeId: approved.generatedChargeId,
+          generatedContractId: approved.generatedContractId,
+        };
+      }
+      throw new Error('Proposta aprovada, mas não foi possível recarregar o resumo.');
+    }
+    await delay(70);
     const db = readDb();
     const idx = db.proposals.findIndex((p) => p.publicToken === normalized);
     if (idx === -1) {
@@ -938,9 +963,12 @@ export const comercialService = {
   async getPublicPortalSnapshotByToken(
     token: string
   ): Promise<PublicPortalSnapshot | null> {
-    await delay(30);
     const normalized = decodeURIComponent(token.trim());
     if (!normalized) return null;
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getPublicPortal(normalized);
+    }
+    await delay(30);
     const db = readDb();
     const portal = db.portals.find((p) => p.token === normalized);
     if (!portal) return null;
@@ -985,8 +1013,17 @@ export const comercialService = {
       confirmed: boolean;
     }
   ): Promise<{ portal: EventPortalRecord; updatedEventGuestsCount: number }> {
-    await delay(40);
     const normalized = decodeURIComponent(token.trim());
+    if (isCloudflareApiConfigured()) {
+      const updated = await apiClient.upsertPublicPortalGuest(normalized, guest);
+      const snapshot = await apiClient.getPublicPortal(normalized);
+      if (!snapshot) throw new Error('Portal do evento não encontrado.');
+      return {
+        portal: { ...snapshot.portal, guestsList: updated.guestsList },
+        updatedEventGuestsCount: updated.updatedEventGuestsCount,
+      };
+    }
+    await delay(40);
     const db = readDb();
     const idx = db.portals.findIndex((p) => p.token === normalized);
     if (idx === -1) throw new Error('Portal do evento não encontrado.');
@@ -1041,8 +1078,17 @@ export const comercialService = {
     token: string,
     guestId: string
   ): Promise<{ portal: EventPortalRecord; updatedEventGuestsCount: number }> {
-    await delay(35);
     const normalized = decodeURIComponent(token.trim());
+    if (isCloudflareApiConfigured()) {
+      const updated = await apiClient.removePublicPortalGuest(normalized, guestId);
+      const snapshot = await apiClient.getPublicPortal(normalized);
+      if (!snapshot) throw new Error('Portal do evento não encontrado.');
+      return {
+        portal: { ...snapshot.portal, guestsList: updated.guestsList },
+        updatedEventGuestsCount: updated.updatedEventGuestsCount,
+      };
+    }
+    await delay(35);
     const db = readDb();
     const idx = db.portals.findIndex((p) => p.token === normalized);
     if (idx === -1) throw new Error('Portal do evento não encontrado.');

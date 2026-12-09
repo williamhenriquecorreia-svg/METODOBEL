@@ -11,6 +11,7 @@ import {
   Printer,
 } from 'lucide-react';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
 import {
   formatCurrencyBRL,
@@ -437,7 +438,7 @@ export function AditivosContratuaisTab({
                 </span>
                 <p className="text-[11px] text-slate-500 mt-0.5">
                   {hasFinanceiroAccess
-                    ? 'Ao salvar o aditivo, cria automaticamente uma nova cobrança vinculada ao mesmo cliente e evento com cálculo de Split B.E.L.'
+                    ? `Ao salvar o aditivo, cria automaticamente uma nova cobrança vinculada ao mesmo cliente e evento com cálculo ${BRAND_CONFIG.payName}.`
                     : 'Ative o módulo Financeiro & Cobranças na Loja de Módulos para habilitar o lançamento automático.'}
                 </p>
               </div>

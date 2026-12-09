@@ -144,7 +144,7 @@ export function BibliotecaModelosTab({
                   {TEMPLATE_CATEGORY_LABELS[tpl.category]}
                 </span>
                 <span aria-hidden="true">·</span>
-                <span>{tpl.isSystemDefault ? 'Padrão Blindado B.E.L' : 'Modelo da Empresa'}</span>
+                <span>{tpl.isSystemDefault ? `Padrão Blindado ${BRAND_CONFIG.name}` : 'Modelo da Empresa'}</span>
                 <span aria-hidden="true">·</span>
                 <span>Atualizado em {formatDateBR(tpl.updatedAt)}</span>
               </div>

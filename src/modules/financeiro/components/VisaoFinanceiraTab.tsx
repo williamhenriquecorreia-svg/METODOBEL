@@ -8,6 +8,7 @@ import {
   Receipt,
   Scale,
 } from 'lucide-react';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { formatCurrencyBRL } from '../../../utils/formatters';
 import {
   computeFinancialKpis,
@@ -163,7 +164,7 @@ export function VisaoFinanceiraTab({
               {formatCurrencyBRL(kpis.receivedRevenue)}
             </p>
             <p className="text-[11px] text-slate-500 mt-1">
-              Split B.E.L: {formatCurrencyBRL(kpis.totalPlatformFees)}
+              {BRAND_CONFIG.payName}: {formatCurrencyBRL(kpis.totalPlatformFees)}
             </p>
           </div>
         </div>

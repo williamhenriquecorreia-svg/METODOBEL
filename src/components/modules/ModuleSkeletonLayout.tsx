@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Building2, CheckCircle2, Layers, Settings2 } from 'lucide-react';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
 import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
@@ -122,7 +123,7 @@ export function ModuleSkeletonLayout({ module }: ModuleSkeletonLayoutProps) {
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
               <span>
-                Módulo desbloqueado e conectado ao contexto multi-empresa do Método B.E.L.
+                Módulo desbloqueado e conectado ao contexto multi-empresa da {BRAND_CONFIG.name}.
               </span>
             </div>
             {activeCompany && (

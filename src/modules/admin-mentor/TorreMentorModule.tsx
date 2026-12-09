@@ -88,7 +88,7 @@ export function TorreMentorModule() {
   const [companyName, setCompanyName] = useState('');
   const [companyType, setCompanyType] = useState<CompanyType>('PJ');
   const [cityState, setCityState] = useState('');
-  const [planName, setPlanName] = useState('Aceleração B.E.L');
+  const [planName, setPlanName] = useState(`Aceleração ${BRAND_CONFIG.name}`);
   const [selectedAddons, setSelectedAddons] = useState<AddonModuleId[]>(['financeiro', 'comercial']);
   const [formErrors, setFormErrors] = useState<ValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
@@ -176,7 +176,7 @@ export function TorreMentorModule() {
     setCompanyName('');
     setCompanyType('PJ');
     setCityState('');
-    setPlanName('Aceleração B.E.L');
+    setPlanName(`Aceleração ${BRAND_CONFIG.name}`);
     setSelectedAddons(['financeiro', 'comercial']);
     setFormErrors({});
     setGeneratedAccess(null);
@@ -223,7 +223,7 @@ export function TorreMentorModule() {
 
   const handleCopyCredentials = async () => {
     if (!generatedAccess) return;
-    const text = `Acesso Método B.E.L (${generatedAccess.companyName})\nE-mail: ${generatedAccess.email}\nSenha provisória: ${generatedAccess.password}`;
+    const text = `Acesso ${BRAND_CONFIG.name} (${generatedAccess.companyName})\nE-mail: ${generatedAccess.email}\nSenha provisória: ${generatedAccess.password}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
@@ -237,7 +237,7 @@ export function TorreMentorModule() {
   const handleSaveModule = async (mod: MentorshipTrackModule) => {
     const next = await storageService.saveMentorshipModule(mod);
     setCatalog(next);
-    showToast('Módulo da Mentoria B.E.L publicado', { variant: 'success' });
+    showToast(`Módulo da Mentoria ${BRAND_CONFIG.name} publicado`, { variant: 'success' });
   };
   const handleDeleteModule = async (id: string) => {
     const next = await storageService.deleteMentorshipModule(id);
@@ -247,7 +247,7 @@ export function TorreMentorModule() {
   const handleSavePlaybook = async (pb: MentorshipPlaybook) => {
     const next = await storageService.saveMentorshipPlaybook(pb);
     setCatalog(next);
-    showToast('Playbook salvo na Mentoria B.E.L', { variant: 'success' });
+    showToast(`Playbook salvo na Mentoria ${BRAND_CONFIG.name}`, { variant: 'success' });
   };
   const handleDeletePlaybook = async (id: string) => {
     const next = await storageService.deleteMentorshipPlaybook(id);
@@ -319,7 +319,7 @@ export function TorreMentorModule() {
             Torre de Controle Super Admin / Mentor
           </p>
           <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-            Torre do Mentor B.E.L
+            Torre do Mentor {BRAND_CONFIG.name}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
             Monitore métricas SaaS + Fintech da base, gerencie módulos e suspensões de assinantes,
@@ -348,7 +348,7 @@ export function TorreMentorModule() {
             [
               { id: 'executiva', label: 'Visão Executiva (SaaS + Fintech)', icon: BarChart3 },
               { id: 'assinantes', label: 'Assinantes & Módulos', icon: Users },
-              { id: 'conteudo', label: 'Gestor da Mentoria B.E.L', icon: BookOpen },
+              { id: 'conteudo', label: `Gestor da Mentoria ${BRAND_CONFIG.shortName}`, icon: BookOpen },
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -989,8 +989,8 @@ export function TorreMentorModule() {
                   className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white text-sm text-slate-900"
                 >
                   <option value="Base Mentoria">Base Mentoria</option>
-                  <option value="Aceleração B.E.L">Aceleração B.E.L</option>
-                  <option value="Scale B.E.L Full">Scale B.E.L Full</option>
+                  <option value={`Aceleração ${BRAND_CONFIG.name}`}>Aceleração {BRAND_CONFIG.name}</option>
+                  <option value={`Scale ${BRAND_CONFIG.name} Full`}>Scale {BRAND_CONFIG.name} Full</option>
                 </select>
               </div>
             </div>

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { FileText, Printer, X } from 'lucide-react';
 import { BRAND_CONFIG } from '../../config/brand';
+import { BrandLogo } from '../ui/BrandLogo';
 import type { Company } from '../../types';
 import {
   formatIssuedTimestamp,
@@ -144,9 +145,15 @@ export function PdfReportModal({
             {/* Automatic Corporate Header */}
             <header className="pb-5 mb-6 border-b-2 border-slate-900 flex flex-col sm:flex-row sm:items-start justify-between gap-4 pdf-avoid-break">
               <div className="space-y-1 min-w-0">
-                <p className="text-[11px] font-semibold tracking-wider text-amber-700 uppercase">
-                  {documentCategory}
-                </p>
+                <div className="flex items-center gap-2.5 mb-1.5">
+                  <BrandLogo variant="full" surface="light" size="sm" />
+                  <span className="text-slate-300" aria-hidden="true">
+                    |
+                  </span>
+                  <p className="text-[11px] font-semibold tracking-wider text-amber-700 uppercase">
+                    {documentCategory}
+                  </p>
+                </div>
                 <h1 className="font-serif text-xl sm:text-2xl font-bold text-slate-950 leading-tight">
                   {companyInfo.displayName}
                 </h1>

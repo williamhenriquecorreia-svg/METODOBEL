@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BookOpen, Calendar, CheckCircle2, Circle, Clock, FileText, Video } from 'lucide-react';
 import { StatusBadge } from '../../components/ui';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import {
@@ -38,7 +39,7 @@ export function MentoriaPage() {
 
   const pillars = [
     { name: '01. Diagnóstico & Estrutura', done: true },
-    { name: '02. Precificação & Margem B.E.L', done: mentorshipProgressPercent >= 35 },
+    { name: `02. Precificação & Margem ${BRAND_CONFIG.shortName}`, done: mentorshipProgressPercent >= 35 },
     { name: '03. Blindagem Jurídica & Comercial', done: mentorshipProgressPercent >= 65 },
     { name: '04. Escala Multi-Evento & Governança', done: mentorshipProgressPercent >= 90 },
   ];
@@ -52,7 +53,7 @@ export function MentoriaPage() {
             Núcleo Base · {activeCompany ? getCompanyDisplayName(activeCompany) : 'Trilha Ativa'}
           </p>
           <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-            Mentoria B.E.L
+            Mentoria {BRAND_CONFIG.shortName}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
             Acompanhe sua evolução na metodologia de gestão de buffets, trilha de módulos gravados,
@@ -66,7 +67,7 @@ export function MentoriaPage() {
         <div className="flex items-start gap-4 max-w-xl">
           <img
             src={MENTOR_PORTRAIT_URL}
-            alt="Beatriz Linhares, Mentora Líder do Método B.E.L"
+            alt={`Beatriz Linhares, Mentora Líder da ${BRAND_CONFIG.name}`}
             referrerPolicy="no-referrer"
             className="w-14 h-14 rounded-full object-cover border border-amber-500/40 shrink-0"
           />
@@ -118,7 +119,7 @@ export function MentoriaPage() {
         <div>
           <h2 className="text-base font-semibold text-slate-900">Trilha de Módulos da Mentoria</h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Aulas e materiais práticos liberados conforme o avanço da sua operação no Método B.E.L.
+            Aulas e materiais práticos liberados conforme o avanço da sua operação na {BRAND_CONFIG.name}.
           </p>
         </div>
 
@@ -177,7 +178,7 @@ export function MentoriaPage() {
         <section className="space-y-4">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Playbooks &amp; Roteiros Práticos B.E.L
+              Playbooks &amp; Roteiros Práticos {BRAND_CONFIG.shortName}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
               Materiais de aplicação direta na rotina comercial, jurídica e operacional do seu buffet.
@@ -276,7 +277,7 @@ export function MentoriaPage() {
           <div className="px-6 py-5 border-b border-slate-200">
             <h2 className="text-base font-semibold text-slate-900">Próximos Encontros</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Sessões ao vivo exclusivas para membros ativos do Método B.E.L.
+              Sessões ao vivo exclusivas para membros ativos da {BRAND_CONFIG.name}.
             </p>
           </div>
 

@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import type {
   ActionPlanItem,
   AddonModuleId,
@@ -36,7 +37,7 @@ export const CORE_MODULES: ModuleDefinition[] = [
     category: 'CORE',
     tagline: 'Painel executivo consolidado da operação do buffet.',
     description:
-      'Acompanhe faturamento mensal, calendário de próximos eventos, recebíveis e avanço na trilha da Mentoria B.E.L em tempo real.',
+      `Acompanhe faturamento mensal, calendário de próximos eventos, recebíveis e avanço na trilha da Mentoria ${BRAND_CONFIG.name} em tempo real.`,
     monthlyPrice: 0,
     outcomeMetric: 'Visão 360° da empresa ativa em 10 segundos',
     benefits: [
@@ -65,7 +66,7 @@ export const CORE_MODULES: ModuleDefinition[] = [
   },
   {
     id: 'mentoria',
-    name: 'Mentoria B.E.L',
+    name: `Mentoria ${BRAND_CONFIG.name}`,
     shortName: 'Mentoria',
     category: 'CORE',
     tagline: 'Aceleração executiva exclusiva para donos de buffet.',
@@ -138,7 +139,7 @@ export const ADDON_MODULES: ModuleDefinition[] = [
       {
         id: 'dre',
         label: 'DRE Gerencial',
-        description: 'Demonstrativo mensal pronto para análise na Mentoria B.E.L.',
+        description: `Demonstrativo mensal pronto para análise na Mentoria ${BRAND_CONFIG.name}.`,
         deliverables: ['Regime de competência e caixa', 'Comparativo mensal', 'Exportação PDF/Excel'],
       },
     ],
@@ -150,7 +151,7 @@ export const ADDON_MODULES: ModuleDefinition[] = [
     category: 'ADDON',
     tagline: 'Gerador inteligente de contratos, aditivos de convidados e assinatura eletrônica.',
     description:
-      'Blinde juridicamente seu buffet contra cancelamentos, reajustes de insumos e horas extras com minutas validadas pelo Método B.E.L.',
+      `Blinde juridicamente seu buffet contra cancelamentos, reajustes de insumos e horas extras com minutas validadas pela ${BRAND_CONFIG.name}.`,
     monthlyPrice: 119,
     outcomeMetric: 'Contratos fechados e assinados em menos de 4 minutos',
     benefits: [
@@ -175,7 +176,7 @@ export const ADDON_MODULES: ModuleDefinition[] = [
       {
         id: 'modelos',
         label: 'Biblioteca de Minutas',
-        description: 'Modelos jurídicos validados pela equipe B.E.L personalizáveis.',
+        description: `Modelos jurídicos validados pela equipe ${BRAND_CONFIG.name} personalizáveis.`,
         deliverables: ['Casamento e debutante', 'Corporativo B2B', 'Locação de espaço'],
       },
     ],
@@ -331,7 +332,7 @@ export const ADDON_MODULES: ModuleDefinition[] = [
 ];
 
 export const DEFAULT_SUBSCRIPTION: SubscriptionState = {
-  planName: 'Plano Aceleração B.E.L',
+  planName: `Plano Aceleração ${BRAND_CONFIG.name}`,
   status: 'ATIVA',
   renewalDate: '15/01/2027',
   enabledAddons: {
@@ -357,7 +358,7 @@ export const SEED_MENTORSHIP_MODULES: MentorshipTrackModule[] = [
   {
     id: 'track-2',
     order: 'Módulo 02',
-    title: 'Engenharia de Cardápio & CMV B.E.L',
+    title: `Engenharia de Cardápio & CMV ${BRAND_CONFIG.name}`,
     summary: 'Fichas técnicas padronizadas e precificação por convidado com margem real.',
     lessonsCount: 8,
     durationLabel: '3h 55min',
@@ -498,7 +499,7 @@ export const SEED_CLIENTS: ClientAccount[] = [
     companyType: 'PJ',
     cityState: 'São Paulo/SP',
     subscriptionStatus: 'ATIVA',
-    planName: 'Aceleração B.E.L',
+    planName: `Aceleração ${BRAND_CONFIG.name}`,
     mrr: 577,
     mentorshipProgress: 50,
     enabledAddons: ['financeiro', 'comercial'],
@@ -512,7 +513,7 @@ export const SEED_CLIENTS: ClientAccount[] = [
     companyType: 'PJ',
     cityState: 'Campinas/SP',
     subscriptionStatus: 'ATIVA',
-    planName: 'Scale B.E.L Full',
+    planName: `Scale ${BRAND_CONFIG.name} Full`,
     mrr: 997,
     mentorshipProgress: 84,
     enabledAddons: ['financeiro', 'juridico', 'comercial', 'operacional', 'equipe', 'acervo'],
@@ -526,7 +527,7 @@ export const SEED_CLIENTS: ClientAccount[] = [
     companyType: 'PJ',
     cityState: 'Belo Horizonte/MG',
     subscriptionStatus: 'ATIVA',
-    planName: 'Aceleração B.E.L',
+    planName: `Aceleração ${BRAND_CONFIG.name}`,
     mrr: 716,
     mentorshipProgress: 67,
     enabledAddons: ['financeiro', 'juridico', 'operacional'],
@@ -554,7 +555,7 @@ export const SEED_CLIENTS: ClientAccount[] = [
     companyType: 'PJ',
     cityState: 'Rio de Janeiro/RJ',
     subscriptionStatus: 'ATRASADA',
-    planName: 'Aceleração B.E.L',
+    planName: `Aceleração ${BRAND_CONFIG.name}`,
     mrr: 696,
     mentorshipProgress: 42,
     enabledAddons: ['financeiro', 'equipe', 'acervo'],

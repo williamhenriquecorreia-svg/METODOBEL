@@ -216,7 +216,7 @@ export function buildProposalPublicUrl(token: string, origin?: string): string {
     origin ||
     (typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://app.metodobel.com.br');
+      : 'https://app.buffetech.com.br');
   return `${safeOrigin.replace(/\/$/, '')}/proposta/${encodeURIComponent(token)}`;
 }
 
@@ -225,7 +225,7 @@ export function buildPortalPublicUrl(token: string, origin?: string): string {
     origin ||
     (typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : 'https://app.metodobel.com.br');
+      : 'https://app.buffetech.com.br');
   return `${safeOrigin.replace(/\/$/, '')}/portal-cliente/${encodeURIComponent(token)}`;
 }
 

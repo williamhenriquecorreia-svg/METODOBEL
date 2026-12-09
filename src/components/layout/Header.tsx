@@ -16,6 +16,8 @@ import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { getCompanyDisplayName, getCompanyDocument, getInitials } from '../../utils/formatters';
 import { ConnectionStatusBadge } from '../common/OfflineIndicator';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { BrandLogo } from '../ui/BrandLogo';
+import { BRAND_CONFIG } from '../../config/brand';
 import { ROUTE_TITLES } from './navigationConfig';
 
 export function Header() {
@@ -55,8 +57,21 @@ export function Header() {
       ref={headerRef}
       className="sticky top-0 z-30 h-14 lg:h-16 bg-white/95 backdrop-blur-sm border-b border-slate-200 px-4 lg:px-8 flex items-center justify-between gap-3"
     >
-      {/* Left: Workspace Switcher & Page Title */}
-      <div className="flex items-center gap-3 min-w-0">
+      {/* Left: Brand Logo (mobile/tablet), Workspace Switcher & Page Title */}
+      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+        <button
+          type="button"
+          onClick={() => navigate('dashboard')}
+          aria-label={`Ir para Visão Geral ${BRAND_CONFIG.name}`}
+          className="lg:hidden flex items-center shrink-0 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500"
+        >
+          <span className="sm:hidden">
+            <BrandLogo variant="icon" surface="light" size="sm" />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <BrandLogo variant="full" surface="light" size="sm" />
+          </span>
+        </button>
         <div className="relative">
           <button
             type="button"
@@ -252,7 +267,7 @@ export function Header() {
               />
             ) : (
               <span className="w-8 h-8 rounded-full bg-zinc-900 text-amber-400 text-xs font-semibold flex items-center justify-center shrink-0">
-                {getInitials(user?.name || 'MB')}
+                {getInitials(user?.name || BRAND_CONFIG.monogram)}
               </span>
             )}
             <span className="hidden md:block text-left min-w-0 max-w-[140px]">

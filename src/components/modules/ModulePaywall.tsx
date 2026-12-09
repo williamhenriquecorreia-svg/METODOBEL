@@ -1,4 +1,5 @@
 import { ArrowRight, CheckCircle2, Lock, Store } from 'lucide-react';
+import { BRAND_CONFIG } from '../../config/brand';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
 import { formatCurrencyBRL } from '../../utils/formatters';
@@ -74,7 +75,7 @@ export function ModulePaywall({ module }: ModulePaywallProps) {
                   {module.outcomeMetric}
                 </p>
                 <p className="text-xs text-slate-600 mt-3 leading-relaxed">
-                  Totalmente integrado às suas empresas PF e PJ cadastradas no Método B.E.L. Sem
+                  Totalmente integrado às suas empresas PF e PJ cadastradas na {BRAND_CONFIG.name}. Sem
                   retrabalho de cadastro.
                 </p>
               </div>

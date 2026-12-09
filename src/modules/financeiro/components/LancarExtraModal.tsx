@@ -165,7 +165,7 @@ export function LancarExtraModal({
     const cleanId = (selectedEvent?.id || 'diad').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
     return `00020126580014BR.GOV.BCB.PIX0136diad-${cleanId}-${totalAmount.toFixed(
       2
-    )}5204000053039865408${totalAmount.toFixed(2)}5802BR5916${BRAND_CONFIG.shortName.toUpperCase()} PAY6009SAO PAULO6304A1B2`;
+    )}5204000053039865408${totalAmount.toFixed(2)}5802BR5916${BRAND_CONFIG.payName.toUpperCase()}6009SAO PAULO6304A1B2`;
   }, [selectedEvent?.id, totalAmount]);
 
   const handleSelectExtraType = (typeId: ExtraTypeKey) => {
@@ -449,7 +449,7 @@ export function LancarExtraModal({
             </div>
             <div className="sm:text-right text-xs space-y-0.5">
               <p className="text-zinc-400 font-mono tabular-nums">
-                Split {BRAND_CONFIG.shortName}: -{formatCurrencyBRL(splitPreview.platformFee)}
+                {BRAND_CONFIG.payName}: -{formatCurrencyBRL(splitPreview.platformFee)}
               </p>
               <p className="text-emerald-400 font-mono tabular-nums font-semibold">
                 Líquido Buffet: {formatCurrencyBRL(splitPreview.buffetNetAmount)}

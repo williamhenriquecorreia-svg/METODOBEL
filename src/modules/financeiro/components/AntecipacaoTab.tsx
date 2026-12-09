@@ -8,7 +8,7 @@ import {
   Sparkles,
   Wallet,
 } from 'lucide-react';
-import { EmptyState, StatusBadge } from '../../../components/ui';
+import { BrandLogo, EmptyState, StatusBadge } from '../../../components/ui';
 import { BRAND_CONFIG } from '../../../config/brand';
 import { formatCurrencyBRL, formatDateBR } from '../../../utils/formatters';
 import {
@@ -193,13 +193,14 @@ export function AntecipacaoTab({
 
         {/* Simulator Panel */}
         <aside className="xl:col-span-5 bg-zinc-950 text-white rounded-2xl p-5 sm:p-6 space-y-5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
+          <div className="flex items-start justify-between gap-2">
+            <div className="space-y-1.5">
+              <BrandLogo variant="pay" surface="dark" size="sm" />
               <p className="text-xs font-medium text-amber-400 flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                 Simulador de Antecipação
               </p>
-              <h3 className="text-lg font-semibold text-white mt-0.5">
+              <h3 className="text-lg font-semibold text-white">
                 Crédito na conta em até 24h
               </h3>
             </div>
@@ -229,7 +230,7 @@ export function AntecipacaoTab({
 
             <div className="flex items-center justify-between gap-2 text-xs">
               <span className="text-zinc-400">
-                Spread da Plataforma {BRAND_CONFIG.shortName} (
+                Spread {BRAND_CONFIG.payName} (
                 {simulation.platformSpreadPercent.toFixed(2).replace('.', ',')}%)
               </span>
               <span className="font-mono tabular-nums text-amber-300">

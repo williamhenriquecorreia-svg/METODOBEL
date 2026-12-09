@@ -1,4 +1,5 @@
 import { Download, Smartphone } from 'lucide-react';
+import { BRAND_CONFIG } from '../../config/brand';
 import { usePWAInstall } from '../../hooks/usePWAInstall';
 
 export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
@@ -11,7 +12,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
       <button
         type="button"
         onClick={() => promptInstall()}
-        title="Instalar aplicativo Método B.E.L no celular ou computador"
+        title={`Instalar aplicativo ${BRAND_CONFIG.name} no celular ou computador`}
         className={
           compact
             ? 'min-h-[40px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap'

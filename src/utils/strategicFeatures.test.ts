@@ -13,9 +13,10 @@ import type { EventItem } from '../types';
 import type { CrmLead } from '../modules/comercial/types';
 
 test('BRAND_CONFIG exports centralized platform brand metadata', () => {
-  assert.equal(BRAND_CONFIG.name, 'Método B.E.L');
-  assert.equal(BRAND_CONFIG.shortName, 'B.E.L');
-  assert.ok(BRAND_CONFIG.supportEmail.includes('@'));
+  assert.equal(BRAND_CONFIG.name, 'BuffeTech');
+  assert.equal(BRAND_CONFIG.shortName, 'BuffeTech');
+  assert.equal(BRAND_CONFIG.payName, 'BuffeTech Pay');
+  assert.equal(BRAND_CONFIG.supportEmail, 'suporte@buffetech.com.br');
   assert.ok(BRAND_CONFIG.defaultSplitFee.pixFixedFee > 0);
 });
 

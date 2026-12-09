@@ -6,6 +6,8 @@
 import { useEffect, useState } from 'react';
 import { ToastContainer } from './components/common/ToastContainer';
 import { AppShell } from './components/layout/AppShell';
+import { BrandLogo } from './components/ui/BrandLogo';
+import { BRAND_CONFIG } from './config/brand';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { ToastProvider } from './contexts/ToastContext';
 import { WorkspaceProvider, useWorkspace } from './contexts/WorkspaceContext';
@@ -52,10 +54,10 @@ function WorkspaceRouter() {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center space-y-3">
-          <div className="w-10 h-10 mx-auto rounded-xl bg-zinc-950 text-amber-400 font-serif font-bold flex items-center justify-center">
-            B
+          <div className="w-12 h-12 mx-auto rounded-xl bg-zinc-950 flex items-center justify-center shadow-sm">
+            <BrandLogo variant="icon" surface="dark" size="sm" />
           </div>
-          <p className="text-sm font-medium text-slate-600">Carregando Método B.E.L...</p>
+          <p className="text-sm font-medium text-slate-600">Carregando {BRAND_CONFIG.name}...</p>
         </div>
       </div>
     );

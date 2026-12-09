@@ -1,8 +1,9 @@
-import { Lock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
-import { BrandLogo } from '../common/BrandLogo';
+import { Cloud, Database, Lock, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { BrandLogo } from '../ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { getBackendModeLabel, isCloudflareApiConfigured } from '../../services/apiClient';
 import {
   ADDON_NAV_ITEMS,
   ADMIN_NAV_ITEM,
@@ -20,6 +21,8 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
   const { currentRoute, navigate, hasModuleAccess } = useWorkspace();
 
   const isMentor = user?.role === 'MENTOR_ADMIN';
+  const cloudflareConnected = isCloudflareApiConfigured();
+  const backendModeLabel = getBackendModeLabel();
 
   return (
     <aside
@@ -36,7 +39,7 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
           className="text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 rounded-lg"
           aria-label={`Ir para Visão Geral do ${BRAND_CONFIG.name}`}
         >
-          <BrandLogo variant="dark" collapsed={collapsed} size="sm" />
+          <BrandLogo variant={collapsed ? 'icon' : 'full'} surface="dark" size="sm" />
         </button>
         {!collapsed && (
           <button
@@ -212,6 +215,21 @@ export function Sidebar({ collapsed, onToggleCollapse }: SidebarProps) {
             <PanelLeftOpen className="w-4 h-4" />
           </button>
         )}
+
+        {/* Discrete backend infrastructure badge */}
+        <div
+          title={backendModeLabel}
+          className={`mt-1.5 pt-2 border-t border-zinc-800/70 flex items-center gap-2 text-[11px] font-medium ${
+            collapsed ? 'justify-center px-1' : 'px-3'
+          } ${cloudflareConnected ? 'text-emerald-400/90' : 'text-zinc-500'}`}
+        >
+          {cloudflareConnected ? (
+            <Cloud className="w-3.5 h-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+          ) : (
+            <Database className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden="true" />
+          )}
+          {!collapsed && <span className="truncate">{backendModeLabel}</span>}
+        </div>
       </div>
     </aside>
   );

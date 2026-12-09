@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BookOpen, CheckSquare, FileText, Pencil, Plus, Trash2 } from 'lucide-react';
 import { Modal } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import type {
   ActionPlanItem,
   MentorshipCatalog,
@@ -129,10 +130,10 @@ export function GestorMentoriaTab({
             <BookOpen className="w-5 h-5 text-amber-600 shrink-0" aria-hidden="true" />
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                Módulos &amp; Aulas da Trilha B.E.L
+                Módulos &amp; Aulas da Trilha {BRAND_CONFIG.name}
               </h2>
               <p className="text-xs text-slate-500">
-                Alterações publicadas aqui refletem imediatamente na tela Mentoria B.E.L dos alunos.
+                Alterações publicadas aqui refletem imediatamente na tela Mentoria {BRAND_CONFIG.name} dos alunos.
               </p>
             </div>
           </div>
@@ -416,7 +417,7 @@ export function GestorMentoriaTab({
       {/* Playbook Modal */}
       <Modal
         open={pbModalOpen}
-        title="Playbook da Mentoria B.E.L"
+        title={`Playbook da Mentoria ${BRAND_CONFIG.name}`}
         onClose={() => setPbModalOpen(false)}
       >
         <form onSubmit={handleSavePlaybook} className="space-y-4">

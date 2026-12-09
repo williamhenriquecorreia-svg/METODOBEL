@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { CalendarHeart, FileText, Plus, TrendingDown, TrendingUp } from 'lucide-react';
 import { EventProfitDossierPdfTemplate, PdfReportModal } from '../../../components/pdf';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../../components/ui';
+import { BRAND_CONFIG } from '../../../config/brand';
 import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import type { EventItem } from '../../../types';
 import {
@@ -170,7 +171,7 @@ export function LucroPorEventoTab({
 
       {/* Legend */}
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-        <span>Meta de margem líquida Método B.E.L por evento:</span>
+        <span>Meta de margem líquida {BRAND_CONFIG.name} por evento:</span>
         <div className="flex flex-wrap items-center gap-4">
           <StatusBadge label="Abaixo de 20% (Alerta)" tone="danger" />
           <StatusBadge label="Entre 20% e 35% (Atenção)" tone="warning" />

@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import type {
   ActionPlanItem,
   AddonModuleId,
@@ -25,6 +26,7 @@ import {
   SEED_MENTORSHIP_PLAYBOOKS,
   SEED_NOTIFICATIONS,
 } from './seedData';
+import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
 const STORAGE_KEY = 'metodo_bel_saas_state_v2';
 
@@ -60,11 +62,12 @@ export const DEMO_CLIENT_CREDENTIALS = {
 };
 
 export const DEMO_MENTOR_CREDENTIALS = {
-  email: 'mentor@metodobel.com.br',
+  email: 'mentor@buffetech.com.br',
   password: 'Mentor@2026',
 };
 
-const CURRENT_SCHEMA_VERSION = 3;
+const LEGACY_MENTOR_EMAIL = 'mentor@metodobel.com.br';
+const CURRENT_SCHEMA_VERSION = 4;
 
 function createInitialDatabase(): PersistedDatabase {
   const now = new Date().toISOString();
@@ -107,7 +110,7 @@ function createInitialDatabase(): PersistedDatabase {
       },
       'user-mentor': {
         ...DEFAULT_SUBSCRIPTION,
-        planName: 'Torre Super Admin B.E.L',
+        planName: `Torre Super Admin ${BRAND_CONFIG.name}`,
         enabledAddons: {
           financeiro: true,
           juridico: true,
@@ -173,13 +176,27 @@ function readDatabase(): PersistedDatabase {
       if (ev7 && !parsed.events.some((e) => e.id === 'ev-7')) {
         parsed.events.push({ ...ev7 });
       }
+      const mentorCred = parsed.credentials.find((c) => c.id === 'user-mentor');
+      if (mentorCred && mentorCred.email.toLowerCase() === LEGACY_MENTOR_EMAIL) {
+        mentorCred.email = DEMO_MENTOR_CREDENTIALS.email;
+      }
       if (parsed.subscriptionByUser?.['user-mentor']) {
+        parsed.subscriptionByUser['user-mentor'].planName = `Torre Super Admin ${BRAND_CONFIG.name}`;
         parsed.subscriptionByUser['user-mentor'].enabledAddons = {
           ...parsed.subscriptionByUser['user-mentor'].enabledAddons,
           operacional: true,
           equipe: true,
           acervo: true,
         };
+      }
+      if (parsed.subscriptionByUser?.['user-client-demo']?.planName.includes('B.E.L')) {
+        parsed.subscriptionByUser['user-client-demo'].planName = DEFAULT_SUBSCRIPTION.planName;
+      }
+      if (Array.isArray(parsed.mentorClients)) {
+        parsed.mentorClients = parsed.mentorClients.map((cli) => ({
+          ...cli,
+          planName: cli.planName.replace(/\bB\.E\.L\b/g, BRAND_CONFIG.name),
+        }));
       }
       parsed.schemaVersion = CURRENT_SCHEMA_VERSION;
       mutated = true;
@@ -217,6 +234,9 @@ const delay = (ms = 60) => new Promise<void>((resolve) => setTimeout(resolve, ms
 
 export const storageService = {
   async getCurrentSession(): Promise<User | null> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getCurrentSession();
+    }
     await delay(20);
     const db = readDatabase();
     if (!db.sessionUserId) return null;
@@ -225,9 +245,15 @@ export const storageService = {
   },
 
   async authenticate(email: string, password: string): Promise<User> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.login(email, password);
+      return res.user;
+    }
     await delay(120);
     const db = readDatabase();
-    const normalizedEmail = email.trim().toLowerCase();
+    const rawEmail = email.trim().toLowerCase();
+    const normalizedEmail =
+      rawEmail === LEGACY_MENTOR_EMAIL ? DEMO_MENTOR_CREDENTIALS.email : rawEmail;
     const found = db.credentials.find(
       (c) => c.email.toLowerCase() === normalizedEmail && c.password === password
     );
@@ -333,6 +359,9 @@ export const storageService = {
   },
 
   async updatePassword(userId: string, newPassword: string): Promise<User> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.changePassword(newPassword);
+    }
     await delay(100);
     const db = readDatabase();
     const cred = db.credentials.find((c) => c.id === userId);
@@ -353,6 +382,10 @@ export const storageService = {
   },
 
   async logout(): Promise<void> {
+    if (isCloudflareApiConfigured()) {
+      apiClient.clearToken();
+      return;
+    }
     await delay(30);
     const db = readDatabase();
     db.sessionUserId = null;

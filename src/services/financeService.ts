@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import {
   buildInstallmentPlan,
   calculateSplit,
@@ -65,13 +66,13 @@ function makeSeedCharge(
     gatewayChargeId: gwId,
     pixCopyPaste:
       method === 'PIX'
-        ? `00020126580014BR.GOV.BCB.PIX0136metodobel-${id}5204000053039865408${split.grossAmount.toFixed(2)}5802BR5916METODO BEL PAY6009SAO PAULO63049F2A`
+        ? `00020126580014BR.GOV.BCB.PIX0136buffetech-${id}5204000053039865408${split.grossAmount.toFixed(2)}5802BR5916${BRAND_CONFIG.payName.toUpperCase()}6009SAO PAULO63049F2A`
         : undefined,
     boletoBarcode:
       method === 'BOLETO'
         ? '23793.38128 60083.013528 56000.063301 8 95580000145800'
         : undefined,
-    paymentLink: `https://faturas.metodobel.com.br/c/${gwId}`,
+    paymentLink: `https://faturas.buffetech.com.br/c/${gwId}`,
     createdAt: '2026-10-01T10:00:00Z',
   };
 }
@@ -158,18 +159,18 @@ function buildSeedForCompanyPair(comp1: string, comp2: string, prefix = '') {
     // ev-1 (Casamento Marina & Lucas, Revenue 48.600) -> Direct Costs ~24.800 => Margin ~49% (SAUDÁVEL!)
     makeSeedExpense(`${p}ex-d1`, comp1, 'VARIAVEL_EVENTO', 'INSUMOS', 'Carnes nobres, frutos do mar e risotos', 'Distribuidora Gastronômica SP', '2026-12-10', 11200, 'PAGO', e1, 'Casamento Marina & Lucas', '2026-12-06'),
     makeSeedExpense(`${p}ex-d2`, comp1, 'VARIAVEL_EVENTO', 'BEBIDAS', 'Espumantes, vinhos e bar de drinks', 'Adega Prime', '2026-12-11', 5400, 'PENDENTE', e1, 'Casamento Marina & Lucas'),
-    makeSeedExpense(`${p}ex-d3`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Escala 14 garçons + 2 maitres + 4 cozinha', 'Freelancers B.E.L', '2026-12-15', 6200, 'PENDENTE', e1, 'Casamento Marina & Lucas'),
+    makeSeedExpense(`${p}ex-d3`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Escala 14 garçons + 2 maitres + 4 cozinha', `Freelancers ${BRAND_CONFIG.name}`, '2026-12-15', 6200, 'PENDENTE', e1, 'Casamento Marina & Lucas'),
     makeSeedExpense(`${p}ex-d4`, comp1, 'VARIAVEL_EVENTO', 'TRANSPORTE', 'Caminhão refrigerado e montagem', 'LogEvent Transportes', '2026-12-14', 1800, 'PENDENTE', e1, 'Casamento Marina & Lucas'),
 
     // ev-2 (Confraternização Vértice, Revenue 31.400) -> Direct Costs ~21.600 => Margin ~31% (ATENÇÃO)
     makeSeedExpense(`${p}ex-d5`, comp1, 'VARIAVEL_EVENTO', 'INSUMOS', 'Finger foods e ilhas frias corporativas', 'Empório Central Atacado', '2026-12-16', 11800, 'PENDENTE', e2, 'Confraternização Executiva Vértice'),
-    makeSeedExpense(`${p}ex-d6`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Equipe salão e bar executivo', 'Freelancers B.E.L', '2026-12-19', 5600, 'PENDENTE', e2, 'Confraternização Executiva Vértice'),
+    makeSeedExpense(`${p}ex-d6`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Equipe salão e bar executivo', `Freelancers ${BRAND_CONFIG.name}`, '2026-12-19', 5600, 'PENDENTE', e2, 'Confraternização Executiva Vértice'),
     makeSeedExpense(`${p}ex-d7`, comp1, 'VARIAVEL_EVENTO', 'DECORACAO', 'Locação de cristais e rechauds prata', 'Maison Louças', '2026-12-17', 4200, 'PENDENTE', e2, 'Confraternização Executiva Vértice'),
 
     // ev-4 (Coffee Break Summit, Revenue 22.300) -> High direct cost 18.600 => Margin ~16.5% (CRÍTICA <20%!)
     makeSeedExpense(`${p}ex-d8`, comp1, 'VARIAVEL_EVENTO', 'INSUMOS', 'Confeitaria fina e cafés especiais', 'Atelier Pâtisserie', '2026-12-26', 11400, 'PENDENTE', e4, 'Coffee Break Summit Anual'),
     makeSeedExpense(`${p}ex-d9`, comp1, 'VARIAVEL_EVENTO', 'DECORACAO', 'Locação emergencial de mobiliário', 'Expo Locadora', '2026-12-27', 4900, 'PENDENTE', e4, 'Coffee Break Summit Anual'),
-    makeSeedExpense(`${p}ex-d10`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Baristas e copeiros hora extra', 'Freelancers B.E.L', '2026-12-28', 2300, 'PENDENTE', e4, 'Coffee Break Summit Anual'),
+    makeSeedExpense(`${p}ex-d10`, comp1, 'VARIAVEL_EVENTO', 'EQUIPE', 'Baristas e copeiros hora extra', `Freelancers ${BRAND_CONFIG.name}`, '2026-12-28', 2300, 'PENDENTE', e4, 'Coffee Break Summit Anual'),
 
     // Fixed Company Expenses & Taxes (Dec 2026) — Company 1
     makeSeedExpense(`${p}ex-f1`, comp1, 'FIXA_EMPRESA', 'FIXA_ALUGUEL', 'Aluguel Cozinha Central', 'Imobiliária Paulista', '2026-12-05', 6200, 'PAGO', undefined, undefined, '2026-12-05'),

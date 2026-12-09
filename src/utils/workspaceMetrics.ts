@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import type {
   AddonModuleId,
   Client,
@@ -50,7 +51,7 @@ export function computeDashboardSnapshot(
       : mentorshipProgressPercent >= 50
         ? 'Fase 3 · Margem & Contratos'
         : mentorshipProgressPercent >= 25
-          ? 'Fase 2 · Precificação B.E.L'
+          ? `Fase 2 · Precificação ${BRAND_CONFIG.shortName}`
           : 'Fase 1 · Diagnóstico & Estrutura';
 
   if (!company) {

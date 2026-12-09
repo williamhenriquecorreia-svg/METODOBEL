@@ -1,3 +1,4 @@
+import { BRAND_CONFIG } from '../config/brand';
 import {
   buildAddendumBody,
   computeDeterministicHashHex,
@@ -13,6 +14,7 @@ import type {
   TemplateCategory,
 } from '../modules/juridico/types';
 import { signatureProvider } from './signatureProvider';
+import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
 const JURIDICO_STORAGE_KEY = 'metodo_bel_juridico_state_v1';
 
@@ -37,7 +39,7 @@ export const SYSTEM_CONTRACT_TEMPLATES: ContractTemplate[] = [
     title: 'Contrato de Prestação de Serviços de Buffet e Eventos',
     category: 'BUFFET_EVENTOS',
     description:
-      'Minuta blindada Método B.E.L cobrindo cardápio, número mínimo de convidados, reajuste de insumos, horas extras, cancelamento e no-show.',
+      `Minuta blindada ${BRAND_CONFIG.name} cobrindo cardápio, número mínimo de convidados, reajuste de insumos, horas extras, cancelamento e no-show.`,
     isSystemDefault: true,
     updatedAt: '2026-11-15T10:00:00Z',
     body: `CONTRATO DE PRESTAÇÃO DE SERVIÇOS DE BUFFET E GASTRONOMIA PARA EVENTOS
@@ -296,7 +298,7 @@ function createSeededDatabase(): PersistedJuridicoDatabase {
         acceptedTerms: true,
         providerName: 'SANDBOX_BEL',
         providerDocumentId: 'ENV-BEL-MARINA2026',
-        userAgentSummary: 'Mobile Safari · Assinatura Eletrônica B.E.L',
+        userAgentSummary: `Mobile Safari · Assinatura Eletrônica ${BRAND_CONFIG.name}`,
       },
     },
     {
@@ -949,9 +951,12 @@ export const juridicoService = {
    * Public token resolver used by /assinar/:token without requiring login.
    */
   async getPublicDocumentByToken(token: string): Promise<PublicSignableDocument | null> {
-    await delay(30);
     const normalized = decodeURIComponent(token.trim());
     if (!normalized) return null;
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getPublicContract(normalized);
+    }
+    await delay(30);
     const db = readDb();
 
     const contract = db.contracts.find((c) => c.signatureToken === normalized);
@@ -1027,8 +1032,16 @@ export const juridicoService = {
       acceptedTerms: boolean;
     }
   ): Promise<{ document: PublicSignableDocument; certificate: SignatureCertificate }> {
-    await delay(60);
     const normalized = decodeURIComponent(token.trim());
+    if (isCloudflareApiConfigured()) {
+      const signed = await apiClient.signPublicContract(normalized, payload);
+      const refreshed = await apiClient.getPublicContract(normalized);
+      if (!refreshed) {
+        throw new Error('Documento assinado, mas não foi possível recarregar o certificado.');
+      }
+      return { document: refreshed, certificate: signed.certificate };
+    }
+    await delay(60);
     const db = readDb();
 
     const contractIdx = db.contracts.findIndex((c) => c.signatureToken === normalized);

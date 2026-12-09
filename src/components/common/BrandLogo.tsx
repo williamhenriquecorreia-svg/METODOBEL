@@ -1,54 +1,40 @@
-import { BRAND_CONFIG } from '../../config/brand';
+import { BrandLogo as OfficialBrandLogo } from '../ui/BrandLogo';
 
-interface BrandLogoProps {
-  variant?: 'dark' | 'light';
+interface LegacyBrandLogoProps {
+  /**
+   * Compatibilidade com assinatura anterior ('dark' | 'light') e nova ('full' | 'icon' | 'pay').
+   */
+  variant?: 'dark' | 'light' | 'full' | 'icon' | 'pay';
+  surface?: 'dark' | 'light';
   collapsed?: boolean;
   size?: 'sm' | 'md' | 'lg';
+  showTagline?: boolean;
+  className?: string;
 }
 
 export function BrandLogo({
   variant = 'dark',
+  surface,
   collapsed = false,
   size = 'md',
-}: BrandLogoProps) {
-  const isLightText = variant === 'dark';
-  const markSize =
-    size === 'sm' ? 'h-8 w-8 text-sm' : size === 'lg' ? 'h-11 w-11 text-lg' : 'h-9 w-9 text-base';
-  const titleSize =
-    size === 'sm' ? 'text-base' : size === 'lg' ? 'text-2xl' : 'text-lg';
-
-  const fullName: string = BRAND_CONFIG.name;
-  const shortName: string = BRAND_CONFIG.shortName;
-  const hasShortSuffix =
-    Boolean(shortName) && fullName.endsWith(shortName) && fullName !== shortName;
-  const prefix = hasShortSuffix
-    ? fullName.slice(0, fullName.length - shortName.length)
-    : fullName;
+  showTagline = false,
+  className,
+}: LegacyBrandLogoProps) {
+  const resolvedSurface: 'dark' | 'light' =
+    surface ?? (variant === 'light' ? 'light' : 'dark');
+  const resolvedVariant: 'full' | 'icon' | 'pay' = collapsed
+    ? 'icon'
+    : variant === 'icon' || variant === 'pay' || variant === 'full'
+      ? variant
+      : 'full';
 
   return (
-    <div className="flex items-center gap-3 min-w-0 shrink-0">
-      <div
-        className={`${markSize} rounded-lg bg-gradient-to-br from-amber-500 to-amber-600 text-zinc-950 font-serif font-bold flex items-center justify-center shrink-0 shadow-xs`}
-        aria-hidden="true"
-      >
-        {BRAND_CONFIG.monogram}
-      </div>
-      {!collapsed && (
-        <span
-          className={`${titleSize} font-serif font-semibold tracking-tight whitespace-nowrap ${
-            isLightText ? 'text-white' : 'text-slate-900'
-          }`}
-        >
-          {hasShortSuffix ? (
-            <>
-              {prefix}
-              <span className="text-amber-500">{BRAND_CONFIG.shortName}</span>
-            </>
-          ) : (
-            BRAND_CONFIG.name
-          )}
-        </span>
-      )}
-    </div>
+    <OfficialBrandLogo
+      variant={resolvedVariant}
+      surface={resolvedSurface}
+      size={size}
+      showTagline={showTagline}
+      className={className}
+    />
   );
 }

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, LogOut } from 'lucide-react';
-import { BrandLogo } from '../../components/common/BrandLogo';
+import { BrandLogo } from '../../components/ui/BrandLogo';
 import { useAuth } from '../../contexts/AuthContext';
 import { evaluatePasswordStrength, validateNewPassword } from '../../utils/validation';
 
@@ -32,7 +32,7 @@ export function FirstAccessPasswordPage() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="h-16 px-6 sm:px-10 bg-white border-b border-slate-200 flex items-center justify-between">
-        <BrandLogo variant="light" size="sm" />
+        <BrandLogo variant="full" surface="light" size="sm" />
         <button
           type="button"
           onClick={logout}

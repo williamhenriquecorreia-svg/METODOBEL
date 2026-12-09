@@ -81,7 +81,7 @@ export function DreGerencialTab({
     {
       code: '(-)',
       label: 'Taxas / Impostos',
-      detail: 'Split de intermediação B.E.L + impostos lançados (DAS/NF)',
+      detail: `Split ${BRAND_CONFIG.payName} + impostos lançados (DAS/NF)`,
       value: -dre.taxesAndPlatformFees,
       percent: pct(dre.taxesAndPlatformFees),
       emphasis: 'deduction' as const,
@@ -121,7 +121,7 @@ export function DreGerencialTab({
     {
       code: '(=)',
       label: 'Lucro Operacional',
-      detail: 'Resultado líquido da operação pronto para análise na Mentoria B.E.L',
+      detail: `Resultado líquido da operação pronto para análise na Mentoria ${BRAND_CONFIG.name}`,
       value: dre.operatingProfit,
       percent: `${dre.operatingMarginPercent.toFixed(1).replace('.', ',')}%`,
       emphasis: 'final' as const,
@@ -137,7 +137,7 @@ export function DreGerencialTab({
             DRE Gerencial Simplificada · {dre.monthLabel}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Demonstrativo consolidado de {companyName} no padrão executivo do Método B.E.L.
+            Demonstrativo consolidado de {companyName} no padrão executivo {BRAND_CONFIG.name}.
           </p>
         </div>
 

@@ -1,0 +1,34 @@
+# =============================================================================
+# BuffeTech — Cloudflare Pages + Pages Functions + D1 + R2 Configuration
+# =============================================================================
+
+name = "buffetech"
+pages_build_output_dir = "dist"
+compatibility_date = "2026-01-01"
+
+# Cloudflare D1 Relational Database Binding (`env.DB`)
+# Run `wrangler d1 create buffetech-db` and replace `database_id` below.
+[[d1_databases]]
+binding = "DB"
+database_name = "buffetech-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "cloudflare"
+
+# Cloudflare R2 Object Storage Binding (`env.STORAGE`)
+# Used for PDF archives, contract signature proofs, and company branding assets.
+[[r2_buckets]]
+binding = "STORAGE"
+bucket_name = "buffetech-assets"
+
+# Non-secret environment variables
+[vars]
+APP_URL = "https://app.buffetech.com.br"
+PAYMENT_GATEWAY_PROVIDER = "asaas"
+
+# -----------------------------------------------------------------------------
+# Required Secrets (configure via Cloudflare Dashboard or `wrangler pages secret put`):
+#   - JWT_SECRET                 (min 32-byte random secret for HMAC-SHA256 JWT)
+#   - WEBHOOK_API_KEY            (shared secret for provisioning & subscription webhooks)
+#   - PAYMENT_GATEWAY_KEY        (server-side gateway API key: Asaas / Pagar.me / Efí)
+#   - PLATFORM_SPLIT_WALLET_ID   (BuffeTech Pay platform wallet ID for automatic split)
+# -----------------------------------------------------------------------------

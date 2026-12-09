@@ -1,5 +1,7 @@
+import { BRAND_CONFIG } from '../config/brand';
 import { calculateSplit, DEFAULT_PLATFORM_FEE_RULE } from '../modules/financeiro/financeCalculations';
 import type { PaymentMethod, PlatformFeeRule } from '../modules/financeiro/types';
+import { apiClient, isCloudflareApiConfigured } from './apiClient';
 
 export type PaymentGatewayProvider = 'ASAAS' | 'PAGARME' | 'EFI' | 'SANDBOX_DEMO';
 
@@ -68,14 +70,39 @@ function generateDeterministicCode(seed: string, length: number): string {
 }
 
 /**
- * Frontend-safe Sandbox/Demo adapter.
- * In production, `createCharge` and `cancelCharge` call the server-side Cloud Function
- * (`backend/functions/paymentSplit.ts`), keeping all gateway API keys strictly on the server.
+ * Hybrid Payment Gateway adapter.
+ * - When `VITE_API_BASE_URL` is configured (Cloudflare Pages), calls the server-side
+ *   Cloudflare Pages Function (`functions/api/payments/create-split-charge.ts`),
+ *   keeping `PAYMENT_GATEWAY_KEY` and `PLATFORM_SPLIT_WALLET_ID` strictly on the server.
+ * - Otherwise, runs the deterministic local Sandbox/Demo engine for preview mode.
  */
 class SandboxPaymentGateway implements PaymentGatewayAdapter {
   readonly provider: PaymentGatewayProvider = 'SANDBOX_DEMO';
 
   async createCharge(request: GatewayCreateChargeRequest): Promise<GatewayCreateChargeResponse> {
+    if (isCloudflareApiConfigured()) {
+      const response = await apiClient.createSplitCharge({
+        companyId: request.companyId,
+        buffetSubaccountWalletId: request.subaccountWalletId,
+        customerName: request.customerName,
+        description: request.description,
+        method: request.method,
+        grossAmount: request.grossAmount,
+        dueDate: request.dueDate,
+      });
+      return {
+        gatewayChargeId: response.gatewayChargeId,
+        provider: response.provider,
+        status: response.status,
+        grossAmount: response.grossAmount,
+        platformSplitFee: response.platformSplitFee,
+        buffetNetAmount: response.buffetNetAmount,
+        paymentLink: response.paymentLink,
+        pixCopyPaste: response.pixCopyPaste,
+        boletoBarcode: response.boletoBarcode,
+      };
+    }
+
     const split = calculateSplit(
       request.grossAmount,
       request.method,
@@ -83,7 +110,7 @@ class SandboxPaymentGateway implements PaymentGatewayAdapter {
     );
     const uniqueSuffix = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
     const gatewayChargeId = `BEL_CHG_${uniqueSuffix}`;
-    const paymentLink = `https://faturas.metodobel.com.br/c/${gatewayChargeId}`;
+    const paymentLink = `https://faturas.buffetech.com.br/c/${gatewayChargeId}`;
 
     const digits = generateDeterministicCode(
       `${gatewayChargeId}-${request.grossAmount}`,
@@ -92,7 +119,7 @@ class SandboxPaymentGateway implements PaymentGatewayAdapter {
 
     const pixCopyPaste =
       request.method === 'PIX'
-        ? `00020126580014BR.GOV.BCB.PIX0136metodobel-split-${uniqueSuffix.toLowerCase()}5204000053039865406${split.grossAmount.toFixed(2)}5802BR5916METODO BEL PAY6009SAO PAULO62070503***6304A1B2`
+        ? `00020126580014BR.GOV.BCB.PIX0136buffetech-split-${uniqueSuffix.toLowerCase()}5204000053039865406${split.grossAmount.toFixed(2)}5802BR5916${BRAND_CONFIG.payName.toUpperCase()}6009SAO PAULO62070503***6304A1B2`
         : undefined;
 
     const boletoBarcode =

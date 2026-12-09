@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "Método B.E.L — Gestão para Buffets",
-  "short_name": "Método B.E.L",
-  "description": "Plataforma SaaS modular para gestão, aceleração e mentoria de empresas de Buffet e Eventos.",
+  "name": "BuffeTech — Gestão & Fintech para Buffets e Eventos",
+  "short_name": "BuffeTech",
+  "description": "Plataforma SaaS modular de gestão, fintech e aceleração para empresas de Buffet e Eventos.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

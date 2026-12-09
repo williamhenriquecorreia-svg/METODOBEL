@@ -11,7 +11,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AppRouteId } from '../../types';
-import { BrandLogo } from '../common/BrandLogo';
+import { BrandLogo } from '../ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import {
   ADDON_NAV_ITEMS,
@@ -94,7 +94,7 @@ export function BottomNav() {
         >
           <div className="w-[86vw] max-w-xs bg-zinc-950 text-zinc-200 h-full flex flex-col shadow-2xl">
             <div className="h-14 px-5 border-b border-zinc-800 flex items-center justify-between shrink-0">
-              <BrandLogo variant="dark" size="sm" />
+              <BrandLogo variant="full" surface="dark" size="sm" />
               <button
                 type="button"
                 onClick={() => setDrawerOpen(false)}

@@ -11,6 +11,7 @@ import {
   CalendarClock,
 } from 'lucide-react';
 import { ModulePaywall } from '../../components/modules/ModulePaywall';
+import { BrandLogo } from '../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
@@ -133,8 +134,8 @@ export function FinanceiroModule() {
     setCharges((prev) => [...created, ...prev]);
     showToast(
       created.length > 1
-        ? `${created.length} cobranças parceladas geradas com Split ${BRAND_CONFIG.shortName}`
-        : `Cobrança gerada com Split ${BRAND_CONFIG.shortName}`,
+        ? `${created.length} cobranças parceladas geradas com ${BRAND_CONFIG.payName}`
+        : `Cobrança gerada com ${BRAND_CONFIG.payName}`,
       {
         description: input.description,
         variant: 'success',
@@ -276,14 +277,17 @@ export function FinanceiroModule() {
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
                   <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                  Split {BRAND_CONFIG.shortName} Ativo · Subconta verificada
+                  {BRAND_CONFIG.payName} Ativo · Subconta verificada
                 </span>
               </>
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-            Financeiro &amp; Cobranças
-          </h1>
+          <div className="flex flex-wrap items-center gap-3 mt-1">
+            <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
+              Financeiro &amp; Cobranças
+            </h1>
+            <BrandLogo variant="pay" surface="light" size="sm" />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">

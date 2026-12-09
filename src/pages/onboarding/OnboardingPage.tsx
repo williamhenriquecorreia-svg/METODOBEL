@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Building2, CheckCircle2, LogOut, UserRound } from 'lucide-react';
-import { BrandLogo } from '../../components/common/BrandLogo';
+import { BrandLogo } from '../../components/ui/BrandLogo';
 import { CompanyFormFields } from '../../components/common/CompanyFormFields';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
@@ -97,7 +97,7 @@ export function OnboardingPage() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="h-16 px-6 sm:px-10 bg-white border-b border-slate-200 flex items-center justify-between">
-        <BrandLogo variant="light" size="sm" />
+        <BrandLogo variant="full" surface="light" size="sm" />
         <div className="flex items-center gap-4">
           <span className="text-xs text-slate-500 hidden sm:inline">{user?.email}</span>
           <button

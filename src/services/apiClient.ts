@@ -1,0 +1,343 @@
+import type { AddonModuleId, User } from '../types';
+import type {
+  CommercialProposal,
+  GuestKind,
+  PortalGuest,
+  PublicPortalSnapshot,
+} from '../modules/comercial/types';
+import type {
+  PublicSignableDocument,
+  SignatureCertificate,
+} from '../modules/juridico/types';
+import type { PaymentMethod } from '../modules/financeiro/types';
+
+/**
+ * Cloudflare Pages Functions / Workers API Adapter.
+ *
+ * - When `VITE_API_BASE_URL` is configured (e.g. "/api" on Cloudflare Pages),
+ *   requests are sent to the Cloudflare Pages Functions backed by D1 SQLite.
+ * - When `VITE_API_BASE_URL` is empty/unset (AI Studio preview or static demo),
+ *   all services automatically fall back to localStorage without breaking any screen.
+ * - Bearer JWT tokens are kept strictly in JavaScript memory (never written to localStorage).
+ */
+
+function readViteApiBaseUrl(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const raw = env?.VITE_API_BASE_URL;
+    if (typeof raw !== 'string') return '';
+    return raw.trim().replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+export const API_BASE_URL = readViteApiBaseUrl();
+
+export function isCloudflareApiConfigured(overrideBaseUrl?: string): boolean {
+  const value = overrideBaseUrl !== undefined ? overrideBaseUrl.trim() : API_BASE_URL;
+  return value.length > 0;
+}
+
+export function getBackendMode(overrideBaseUrl?: string): 'cloudflare' | 'local' {
+  return isCloudflareApiConfigured(overrideBaseUrl) ? 'cloudflare' : 'local';
+}
+
+export function getBackendModeLabel(overrideBaseUrl?: string): string {
+  return isCloudflareApiConfigured(overrideBaseUrl)
+    ? 'Cloudflare D1 Conectado'
+    : 'Modo Preview (Local)';
+}
+
+// In-memory Bearer JWT storage (never persisted in localStorage/sessionStorage)
+let inMemoryAuthToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  inMemoryAuthToken = token && token.trim().length > 0 ? token.trim() : null;
+}
+
+export function getAuthToken(): string | null {
+  return inMemoryAuthToken;
+}
+
+export function clearAuthToken(): void {
+  inMemoryAuthToken = null;
+}
+
+export function buildApiEndpointUrl(path: string, baseUrl: string = API_BASE_URL): string {
+  const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  return `${normalizedBase}${normalizedPath}`;
+}
+
+export class ApiClientError extends Error {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+  }
+}
+
+export interface ApiRequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  body?: unknown;
+  headers?: Record<string, string>;
+  skipAuth?: boolean;
+  signal?: AbortSignal;
+}
+
+export async function apiRequest<T>(
+  path: string,
+  options: ApiRequestOptions = {}
+): Promise<T> {
+  if (!isCloudflareApiConfigured()) {
+    throw new ApiClientError(
+      'API Cloudflare não configurada neste ambiente (usando fallback local).',
+      0
+    );
+  }
+
+  const url = buildApiEndpointUrl(path);
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+    ...(options.headers || {}),
+  };
+
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  if (!options.skipAuth && inMemoryAuthToken) {
+    headers.Authorization = `Bearer ${inMemoryAuthToken}`;
+  }
+
+  const response = await fetch(url, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    signal: options.signal,
+  });
+
+  let parsed: unknown = null;
+  const contentType = response.headers.get('Content-Type') || '';
+  if (contentType.includes('application/json')) {
+    try {
+      parsed = await response.json();
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 && !options.skipAuth) {
+      clearAuthToken();
+    }
+    const serverMessage =
+      parsed &&
+      typeof parsed === 'object' &&
+      'error' in parsed &&
+      typeof (parsed as { error?: unknown }).error === 'string'
+        ? (parsed as { error: string }).error
+        : `Erro na API (${response.status}).`;
+    throw new ApiClientError(serverMessage, response.status);
+  }
+
+  return parsed as T;
+}
+
+export interface CloudflareLoginResponse {
+  token: string;
+  user: User;
+  subscription?: {
+    planName: string;
+    status: string;
+    enabledAddons: Record<AddonModuleId, boolean>;
+  };
+}
+
+export interface CloudflareSplitChargeResponse {
+  id: string;
+  gatewayChargeId: string;
+  provider: 'ASAAS' | 'PAGARME' | 'EFI' | 'SANDBOX_DEMO';
+  status: 'PENDING' | 'CONFIRMED' | 'CANCELLED';
+  grossAmount: number;
+  platformSplitFee: number;
+  buffetNetAmount: number;
+  paymentLink: string;
+  pixCopyPaste?: string;
+  boletoBarcode?: string;
+}
+
+export const apiClient = {
+  isConfigured: isCloudflareApiConfigured,
+  getMode: getBackendMode,
+  getModeLabel: getBackendModeLabel,
+  setToken: setAuthToken,
+  getToken: getAuthToken,
+  clearToken: clearAuthToken,
+  request: apiRequest,
+
+  async login(email: string, password: string): Promise<CloudflareLoginResponse> {
+    const res = await apiRequest<CloudflareLoginResponse>('/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      skipAuth: true,
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
+  },
+
+  async getCurrentSession(): Promise<User | null> {
+    if (!inMemoryAuthToken) return null;
+    try {
+      const res = await apiRequest<{ user: User }>('/auth/login', { method: 'GET' });
+      return res.user || null;
+    } catch {
+      return null;
+    }
+  },
+
+  async changePassword(newPassword: string, currentPassword?: string): Promise<User> {
+    const res = await apiRequest<{ token?: string; user: User }>('/auth/change-password', {
+      method: 'POST',
+      body: { newPassword, currentPassword },
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res.user;
+  },
+
+  async getPublicProposal(token: string): Promise<CommercialProposal | null> {
+    try {
+      const res = await apiRequest<{ proposal: CommercialProposal }>(
+        `/public/portal?token=${encodeURIComponent(token)}&type=proposal`,
+        { method: 'GET', skipAuth: true }
+      );
+      return res.proposal || null;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async approvePublicProposal(payload: {
+    token: string;
+    clientName: string;
+    clientCpfOrCnpj: string;
+    clientWhatsapp: string;
+    clientEmail?: string;
+  }): Promise<{
+    approved: boolean;
+    proposalId: string;
+    eventId?: string;
+    portalToken?: string;
+    generatedChargeId?: string;
+    generatedContractId?: string;
+    approvedAt?: string;
+  }> {
+    return apiRequest('/public/approve-proposal', {
+      method: 'POST',
+      body: payload,
+      skipAuth: true,
+    });
+  },
+
+  async getPublicPortal(token: string): Promise<PublicPortalSnapshot | null> {
+    try {
+      return await apiRequest<PublicPortalSnapshot>(
+        `/public/portal?token=${encodeURIComponent(token)}&type=portal`,
+        { method: 'GET', skipAuth: true }
+      );
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async upsertPublicPortalGuest(
+    token: string,
+    guest: {
+      id?: string;
+      name: string;
+      kind: GuestKind;
+      dietaryNotes?: string;
+      confirmed: boolean;
+    }
+  ): Promise<{ guestsList: PortalGuest[]; updatedEventGuestsCount: number }> {
+    return apiRequest('/public/portal', {
+      method: 'POST',
+      body: { token, action: 'UPSERT_GUEST', guest },
+      skipAuth: true,
+    });
+  },
+
+  async removePublicPortalGuest(
+    token: string,
+    guestId: string
+  ): Promise<{ guestsList: PortalGuest[]; updatedEventGuestsCount: number }> {
+    return apiRequest('/public/portal', {
+      method: 'POST',
+      body: { token, action: 'REMOVE_GUEST', guestId },
+      skipAuth: true,
+    });
+  },
+
+  async getPublicContract(token: string): Promise<PublicSignableDocument | null> {
+    try {
+      const res = await apiRequest<{ document: PublicSignableDocument }>(
+        `/public/portal?token=${encodeURIComponent(token)}&type=contract`,
+        { method: 'GET', skipAuth: true }
+      );
+      return res.document || null;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 404) return null;
+      throw err;
+    }
+  },
+
+  async signPublicContract(
+    token: string,
+    payload: {
+      signerName: string;
+      signerCpf: string;
+      signatureImageBase64: string;
+      acceptedTerms: boolean;
+    }
+  ): Promise<{ signed: boolean; certificate: SignatureCertificate }> {
+    return apiRequest('/public/portal', {
+      method: 'POST',
+      body: {
+        token,
+        action: 'SIGN_CONTRACT',
+        ...payload,
+      },
+      skipAuth: true,
+    });
+  },
+
+  async createSplitCharge(
+    payload: {
+      companyId: string;
+      clientId?: string;
+      eventId?: string;
+      buffetSubaccountWalletId?: string;
+      customerName: string;
+      description: string;
+      method: PaymentMethod;
+      grossAmount: number;
+      dueDate: string;
+    },
+    idempotencyKey?: string
+  ): Promise<CloudflareSplitChargeResponse> {
+    return apiRequest<CloudflareSplitChargeResponse>('/payments/create-split-charge', {
+      method: 'POST',
+      body: payload,
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
+  },
+};
