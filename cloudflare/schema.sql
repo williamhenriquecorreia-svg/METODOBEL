@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'CLIENT' CHECK (role IN ('CLIENT', 'MENTOR_ADMIN')),
+  role TEXT NOT NULL DEFAULT 'CLIENT' CHECK (role IN ('CLIENT', 'MENTOR_ADMIN', 'admin')),
   phone TEXT,
   must_change_password INTEGER NOT NULL DEFAULT 1 CHECK (must_change_password IN (0, 1)),
   active_modules_json TEXT NOT NULL DEFAULT '{"financeiro":false,"juridico":false,"comercial":false,"operacional":false,"equipe":false,"acervo":false}',

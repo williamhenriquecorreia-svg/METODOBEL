@@ -232,10 +232,47 @@ function toPublicUser(cred: StoredCredential): User {
 
 const delay = (ms = 60) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function syncCloudflareSubscriptionCache(
+  user: User,
+  remoteSub?: {
+    planName: string;
+    status: string;
+    enabledAddons: Record<AddonModuleId, boolean>;
+  }
+): void {
+  if (!remoteSub) return;
+  try {
+    const db = readDatabase();
+    const mappedStatus: SubscriptionState['status'] =
+      remoteSub.status === 'ATIVA' || remoteSub.status === 'TRIAL'
+        ? 'ATIVA'
+        : remoteSub.status === 'PENDENTE_PRIMEIRO_ACESSO'
+          ? 'PENDENTE'
+          : 'PENDENTE';
+    db.subscriptionByUser[user.id] = {
+      planName: remoteSub.planName || DEFAULT_SUBSCRIPTION.planName,
+      status: mappedStatus,
+      renewalDate: DEFAULT_SUBSCRIPTION.renewalDate,
+      enabledAddons: {
+        ...DEFAULT_SUBSCRIPTION.enabledAddons,
+        ...(remoteSub.enabledAddons || {}),
+      },
+    };
+    writeDatabase(db);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const storageService = {
   async getCurrentSession(): Promise<User | null> {
     if (isCloudflareApiConfigured()) {
-      return apiClient.getCurrentSession();
+      const details = await apiClient.getCurrentSessionDetails();
+      if (details?.user) {
+        syncCloudflareSubscriptionCache(details.user, details.subscription);
+        return details.user;
+      }
+      return null;
     }
     await delay(20);
     const db = readDatabase();
@@ -247,6 +284,7 @@ export const storageService = {
   async authenticate(email: string, password: string): Promise<User> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.login(email, password);
+      syncCloudflareSubscriptionCache(res.user, res.subscription);
       return res.user;
     }
     await delay(120);

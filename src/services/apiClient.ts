@@ -191,14 +191,26 @@ export const apiClient = {
     return res;
   },
 
-  async getCurrentSession(): Promise<User | null> {
+  async getCurrentSessionDetails(): Promise<{
+    user: User;
+    subscription?: CloudflareLoginResponse['subscription'];
+  } | null> {
     if (!inMemoryAuthToken) return null;
     try {
-      const res = await apiRequest<{ user: User }>('/auth/login', { method: 'GET' });
-      return res.user || null;
+      const res = await apiRequest<{
+        user: User;
+        subscription?: CloudflareLoginResponse['subscription'];
+      }>('/auth/login', { method: 'GET' });
+      if (!res.user) return null;
+      return { user: res.user, subscription: res.subscription };
     } catch {
       return null;
     }
+  },
+
+  async getCurrentSession(): Promise<User | null> {
+    const details = await this.getCurrentSessionDetails();
+    return details?.user || null;
   },
 
   async changePassword(newPassword: string, currentPassword?: string): Promise<User> {

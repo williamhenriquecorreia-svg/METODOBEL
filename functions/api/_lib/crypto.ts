@@ -136,7 +136,7 @@ export async function verifyPassword(password: string, storedHash: string): Prom
 export interface JwtClaims {
   sub: string;
   email: string;
-  role: 'CLIENT' | 'MENTOR_ADMIN';
+  role: 'CLIENT' | 'MENTOR_ADMIN' | 'admin';
   name: string;
   iat: number;
   exp: number;

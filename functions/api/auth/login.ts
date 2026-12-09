@@ -1,10 +1,15 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { requireAuth, signJwt, verifyPassword } from '../_lib/crypto';
 import {
   errorJsonResponse,
+  isAdminRole,
   jsonResponse,
+  normalizeUserRole,
   optionsResponse,
+  parseActiveModulesToAddonMap,
   requireDatabase,
   safeHandler,
+  type DbUserRole,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -14,7 +19,7 @@ interface UserRow {
   name: string;
   email: string;
   password_hash: string;
-  role: 'CLIENT' | 'MENTOR_ADMIN';
+  role: DbUserRole;
   must_change_password: number;
   active_modules_json: string;
   subscription_status: string;
@@ -31,6 +36,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   const auth = await requireAuth(request, env);
   if (!auth.ok) {
@@ -59,12 +66,11 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     );
   }
 
-  let enabledAddons: Record<string, boolean> = {};
-  try {
-    enabledAddons = JSON.parse(user.active_modules_json || '{}');
-  } catch {
-    enabledAddons = {};
-  }
+  const appRole = normalizeUserRole(user.role);
+  const enabledAddons = parseActiveModulesToAddonMap(
+    user.active_modules_json,
+    isAdminRole(user.role)
+  );
 
   return jsonResponse(
     {
@@ -73,7 +79,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: appRole,
         mustChangePassword: Boolean(user.must_change_password),
         createdAt: user.created_at,
       },
@@ -90,7 +96,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 });
 
 /**
- * POST /api/auth/login — Authenticates user against Cloudflare D1 using PBKDF2 + issues HS256 JWT.
+ * POST /api/auth/login — Auto-bootstraps D1 if needed, authenticates user using PBKDF2, and issues HS256 JWT.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -106,6 +112,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       env
     );
   }
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   let body: { email?: unknown; password?: unknown };
   try {
@@ -166,22 +174,21 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
+  const appRole = normalizeUserRole(user.role);
+  const enabledAddons = parseActiveModulesToAddonMap(
+    user.active_modules_json,
+    isAdminRole(user.role)
+  );
+
   const token = await signJwt(
     {
       sub: user.id,
       email: user.email,
-      role: user.role,
+      role: appRole,
       name: user.name,
     },
     jwtSecret
   );
-
-  let enabledAddons: Record<string, boolean> = {};
-  try {
-    enabledAddons = JSON.parse(user.active_modules_json || '{}');
-  } catch {
-    enabledAddons = {};
-  }
 
   return jsonResponse(
     {
@@ -191,7 +198,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: appRole,
         mustChangePassword: Boolean(user.must_change_password),
         createdAt: user.created_at,
       },

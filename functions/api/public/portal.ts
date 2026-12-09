@@ -1,3 +1,4 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { sha256Hex } from '../_lib/crypto';
 import {
   errorJsonResponse,
@@ -96,6 +97,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request, true);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   const url = new URL(request.url);
   const token = (url.searchParams.get('token') || '').trim();
@@ -380,6 +383,8 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request, true);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   let body: Record<string, unknown>;
   try {

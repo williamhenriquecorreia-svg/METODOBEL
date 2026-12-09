@@ -1,8 +1,10 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { generateSecureToken } from '../_lib/crypto';
 import {
   errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  parseActiveModulesToAddonMap,
   requireDatabase,
   safeHandler,
   type Env,
@@ -39,6 +41,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request, true);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   let body: {
     token?: unknown;
@@ -146,12 +150,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const portalToken = generateSecureToken('portal', 10);
   const eventTitle = `${proposal.event_type} ${finalName}`;
 
-  let activeModules: Record<string, boolean> = {};
-  try {
-    activeModules = JSON.parse(proposal.active_modules_json || '{}');
-  } catch {
-    activeModules = {};
-  }
+  const activeModules = parseActiveModulesToAddonMap(proposal.active_modules_json, false);
 
   let depositPercent = 30;
   try {

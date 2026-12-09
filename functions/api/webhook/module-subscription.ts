@@ -1,10 +1,12 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { verifyWebhookKey } from '../_lib/crypto';
 import {
-  ALL_ADDON_MODULES,
   errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  parseActiveModulesToAddonMap,
   requireDatabase,
+  resolveModuleAlias,
   safeHandler,
   type AddonModuleId,
   type Env,
@@ -62,6 +64,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(webhookAuth.error, webhookAuth.code, webhookAuth.status, request, env);
   }
 
+  await bootstrapDatabase(dbCheck.db, env);
+
   let body: {
     userId?: unknown;
     email?: unknown;
@@ -111,57 +115,36 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse('Assinante não encontrado no D1.', 'USER_NOT_FOUND', 404, request, env);
   }
 
-  let nextModules: Record<AddonModuleId, boolean> = {
-    financeiro: false,
-    juridico: false,
-    comercial: false,
-    operacional: false,
-    equipe: false,
-    acervo: false,
-  };
-  try {
-    const parsed = JSON.parse(user.active_modules_json || '{}') as Record<string, unknown>;
-    for (const mod of ALL_ADDON_MODULES) {
-      nextModules[mod] = Boolean(parsed[mod]);
-    }
-  } catch {
-    // start from defaults
-  }
+  let nextModules: Record<AddonModuleId, boolean> = parseActiveModulesToAddonMap(
+    user.active_modules_json,
+    false
+  );
 
   if (Array.isArray(body.planModules)) {
-    nextModules = {
-      financeiro: false,
-      juridico: false,
-      comercial: false,
-      operacional: false,
-      equipe: false,
-      acervo: false,
-    };
-    for (const mod of body.planModules) {
-      if (typeof mod === 'string' && ALL_ADDON_MODULES.includes(mod as AddonModuleId)) {
-        nextModules[mod as AddonModuleId] = true;
-      }
-    }
+    nextModules = parseActiveModulesToAddonMap(body.planModules, false);
   } else if (body.planModules && typeof body.planModules === 'object') {
     const map = body.planModules as Record<string, unknown>;
-    for (const mod of ALL_ADDON_MODULES) {
-      if (mod in map) {
-        nextModules[mod] = Boolean(map[mod]);
+    for (const [key, val] of Object.entries(map)) {
+      const mapped = resolveModuleAlias(key);
+      if (mapped) {
+        nextModules[mapped] = Boolean(val);
       }
     }
   }
 
   if (Array.isArray(body.enableModules)) {
     for (const mod of body.enableModules) {
-      if (typeof mod === 'string' && ALL_ADDON_MODULES.includes(mod as AddonModuleId)) {
-        nextModules[mod as AddonModuleId] = true;
+      const mapped = resolveModuleAlias(mod);
+      if (mapped) {
+        nextModules[mapped] = true;
       }
     }
   }
   if (Array.isArray(body.disableModules)) {
     for (const mod of body.disableModules) {
-      if (typeof mod === 'string' && ALL_ADDON_MODULES.includes(mod as AddonModuleId)) {
-        nextModules[mod as AddonModuleId] = false;
+      const mapped = resolveModuleAlias(mod);
+      if (mapped) {
+        nextModules[mapped] = false;
       }
     }
   }

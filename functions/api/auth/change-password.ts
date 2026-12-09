@@ -1,10 +1,13 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { hashPassword, requireAuth, signJwt, verifyPassword } from '../_lib/crypto';
 import {
   errorJsonResponse,
   jsonResponse,
+  normalizeUserRole,
   optionsResponse,
   requireDatabase,
   safeHandler,
+  type DbUserRole,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
@@ -14,7 +17,7 @@ interface UserPasswordRow {
   name: string;
   email: string;
   password_hash: string;
-  role: 'CLIENT' | 'MENTOR_ADMIN';
+  role: DbUserRole;
   must_change_password: number;
   subscription_status: string;
   created_at: string;
@@ -31,6 +34,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   const auth = await requireAuth(request, env);
   if (!auth.ok) {
@@ -112,11 +117,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     .bind(newHash, nextStatus, user.id)
     .run();
 
+  const appRole = normalizeUserRole(user.role);
   const refreshedToken = await signJwt(
     {
       sub: user.id,
       email: user.email,
-      role: user.role,
+      role: appRole,
       name: user.name,
     },
     env.JWT_SECRET!.trim()
@@ -130,7 +136,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role,
+        role: appRole,
         mustChangePassword: false,
         createdAt: user.created_at,
       },

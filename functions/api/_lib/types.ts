@@ -41,6 +41,7 @@ export interface Env {
   PAYMENT_GATEWAY_PROVIDER?: string;
   PAYMENT_GATEWAY_KEY?: string;
   PLATFORM_SPLIT_WALLET_ID?: string;
+  INITIAL_ADMIN_PASSWORD?: string;
 }
 
 export interface EventContext<E = Env> {
@@ -52,6 +53,22 @@ export interface EventContext<E = Env> {
 }
 
 export type PagesFunction<E = Env> = (context: EventContext<E>) => Response | Promise<Response>;
+
+export type DbUserRole = 'CLIENT' | 'MENTOR_ADMIN' | 'admin';
+export type AppUserRole = 'CLIENT' | 'MENTOR_ADMIN';
+
+export function normalizeUserRole(role: unknown): AppUserRole {
+  if (typeof role !== 'string') return 'CLIENT';
+  const normalized = role.trim().toLowerCase();
+  if (normalized === 'admin' || normalized === 'mentor_admin') {
+    return 'MENTOR_ADMIN';
+  }
+  return 'CLIENT';
+}
+
+export function isAdminRole(role: unknown): boolean {
+  return normalizeUserRole(role) === 'MENTOR_ADMIN';
+}
 
 export type AddonModuleId =
   | 'financeiro'
@@ -69,6 +86,89 @@ export const ALL_ADDON_MODULES: AddonModuleId[] = [
   'equipe',
   'acervo',
 ];
+
+const MODULE_ALIAS_MAP: Record<string, AddonModuleId> = {
+  financeiro: 'financeiro',
+  finance: 'financeiro',
+  juridico: 'juridico',
+  juridical: 'juridico',
+  legal: 'juridico',
+  comercial: 'comercial',
+  crm: 'comercial',
+  operacional: 'operacional',
+  operations: 'operacional',
+  equipe: 'equipe',
+  team: 'equipe',
+  acervo: 'acervo',
+  inventory: 'acervo',
+};
+
+export function resolveModuleAlias(value: unknown): AddonModuleId | null {
+  if (typeof value !== 'string') return null;
+  const key = value.trim().toLowerCase();
+  return MODULE_ALIAS_MAP[key] ?? null;
+}
+
+export function createEmptyAddonMap(): Record<AddonModuleId, boolean> {
+  return {
+    financeiro: false,
+    juridico: false,
+    comercial: false,
+    operacional: false,
+    equipe: false,
+    acervo: false,
+  };
+}
+
+/**
+ * Normalizes `active_modules_json` (either Portuguese object map or English/Portuguese string array)
+ * into the canonical AddonModuleId boolean map expected by the BuffeTech web client.
+ */
+export function parseActiveModulesToAddonMap(
+  raw: unknown,
+  grantFullAdminAddons = false
+): Record<AddonModuleId, boolean> {
+  const result = createEmptyAddonMap();
+  let parsed: unknown = raw;
+
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      parsed = null;
+    } else {
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        parsed = null;
+      }
+    }
+  }
+
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      const mapped = resolveModuleAlias(item);
+      if (mapped) {
+        result[mapped] = true;
+      }
+    }
+  } else if (parsed && typeof parsed === 'object') {
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      const mapped = resolveModuleAlias(key);
+      if (mapped && Boolean(val)) {
+        result[mapped] = true;
+      }
+    }
+  }
+
+  // Admin accounts with operations/mentorship enabled receive full operational access including team management
+  if (grantFullAdminAddons) {
+    for (const mod of ALL_ADDON_MODULES) {
+      result[mod] = true;
+    }
+  }
+
+  return result;
+}
 
 /**
  * Builds strict CORS headers anchored to same-origin or configured APP_URL.

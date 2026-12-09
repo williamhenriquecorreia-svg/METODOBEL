@@ -1,3 +1,4 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import {
   generateProvisionalPassword,
   generateSecureToken,
@@ -5,42 +6,15 @@ import {
   verifyWebhookKey,
 } from '../_lib/crypto';
 import {
-  ALL_ADDON_MODULES,
   errorJsonResponse,
   jsonResponse,
   optionsResponse,
+  parseActiveModulesToAddonMap,
   requireDatabase,
   safeHandler,
-  type AddonModuleId,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
-
-function normalizeModulesMap(planModules: unknown): Record<AddonModuleId, boolean> {
-  const result: Record<AddonModuleId, boolean> = {
-    financeiro: false,
-    juridico: false,
-    comercial: false,
-    operacional: false,
-    equipe: false,
-    acervo: false,
-  };
-
-  if (Array.isArray(planModules)) {
-    for (const item of planModules) {
-      if (typeof item === 'string' && ALL_ADDON_MODULES.includes(item as AddonModuleId)) {
-        result[item as AddonModuleId] = true;
-      }
-    }
-  } else if (planModules && typeof planModules === 'object') {
-    const obj = planModules as Record<string, unknown>;
-    for (const mod of ALL_ADDON_MODULES) {
-      result[mod] = Boolean(obj[mod]);
-    }
-  }
-
-  return result;
-}
 
 export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
   optionsResponse(request, env);
@@ -48,9 +22,9 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/webhook/provision-user
  * Protected by `env.WEBHOOK_API_KEY`.
- * Receives `{ name, email, phone, planModules, planName }` from checkout/marketing site,
- * generates a CSPRNG provisional password, stores Web Crypto PBKDF2 hash in D1 with
- * `must_change_password = 1`, and returns onboarding credentials for automated delivery.
+ * Auto-bootstraps D1 schema/admin if empty, then receives `{ name, email, phone, planModules, planName }`
+ * from checkout/marketing site, generates a CSPRNG provisional password, stores Web Crypto PBKDF2 hash in D1
+ * with `must_change_password = 1`, and returns onboarding credentials for automated delivery.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -60,6 +34,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   if (!webhookAuth.ok) {
     return errorJsonResponse(webhookAuth.error, webhookAuth.code, webhookAuth.status, request, env);
   }
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   let body: {
     name?: unknown;
@@ -111,7 +87,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const userId = generateSecureToken('usr', 9);
   const provisionalPassword = generateProvisionalPassword();
   const passwordHash = await hashPassword(provisionalPassword);
-  const activeModules = normalizeModulesMap(body.planModules);
+  const activeModules = parseActiveModulesToAddonMap(body.planModules, false);
 
   await dbCheck.db
     .prepare(

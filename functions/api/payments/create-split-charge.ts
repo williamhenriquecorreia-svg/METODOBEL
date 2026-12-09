@@ -1,6 +1,8 @@
+import { bootstrapDatabase } from '../_lib/bootstrap';
 import { generateSecureToken, requireAuth } from '../_lib/crypto';
 import {
   errorJsonResponse,
+  isAdminRole,
   jsonResponse,
   optionsResponse,
   requireDatabase,
@@ -47,6 +49,8 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
+
+  await bootstrapDatabase(dbCheck.db, env);
 
   const auth = await requireAuth(request, env);
   if (!auth.ok) {
@@ -124,7 +128,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     .bind(companyId, auth.claims.sub)
     .first<{ id: string }>();
 
-  if (!ownedCompany && auth.claims.role !== 'MENTOR_ADMIN') {
+  if (!ownedCompany && !isAdminRole(auth.claims.role)) {
     return errorJsonResponse(
       'Empresa não encontrada ou sem permissão para emitir cobranças.',
       'FORBIDDEN_COMPANY',
