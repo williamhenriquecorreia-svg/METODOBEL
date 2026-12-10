@@ -20,21 +20,21 @@ export interface BrandLogoProps {
 
 const SIZE_STYLES = {
   sm: {
-    icon: 'h-7 w-8',
+    icon: 'h-8 w-8',
     wordmark: 'text-base leading-none',
     payBadge: 'text-[9px] px-1.5 py-0.5 tracking-[0.14em]',
     tagline: 'text-[9px]',
     gap: 'gap-2',
   },
   md: {
-    icon: 'h-9 w-10',
+    icon: 'h-10 w-10',
     wordmark: 'text-xl leading-none',
     payBadge: 'text-[10px] px-1.5 py-0.5 tracking-[0.16em]',
     tagline: 'text-[10px]',
     gap: 'gap-2.5',
   },
   lg: {
-    icon: 'h-11 w-12',
+    icon: 'h-12 w-12',
     wordmark: 'text-2xl sm:text-[26px] leading-none',
     payBadge: 'text-[11px] px-2 py-0.5 tracking-[0.16em]',
     tagline: 'text-[11px]',
@@ -43,70 +43,23 @@ const SIZE_STYLES = {
 } as const;
 
 /**
- * Ícone SVG oficial da BuffeTech:
+ * Ícone oficial da BuffeTech (/public/buffetech-icon.png):
  * Cúpula/cloche de buffet dourada integrada a uma seta ascendente de crescimento financeiro.
  */
 export function BrandLogoMark({
-  className = 'h-9 w-10',
-  goldColor = '#D4AF37',
+  className = 'h-10 w-10',
 }: {
   className?: string;
   goldColor?: string;
 }) {
   return (
-    <svg
-      viewBox="0 0 120 96"
-      fill="none"
-      xmlns="http://www.w3.org/2000/svg"
-      className={`${className} shrink-0`}
+    <img
+      src="/buffetech-icon.png"
+      alt=""
       aria-hidden="true"
-    >
-      {/* Topo da cúpula (alça esférica) */}
-      <circle cx="60" cy="17" r="6.5" fill={goldColor} />
-      <rect x="56.5" y="21.5" width="7" height="8" rx="1.5" fill={goldColor} />
-
-      {/* Arco esquerdo e superior da cúpula com base horizontal esquerda */}
-      <path
-        d="M41.5 72 H18.5 A41.5 41.5 0 0 1 84.4 38.4"
-        stroke={goldColor}
-        strokeWidth="6"
-        strokeLinecap="butt"
-        strokeLinejoin="miter"
-      />
-
-      {/* Arco inferior direito da cúpula + base horizontal direita (após abertura da seta) */}
-      <path
-        d="M97.2 53.6 A41.5 41.5 0 0 1 101.5 72 H59"
-        stroke={goldColor}
-        strokeWidth="6"
-        strokeLinecap="butt"
-        strokeLinejoin="miter"
-      />
-
-      {/* Brilho interno em meia-lua no lado esquerdo da cúpula */}
-      <path
-        d="M27.5 72 C29.5 55.5 38 44 51.5 38.5 C41.5 46 35.2 57 33.8 72 Z"
-        fill={goldColor}
-      />
-
-      {/* Bandeja inferior sólida com cantos inferiores arredondados */}
-      <path
-        d="M9 80 H111 C110 86.5 105 90 99 90 H21 C15 90 10 86.5 9 80 Z"
-        fill={goldColor}
-      />
-
-      {/* Seta ascendente de crescimento financeiro saindo da bandeja e cruzando a cúpula */}
-      <path
-        d="M42.5 83.5 L69 51.5 L78.5 60.5 L103.5 30"
-        stroke={goldColor}
-        strokeWidth="6.8"
-        strokeLinecap="butt"
-        strokeLinejoin="miter"
-      />
-
-      {/* Ponta triangular da seta ascendente */}
-      <polygon points="113,18.5 94.5,23.5 109.5,36.5" fill={goldColor} />
-    </svg>
+      decoding="async"
+      className={`${className} object-contain shrink-0 select-none`}
+    />
   );
 }
 
@@ -133,7 +86,7 @@ export function BrandLogo({
         className={`inline-flex items-center justify-center shrink-0 ${className}`}
         aria-label={BRAND_CONFIG.name}
       >
-        <BrandLogoMark className={styles.icon} goldColor={goldHex} />
+        <BrandLogoMark className={styles.icon} />
       </span>
     );
   }
@@ -143,7 +96,7 @@ export function BrandLogo({
       className={`inline-flex items-center ${styles.gap} min-w-0 shrink-0 select-none ${className}`}
       aria-label={variant === 'pay' ? BRAND_CONFIG.payName : BRAND_CONFIG.name}
     >
-      <BrandLogoMark className={styles.icon} goldColor={goldHex} />
+      <BrandLogoMark className={styles.icon} />
       <span className="inline-flex flex-col min-w-0">
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <span className={`${styles.wordmark} font-sans font-bold tracking-tight`}>

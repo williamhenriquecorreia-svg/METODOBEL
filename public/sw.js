@@ -1,9 +1,9 @@
-const CACHE_NAME = 'metodo-bel-shell-v2';
+const CACHE_NAME = 'buffetech-shell-v3';
 const APP_SHELL_URLS = [
   '/',
   '/index.html',
   '/manifest.json',
-  '/icon.svg',
+  '/buffetech-icon.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
   '/apple-touch-icon.png',

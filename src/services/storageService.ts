@@ -40,6 +40,13 @@ const FOUNDER_LOCAL_TENANT_ID = 'tenant-founder-william';
 const FOUNDER_LOCAL_PASSWORD_HASH =
   'pbkdf2_sha256$100000$s7tXJU2Q2AtWBrXgktDLEg$YO76OS5NJEdV85W8uCgRA_q36EiwNDciuD-tZThzFQA';
 
+const MASTER_ADMIN_LOCAL_ID = 'usr-master-admin-buffetech';
+const MASTER_ADMIN_LOCAL_TENANT_ID = 'tenant-master-admin-buffetech';
+const MASTER_ADMIN_LOCAL_EMAIL = 'adm.mestre@buffetech.com.br';
+// Precomputed PBKDF2-SHA-256 (100,000 iterations) hash for local-preview fallback only — zero plaintext passwords.
+const MASTER_ADMIN_LOCAL_PASSWORD_HASH =
+  'pbkdf2_sha256$100000$P7-Blsr6d3c-8hHI0G7Ttw$io5438pKRXuyg_O3zmDFpkO-AV2pYq9nK38FueC_o_s';
+
 export interface StoredCredential {
   id: string;
   tenantId: string;
@@ -193,18 +200,38 @@ function createFounderCredential(now: string): StoredCredential {
   };
 }
 
+function createMasterAdminCredential(now: string): StoredCredential {
+  return {
+    id: MASTER_ADMIN_LOCAL_ID,
+    tenantId: MASTER_ADMIN_LOCAL_TENANT_ID,
+    name: 'Administrador Mestre',
+    email: MASTER_ADMIN_LOCAL_EMAIL,
+    passwordHash: MASTER_ADMIN_LOCAL_PASSWORD_HASH,
+    role: 'master_admin',
+    subscriptionStatus: 'ATIVA',
+    planName: `Admin Mestre · ${BRAND_CONFIG.name}`,
+    mustChangePassword: false,
+    tokenVersion: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 function createInitialDatabase(): PersistedDatabase {
   const now = new Date().toISOString();
   const founder = createFounderCredential(now);
+  const masterAdmin = createMasterAdminCredential(now);
   return {
     schemaVersion: CURRENT_SCHEMA_VERSION,
-    credentials: [founder],
+    credentials: [founder, masterAdmin],
     sessionUserId: null,
     companiesByUser: {
       [founder.id]: [],
+      [masterAdmin.id]: [],
     },
     activeCompanyByUser: {
       [founder.id]: null,
+      [masterAdmin.id]: null,
     },
     subscriptionByUser: {
       [founder.id]: {
@@ -213,12 +240,20 @@ function createInitialDatabase(): PersistedDatabase {
         renewalDate: '',
         enabledAddons: createFullAddonMap(),
       },
+      [masterAdmin.id]: {
+        planName: masterAdmin.planName,
+        status: 'ATIVA',
+        renewalDate: '',
+        enabledAddons: createFullAddonMap(),
+      },
     },
     actionPlanByUser: {
       [founder.id]: SEED_ACTION_PLAN.map((item) => ({ ...item, completed: false })),
+      [masterAdmin.id]: SEED_ACTION_PLAN.map((item) => ({ ...item, completed: false })),
     },
     notificationsByUser: {
       [founder.id]: [],
+      [masterAdmin.id]: [],
     },
     finalClients: [],
     events: [],
@@ -290,6 +325,39 @@ function readDatabase(): PersistedDatabase {
     } else if (parsed.credentials[founderIdx].role !== 'founder') {
       parsed.credentials[founderIdx].role = 'founder';
       parsed.credentials[founderIdx].subscriptionStatus = 'ATIVA';
+      mutated = true;
+    }
+
+    // Ensure default Master Admin account exists unless explicitly deleted by Founder
+    const masterIdx = parsed.credentials.findIndex(
+      (c) => c.email.toLowerCase() === MASTER_ADMIN_LOCAL_EMAIL
+    );
+    const masterWasDeletedByFounder = Array.isArray(parsed.auditLogs)
+      ? parsed.auditLogs.some(
+          (log) =>
+            (log.action === 'DELETE_MASTER_ADMIN' || log.action === 'DELETE_USER') &&
+            typeof log.targetEmail === 'string' &&
+            log.targetEmail.toLowerCase() === MASTER_ADMIN_LOCAL_EMAIL
+        )
+      : false;
+
+    if (masterIdx === -1 && !masterWasDeletedByFounder) {
+      const masterAdmin = createMasterAdminCredential(now);
+      parsed.credentials.push(masterAdmin);
+      parsed.companiesByUser[masterAdmin.id] = parsed.companiesByUser[masterAdmin.id] || [];
+      parsed.activeCompanyByUser[masterAdmin.id] =
+        parsed.activeCompanyByUser[masterAdmin.id] ?? null;
+      parsed.subscriptionByUser[masterAdmin.id] = {
+        planName: masterAdmin.planName,
+        status: 'ATIVA',
+        renewalDate: '',
+        enabledAddons: createFullAddonMap(),
+      };
+      parsed.actionPlanByUser[masterAdmin.id] =
+        parsed.actionPlanByUser[masterAdmin.id] ||
+        SEED_ACTION_PLAN.map((item) => ({ ...item, completed: false }));
+      parsed.notificationsByUser[masterAdmin.id] =
+        parsed.notificationsByUser[masterAdmin.id] || [];
       mutated = true;
     }
 

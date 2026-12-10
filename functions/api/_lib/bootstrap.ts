@@ -14,12 +14,17 @@
  */
 
 import { generateSecureToken, hashPassword } from './crypto';
-import { FOUNDER_EMAIL, type D1Database, type Env } from './types';
+import { DEFAULT_MASTER_ADMIN_EMAIL, FOUNDER_EMAIL, type D1Database, type Env } from './types';
 
 // Precomputed PBKDF2-SHA-256 (100,000 iterations) hash for initial founder bootstrap.
 // Can be overridden via Cloudflare Pages Secret `INITIAL_ADMIN_PASSWORD`.
 const DEFAULT_INITIAL_FOUNDER_PASSWORD_HASH =
   'pbkdf2_sha256$100000$s7tXJU2Q2AtWBrXgktDLEg$YO76OS5NJEdV85W8uCgRA_q36EiwNDciuD-tZThzFQA';
+
+// Precomputed PBKDF2-SHA-256 (100,000 iterations) hash for default master_admin bootstrap.
+// Can be overridden via Cloudflare Pages Secret `INITIAL_MASTER_ADMIN_PASSWORD`.
+const DEFAULT_INITIAL_MASTER_ADMIN_PASSWORD_HASH =
+  'pbkdf2_sha256$100000$P7-Blsr6d3c-8hHI0G7Ttw$io5438pKRXuyg_O3zmDFpkO-AV2pYq9nK38FueC_o_s';
 
 export const FOUNDER_BOOTSTRAP_CONFIG = {
   id: 'usr-admin-william',
@@ -37,6 +42,24 @@ export const FOUNDER_BOOTSTRAP_CONFIG = {
   ]),
   subscriptionStatus: 'ATIVA',
   planName: 'Soberania Fundador BuffeTech',
+} as const;
+
+export const MASTER_ADMIN_BOOTSTRAP_CONFIG = {
+  id: 'usr-master-admin-buffetech',
+  tenantId: 'tenant-master-admin-buffetech',
+  name: 'Administrador Mestre',
+  email: DEFAULT_MASTER_ADMIN_EMAIL,
+  role: 'master_admin',
+  activeModulesJson: JSON.stringify({
+    financeiro: true,
+    juridico: true,
+    comercial: true,
+    operacional: true,
+    equipe: true,
+    acervo: true,
+  }),
+  subscriptionStatus: 'ATIVA',
+  planName: 'Admin Mestre BuffeTech',
 } as const;
 
 const BUSINESS_TABLES_WITH_TENANT = [
@@ -572,7 +595,7 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
   // 4. Idempotently clean demo/placeholder records (`TESTE LTDA` and mock records)
   await cleanupLegacyDemoRecords(db);
 
-  // 4. Guarantee Founder account (`willian.correia@buffetech.com.br`) exists and holds `role = 'founder'`
+  // 5. Guarantee Founder account (`willian.correia@buffetech.com.br`) exists and holds `role = 'founder'`
   const existingFounder = await db
     .prepare(`SELECT id, role, tenant_id FROM users WHERE LOWER(email) = ? LIMIT 1`)
     .bind(FOUNDER_EMAIL)
@@ -597,34 +620,79 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
         )
         .run();
     }
-    return;
+  } else {
+    const customInitialPassword =
+      typeof env?.INITIAL_ADMIN_PASSWORD === 'string' ? env.INITIAL_ADMIN_PASSWORD.trim() : '';
+    const passwordHash = customInitialPassword
+      ? await hashPassword(customInitialPassword)
+      : DEFAULT_INITIAL_FOUNDER_PASSWORD_HASH;
+
+    await db
+      .prepare(
+        `INSERT OR IGNORE INTO users (
+           id, tenant_id, name, email, password_hash, role, must_change_password,
+           active_modules_json, subscription_status, plan_name, token_version
+         ) VALUES (?, ?, ?, ?, ?, 'founder', 1, ?, ?, ?, 1)`
+      )
+      .bind(
+        FOUNDER_BOOTSTRAP_CONFIG.id,
+        FOUNDER_BOOTSTRAP_CONFIG.tenantId,
+        FOUNDER_BOOTSTRAP_CONFIG.name,
+        FOUNDER_BOOTSTRAP_CONFIG.email,
+        passwordHash,
+        FOUNDER_BOOTSTRAP_CONFIG.activeModulesJson,
+        FOUNDER_BOOTSTRAP_CONFIG.subscriptionStatus,
+        FOUNDER_BOOTSTRAP_CONFIG.planName
+      )
+      .run();
   }
 
-  // Only auto-provision Founder if no users exist yet (or Founder row is missing)
-  const customInitialPassword =
-    typeof env?.INITIAL_ADMIN_PASSWORD === 'string' ? env.INITIAL_ADMIN_PASSWORD.trim() : '';
-  const passwordHash = customInitialPassword
-    ? await hashPassword(customInitialPassword)
-    : DEFAULT_INITIAL_FOUNDER_PASSWORD_HASH;
+  // 6. Provision default Master Admin (`adm.mestre@buffetech.com.br`) if absent and not deleted by Founder
+  const existingMasterAdmin = await db
+    .prepare(`SELECT id FROM users WHERE LOWER(email) = ? LIMIT 1`)
+    .bind(MASTER_ADMIN_BOOTSTRAP_CONFIG.email)
+    .first<{ id: string }>();
 
-  await db
-    .prepare(
-      `INSERT OR IGNORE INTO users (
-         id, tenant_id, name, email, password_hash, role, must_change_password,
-         active_modules_json, subscription_status, plan_name, token_version
-       ) VALUES (?, ?, ?, ?, ?, 'founder', 1, ?, ?, ?, 1)`
-    )
-    .bind(
-      FOUNDER_BOOTSTRAP_CONFIG.id,
-      FOUNDER_BOOTSTRAP_CONFIG.tenantId,
-      FOUNDER_BOOTSTRAP_CONFIG.name,
-      FOUNDER_BOOTSTRAP_CONFIG.email,
-      passwordHash,
-      FOUNDER_BOOTSTRAP_CONFIG.activeModulesJson,
-      FOUNDER_BOOTSTRAP_CONFIG.subscriptionStatus,
-      FOUNDER_BOOTSTRAP_CONFIG.planName
-    )
-    .run();
+  if (!existingMasterAdmin) {
+    const deletedByFounder = await db
+      .prepare(
+        `SELECT id FROM admin_audit_logs
+         WHERE action IN ('DELETE_MASTER_ADMIN', 'DELETE_USER')
+           AND LOWER(COALESCE(target_email, '')) = ?
+         LIMIT 1`
+      )
+      .bind(MASTER_ADMIN_BOOTSTRAP_CONFIG.email)
+      .first<{ id: string }>();
+
+    if (!deletedByFounder) {
+      const customMasterPassword =
+        typeof env?.INITIAL_MASTER_ADMIN_PASSWORD === 'string'
+          ? env.INITIAL_MASTER_ADMIN_PASSWORD.trim()
+          : '';
+      const masterPasswordHash = customMasterPassword
+        ? await hashPassword(customMasterPassword)
+        : DEFAULT_INITIAL_MASTER_ADMIN_PASSWORD_HASH;
+
+      await db
+        .prepare(
+          `INSERT OR IGNORE INTO users (
+             id, tenant_id, name, email, password_hash, role, must_change_password,
+             active_modules_json, subscription_status, plan_name, token_version
+           ) VALUES (?, ?, ?, ?, ?, 'master_admin', 0, ?, ?, ?, 1)`
+        )
+        .bind(
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.id,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.tenantId,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.name,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.email,
+          masterPasswordHash,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.activeModulesJson,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.subscriptionStatus,
+          MASTER_ADMIN_BOOTSTRAP_CONFIG.planName
+        )
+        .run();
+    }
+  }
 }
 
 /**

@@ -42,6 +42,7 @@ export interface Env {
   PAYMENT_GATEWAY_KEY?: string;
   PLATFORM_SPLIT_WALLET_ID?: string;
   INITIAL_ADMIN_PASSWORD?: string;
+  INITIAL_MASTER_ADMIN_PASSWORD?: string;
 }
 
 export interface EventContext<E = Env> {
@@ -65,6 +66,7 @@ export type DbUserRole =
 export type AppUserRole = 'founder' | 'master_admin' | 'client';
 
 export const FOUNDER_EMAIL = 'willian.correia@buffetech.com.br';
+export const DEFAULT_MASTER_ADMIN_EMAIL = 'adm.mestre@buffetech.com.br';
 
 export function normalizeUserRole(role: unknown, email?: unknown): AppUserRole {
   if (typeof email === 'string' && email.trim().toLowerCase() === FOUNDER_EMAIL) {
