@@ -88,7 +88,7 @@ export function Header() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs sm:text-sm font-semibold text-slate-900 truncate leading-tight">
-                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar empresa'}
+                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar Operações'}
               </span>
               {activeCompany && (
                 <span className="hidden sm:block text-[11px] text-slate-500 truncate leading-tight mt-0.5">

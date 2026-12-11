@@ -39,7 +39,7 @@ export const CORE_NAV_ITEMS: NavItemConfig[] = [
     shortLabel: 'Mentoria',
     icon: GraduationCap,
   },
-  { id: 'empresas', label: 'Minhas Empresas', shortLabel: 'Empresas', icon: Building2 },
+  { id: 'empresas', label: 'Minhas Operações', shortLabel: 'Operações', icon: Building2 },
   { id: 'loja-modulos', label: 'Loja de Módulos', shortLabel: 'Módulos', icon: Store },
 ];
 
@@ -70,7 +70,7 @@ export const ROUTE_TITLES: Record<AppRouteId, string> = {
   dashboard: 'Visão Geral',
   'clientes-eventos': 'Clientes & Eventos',
   mentoria: `Mentoria ${BRAND_CONFIG.shortName}`,
-  empresas: 'Minhas Empresas',
+  empresas: 'Minhas Operações',
   'loja-modulos': 'Loja de Módulos',
   configuracoes: 'Configurações',
   financeiro: 'Financeiro & Cobranças',
