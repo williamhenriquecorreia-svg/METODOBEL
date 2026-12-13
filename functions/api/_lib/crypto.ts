@@ -258,11 +258,12 @@ export async function requireAuth(
   const allowedScopes = options?.allowedScopes ?? ['full'];
   const secret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
   if (!secret) {
+    console.error('[BuffeTech Auth] JWT_SECRET não configurado no ambiente.');
     return {
       ok: false,
       status: 500,
       code: 'MISSING_JWT_SECRET',
-      error: 'Segredo JWT_SECRET não configurado nas variáveis do Cloudflare Pages.',
+      error: 'Serviço de autenticação temporariamente indisponível. Tente novamente em alguns minutos.',
     };
   }
 

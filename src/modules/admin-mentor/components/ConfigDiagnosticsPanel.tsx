@@ -111,12 +111,29 @@ export function ConfigDiagnosticsPanel({ diagnostics }: ConfigDiagnosticsPanelPr
                     {item.key !== 'ROBOT_VERIFICATION' && (
                       <p className="text-xs text-slate-500 mt-0.5">{item.label}</p>
                     )}
+                    {item.modeLabel && (
+                      <p className="text-[11px] font-medium text-emerald-700 mt-1">
+                        Modo: {item.modeLabel}
+                      </p>
+                    )}
                   </div>
                   <StatusBadge
-                    label={isConfigured ? 'Configurado' : 'Pendente'}
+                    label={
+                      item.key === 'TOTP_ENCRYPTION_KEY' && isConfigured
+                        ? 'Ativa'
+                        : isConfigured
+                          ? 'Configurado'
+                          : 'Pendente'
+                    }
                     tone={isConfigured ? 'success' : item.required ? 'danger' : 'warning'}
                   />
                 </div>
+
+                {item.warning && (
+                  <div className="pt-2 border-t border-amber-200/70 rounded-lg bg-amber-50/80 p-2.5 text-[11px] text-amber-950 leading-relaxed">
+                    {item.warning}
+                  </div>
+                )}
 
                 {!isConfigured && (
                   <div className="pt-2 border-t border-amber-200/70 space-y-1 text-[11px] text-slate-700 leading-relaxed">

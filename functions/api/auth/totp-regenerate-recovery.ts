@@ -2,11 +2,12 @@ import { USER_AUTH_SELECT_COLUMNS, type AuthUserRow } from '../_lib/auth-helpers
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import { generateSecureToken, requireAuth, verifyPassword } from '../_lib/crypto';
 import {
-  decryptTotpSecret,
+  decryptTotpSecretWithContext,
+  encryptTotpSecretWithContext,
   generateRecoveryCodes,
   hashSaltedToken,
   normalizeRecoveryCode,
-  requireTotpEncryptionKey,
+  resolveTotpEncryptionContext,
   verifyTotpCode,
 } from '../_lib/totp';
 import {
@@ -39,14 +40,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
-  let encKey: string;
-  try {
-    encKey = requireTotpEncryptionKey(env);
-  } catch {
+  const cryptoCtx = resolveTotpEncryptionContext(env);
+  if (!cryptoCtx) {
     return errorJsonResponse(
-      'Chave TOTP_ENCRYPTION_KEY não configurada nas variáveis secretas do Cloudflare Pages.',
-      'MISSING_TOTP_ENCRYPTION_KEY',
-      500,
+      'Não foi possível validar sua verificação em dois fatores no momento. Tente novamente em instantes.',
+      'TOTP_CRYPTO_UNAVAILABLE',
+      503,
       request,
       env
     );
@@ -86,8 +85,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse('Senha atual incorreta.', 'INVALID_CURRENT_PASSWORD', 401, request, env);
   }
 
-  const secret = await decryptTotpSecret(user.totp_secret_enc, encKey);
-  const check = await verifyTotpCode(secret, totpCode, 1);
+  let decrypted: Awaited<ReturnType<typeof decryptTotpSecretWithContext>>;
+  try {
+    decrypted = await decryptTotpSecretWithContext(user.totp_secret_enc, cryptoCtx);
+  } catch (err) {
+    console.error(
+      '[BuffeTech TOTP] Falha ao decifrar segredo TOTP em totp-regenerate-recovery:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
+    return errorJsonResponse(
+      'Não foi possível validar sua verificação em dois fatores no momento. Tente novamente em instantes.',
+      'TOTP_DECRYPTION_FAILED',
+      503,
+      request,
+      env
+    );
+  }
+
+  const check = await verifyTotpCode(decrypted.secret, totpCode, 1);
   if (
     !check.valid ||
     check.matchedStep === null ||
@@ -102,6 +117,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
+  const migratedEnc = decrypted.needsMigration
+    ? await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx)
+    : null;
+
   const recoveryCodes = generateRecoveryCodes(10);
   const insertStatements = await Promise.all(
     recoveryCodes.map(async (rc) => {
@@ -113,11 +132,17 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   );
 
   await dbCheck.db.batch([
-    dbCheck.db
-      .prepare(
-        `UPDATE users SET totp_last_step = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`
-      )
-      .bind(check.matchedStep, user.id),
+    migratedEnc
+      ? dbCheck.db
+          .prepare(
+            `UPDATE users SET totp_last_step = ?, totp_secret_enc = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`
+          )
+          .bind(check.matchedStep, migratedEnc, user.id)
+      : dbCheck.db
+          .prepare(
+            `UPDATE users SET totp_last_step = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?`
+          )
+          .bind(check.matchedStep, user.id),
     dbCheck.db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(user.id),
     ...insertStatements,
   ]);

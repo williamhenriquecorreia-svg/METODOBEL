@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { ArrowRight, Check, Eye, EyeOff, LockKeyhole, LogOut } from 'lucide-react';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { useAuth } from '../../contexts/AuthContext';
-import { evaluatePasswordStrength, validateNewPassword } from '../../utils/validation';
+import {
+  evaluatePasswordStrength,
+  sanitizePublicAuthError,
+  validateNewPassword,
+} from '../../utils/validation';
 
 export function FirstAccessPasswordPage() {
   const { user, completeFirstAccessPassword, logout } = useAuth();
@@ -32,10 +36,10 @@ export function FirstAccessPasswordPage() {
       await completeFirstAccessPassword(password);
     } catch (err) {
       setErrors({
-        api:
-          err instanceof Error
-            ? err.message
-            : 'Não foi possível salvar sua nova senha. Tente novamente.',
+        api: sanitizePublicAuthError(
+          err,
+          'Não foi possível salvar sua nova senha. Tente novamente.'
+        ),
       });
     } finally {
       setSubmitting(false);

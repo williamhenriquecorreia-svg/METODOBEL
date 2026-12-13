@@ -2,7 +2,11 @@ import React, { useState } from 'react';
 import { ArrowRight, Check, CheckCircle2, Eye, EyeOff, LockKeyhole } from 'lucide-react';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { storageService } from '../../services/storageService';
-import { evaluatePasswordStrength, validateNewPassword } from '../../utils/validation';
+import {
+  evaluatePasswordStrength,
+  sanitizePublicAuthError,
+  validateNewPassword,
+} from '../../utils/validation';
 
 interface ResetPasswordPageProps {
   token: string;
@@ -30,10 +34,10 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
       setCompletedMessage(msg);
     } catch (err) {
       setErrors({
-        api:
-          err instanceof Error
-            ? err.message
-            : 'Este link de redefinição expirou ou já foi utilizado.',
+        api: sanitizePublicAuthError(
+          err,
+          'Este link de redefinição expirou ou já foi utilizado.'
+        ),
       });
     } finally {
       setSubmitting(false);

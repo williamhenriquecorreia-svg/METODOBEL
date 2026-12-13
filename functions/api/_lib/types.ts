@@ -306,10 +306,11 @@ export function requireDatabase(
   allowPublicWildcard = false
 ): { ok: true; db: D1Database } | { ok: false; response: Response } {
   if (!env || !env.DB || typeof env.DB.prepare !== 'function') {
+    console.error('[BuffeTech API] Binding D1 env.DB ausente neste ambiente.');
     return {
       ok: false,
       response: errorJsonResponse(
-        'Banco de dados Cloudflare D1 (binding env.DB) não configurado neste ambiente.',
+        'Serviço temporariamente indisponível. Tente novamente em instantes.',
         'MISSING_DB_BINDING',
         500,
         request,
@@ -336,7 +337,7 @@ export function safeHandler(
       const detail = err instanceof Error ? err.message : 'Erro desconhecido';
       console.error('[BuffeTech API Error]', detail);
       return errorJsonResponse(
-        'Erro interno ao processar a solicitação. Verifique os bindings e migrações do Cloudflare D1.',
+        'Erro interno ao processar a solicitação. Tente novamente em instantes.',
         'INTERNAL_SERVER_ERROR',
         500,
         context.request,

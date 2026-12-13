@@ -7,11 +7,12 @@ import {
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import { generateSecureToken, requireAuth, signJwt } from '../_lib/crypto';
 import {
-  decryptTotpSecret,
+  decryptTotpSecretWithContext,
+  encryptTotpSecretWithContext,
   generateRecoveryCodes,
   hashSaltedToken,
   normalizeRecoveryCode,
-  requireTotpEncryptionKey,
+  resolveTotpEncryptionContext,
   verifyTotpCode,
 } from '../_lib/totp';
 import {
@@ -45,14 +46,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
-  let encKey: string;
-  try {
-    encKey = requireTotpEncryptionKey(env);
-  } catch {
+  const cryptoCtx = resolveTotpEncryptionContext(env);
+  if (!cryptoCtx) {
     return errorJsonResponse(
-      'Chave TOTP_ENCRYPTION_KEY não configurada nas variáveis secretas do Cloudflare Pages.',
-      'MISSING_TOTP_ENCRYPTION_KEY',
-      500,
+      'Não foi possível concluir a ativação do Google Authenticator no momento. Tente novamente em instantes.',
+      'TOTP_CRYPTO_UNAVAILABLE',
+      503,
       request,
       env
     );
@@ -105,8 +104,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  const secretBase32 = await decryptTotpSecret(user.totp_pending_enc, encKey);
-  const check = await verifyTotpCode(secretBase32, code, 1);
+  let decrypted: Awaited<ReturnType<typeof decryptTotpSecretWithContext>>;
+  try {
+    decrypted = await decryptTotpSecretWithContext(user.totp_pending_enc, cryptoCtx);
+  } catch (err) {
+    console.error(
+      '[BuffeTech TOTP] Falha ao decifrar totp_pending_enc em totp-activate:',
+      err instanceof Error ? err.message : 'erro desconhecido'
+    );
+    return errorJsonResponse(
+      'Não foi possível concluir a ativação do Google Authenticator no momento. Gere um novo QR Code e tente novamente.',
+      'TOTP_DECRYPTION_FAILED',
+      503,
+      request,
+      env
+    );
+  }
+
+  const check = await verifyTotpCode(decrypted.secret, code, 1);
   if (!check.valid || check.matchedStep === null) {
     return errorJsonResponse(
       'Código incorreto ou expirado. Confira o relógio do celular e digite os 6 dígitos atuais.',
@@ -116,6 +131,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       env
     );
   }
+
+  const finalSecretEnc = decrypted.needsMigration
+    ? await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx)
+    : user.totp_pending_enc;
 
   const wasReconfig = Number(user.totp_enabled) === 1;
   const nextStatus =
@@ -145,7 +164,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = ?`
       )
-      .bind(user.totp_pending_enc, check.matchedStep, nextStatus, nextTokenVersion, user.id),
+      .bind(finalSecretEnc, check.matchedStep, nextStatus, nextTokenVersion, user.id),
     dbCheck.db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(user.id),
     ...recoveryStatements,
   ]);

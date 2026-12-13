@@ -164,16 +164,104 @@ export async function verifyTotpCode(
   };
 }
 
+export type TotpEncryptionMode = 'dedicated' | 'derived_jwt_v1';
+
+export interface TotpEncryptionContext {
+  mode: TotpEncryptionMode;
+  dedicatedKey?: string;
+  jwtSecret?: string;
+}
+
+export interface DecryptedTotpSecretResult {
+  secret: string;
+  payloadMode: TotpEncryptionMode;
+  needsMigration: boolean;
+}
+
+const DEDICATED_CIPHER_PREFIX = 'aes256gcm';
+const HKDF_JWT_V1_CIPHER_PREFIX = 'aes256gcm_hkdf_v1';
+const TOTP_HKDF_SALT = 'buffetech-totp-encryption-salt-v1';
+const TOTP_HKDF_INFO = 'buffetech-totp-encryption-v1';
+
 async function deriveAes256Key(
   rawSecret: string,
   usages: KeyUsage[]
 ): Promise<CryptoKey> {
   const trimmed = rawSecret.trim();
   if (trimmed.length < 16) {
-    throw new Error('TOTP_ENCRYPTION_KEY deve ter ao menos 16 caracteres.');
+    throw new Error('DEDICATED_TOTP_KEY_TOO_SHORT');
   }
   const digest = await crypto.subtle.digest('SHA-256', encoder.encode(trimmed));
   return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, usages);
+}
+
+async function deriveJwtHkdfAes256Key(
+  jwtSecret: string,
+  usages: KeyUsage[]
+): Promise<CryptoKey> {
+  const trimmed = jwtSecret.trim();
+  if (!trimmed) {
+    throw new Error('JWT_SECRET_MISSING_FOR_TOTP');
+  }
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(trimmed),
+    'HKDF',
+    false,
+    ['deriveKey']
+  );
+  return crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: encoder.encode(TOTP_HKDF_SALT),
+      info: encoder.encode(TOTP_HKDF_INFO),
+    },
+    baseKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    usages
+  );
+}
+
+/**
+ * Resolves the TOTP encryption key context without requiring manual TOTP_ENCRYPTION_KEY:
+ * 1. If TOTP_ENCRYPTION_KEY is configured and valid (>= 16 chars), uses dedicated mode
+ *    (while keeping JWT_SECRET available so previously derived secrets decrypt & migrate seamlessly).
+ * 2. Otherwise, automatically derives a dedicated AES-256-GCM key via HKDF-SHA256 from JWT_SECRET
+ *    using versioned info `"buffetech-totp-encryption-v1"`.
+ */
+export function resolveTotpEncryptionContext(env: Env): TotpEncryptionContext | null {
+  const rawDedicated =
+    typeof env?.TOTP_ENCRYPTION_KEY === 'string' ? env.TOTP_ENCRYPTION_KEY.trim() : '';
+  const dedicatedKey = rawDedicated.length >= 16 ? rawDedicated : '';
+  const jwtSecret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
+
+  if (rawDedicated && !dedicatedKey) {
+    console.warn(
+      '[BuffeTech TOTP] TOTP_ENCRYPTION_KEY configurada possui menos de 16 caracteres; usando chave derivada de JWT_SECRET.'
+    );
+  }
+
+  if (dedicatedKey) {
+    return {
+      mode: 'dedicated',
+      dedicatedKey,
+      ...(jwtSecret ? { jwtSecret } : {}),
+    };
+  }
+
+  if (jwtSecret) {
+    return {
+      mode: 'derived_jwt_v1',
+      jwtSecret,
+    };
+  }
+
+  console.error(
+    '[BuffeTech TOTP] Nenhuma chave criptográfica disponível (TOTP_ENCRYPTION_KEY e JWT_SECRET ausentes).'
+  );
+  return null;
 }
 
 export function requireTotpEncryptionKey(env: Env): string {
@@ -196,7 +284,7 @@ export async function encryptTotpSecret(
     aesKey,
     encoder.encode(plaintextSecret)
   );
-  return `aes256gcm$${bytesToBase64Url(iv)}$${bytesToBase64Url(new Uint8Array(ciphertext))}`;
+  return `${DEDICATED_CIPHER_PREFIX}$${bytesToBase64Url(iv)}$${bytesToBase64Url(new Uint8Array(ciphertext))}`;
 }
 
 export async function decryptTotpSecret(
@@ -204,7 +292,7 @@ export async function decryptTotpSecret(
   encryptionKey: string
 ): Promise<string> {
   const parts = encryptedPayload.split('$');
-  if (parts.length !== 3 || parts[0] !== 'aes256gcm') {
+  if (parts.length !== 3 || parts[0] !== DEDICATED_CIPHER_PREFIX) {
     throw new Error('INVALID_ENCRYPTED_TOTP_PAYLOAD');
   }
   const iv = base64UrlToBytes(parts[1]);
@@ -216,6 +304,90 @@ export async function decryptTotpSecret(
     ciphertext
   );
   return decoder.decode(plainBuf);
+}
+
+export async function encryptTotpSecretWithContext(
+  plaintextSecret: string,
+  ctx: TotpEncryptionContext
+): Promise<string> {
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+
+  if (ctx.mode === 'dedicated' && ctx.dedicatedKey) {
+    const aesKey = await deriveAes256Key(ctx.dedicatedKey, ['encrypt']);
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      aesKey,
+      encoder.encode(plaintextSecret)
+    );
+    return `${DEDICATED_CIPHER_PREFIX}$${bytesToBase64Url(iv)}$${bytesToBase64Url(new Uint8Array(ciphertext))}`;
+  }
+
+  if (ctx.jwtSecret) {
+    const aesKey = await deriveJwtHkdfAes256Key(ctx.jwtSecret, ['encrypt']);
+    const ciphertext = await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      aesKey,
+      encoder.encode(plaintextSecret)
+    );
+    return `${HKDF_JWT_V1_CIPHER_PREFIX}$${bytesToBase64Url(iv)}$${bytesToBase64Url(new Uint8Array(ciphertext))}`;
+  }
+
+  throw new Error('TOTP_ENCRYPT_KEY_UNAVAILABLE');
+}
+
+export async function decryptTotpSecretWithContext(
+  encryptedPayload: string,
+  ctx: TotpEncryptionContext
+): Promise<DecryptedTotpSecretResult> {
+  if (typeof encryptedPayload !== 'string' || !encryptedPayload) {
+    throw new Error('INVALID_ENCRYPTED_TOTP_PAYLOAD');
+  }
+
+  const parts = encryptedPayload.split('$');
+  if (parts.length !== 3) {
+    throw new Error('INVALID_ENCRYPTED_TOTP_PAYLOAD');
+  }
+
+  const [prefix, ivPart, cipherPart] = parts;
+  const iv = base64UrlToBytes(ivPart);
+  const ciphertext = base64UrlToBytes(cipherPart);
+
+  if (prefix === DEDICATED_CIPHER_PREFIX) {
+    if (!ctx.dedicatedKey) {
+      throw new Error('DEDICATED_TOTP_KEY_REQUIRED');
+    }
+    const aesKey = await deriveAes256Key(ctx.dedicatedKey, ['decrypt']);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      aesKey,
+      ciphertext
+    );
+    return {
+      secret: decoder.decode(plainBuf),
+      payloadMode: 'dedicated',
+      needsMigration: false,
+    };
+  }
+
+  if (prefix === HKDF_JWT_V1_CIPHER_PREFIX) {
+    if (!ctx.jwtSecret) {
+      throw new Error('JWT_SECRET_REQUIRED_FOR_TOTP_DECRYPT');
+    }
+    const aesKey = await deriveJwtHkdfAes256Key(ctx.jwtSecret, ['decrypt']);
+    const plainBuf = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv },
+      aesKey,
+      ciphertext
+    );
+    return {
+      secret: decoder.decode(plainBuf),
+      payloadMode: 'derived_jwt_v1',
+      needsMigration: ctx.mode === 'dedicated' && Boolean(ctx.dedicatedKey),
+    };
+  }
+
+  throw new Error('INVALID_ENCRYPTED_TOTP_PAYLOAD');
 }
 
 export function generateRecoveryCodes(count = 10): string[] {

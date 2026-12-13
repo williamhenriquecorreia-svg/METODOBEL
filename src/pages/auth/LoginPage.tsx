@@ -8,7 +8,7 @@ import { useToast } from '../../contexts/ToastContext';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
 import type { RobotProofSubmission } from '../../types';
-import { validateEmail } from '../../utils/validation';
+import { sanitizePublicAuthError, validateEmail } from '../../utils/validation';
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -69,7 +69,7 @@ export function LoginPage() {
       }
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Não foi possível validar suas credenciais.'
+        sanitizePublicAuthError(err, 'Não foi possível validar suas credenciais. Tente novamente.')
       );
       setRobotResetKey((k) => k + 1);
     } finally {
@@ -98,7 +98,7 @@ export function LoginPage() {
       setForgotRobotResetKey((k) => k + 1);
     } catch (err) {
       setForgotError(
-        err instanceof Error ? err.message : 'Não foi possível processar a solicitação.'
+        sanitizePublicAuthError(err, 'Não foi possível processar a solicitação. Tente novamente.')
       );
       setForgotRobotResetKey((k) => k + 1);
     } finally {

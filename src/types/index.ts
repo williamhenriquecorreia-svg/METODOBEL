@@ -127,6 +127,8 @@ export interface ConfigDiagnosticItem {
   category: 'SEGURANCA' | 'EMAIL' | 'DOMINIO';
   status: 'CONFIGURED' | 'PENDING';
   required: boolean;
+  modeLabel?: string;
+  warning?: string;
   cloudflarePath: string;
   instruction: string;
 }

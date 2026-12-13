@@ -3,10 +3,10 @@ import { bootstrapDatabase } from '../_lib/bootstrap';
 import { requireAuth, verifyPassword } from '../_lib/crypto';
 import {
   buildOtpAuthUri,
-  decryptTotpSecret,
-  encryptTotpSecret,
+  decryptTotpSecretWithContext,
+  encryptTotpSecretWithContext,
   generateTotpSecret,
-  requireTotpEncryptionKey,
+  resolveTotpEncryptionContext,
   verifyTotpCode,
 } from '../_lib/totp';
 import {
@@ -25,6 +25,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 /**
  * POST /api/auth/totp-setup
  * Generates a pending RFC 6238 secret encrypted with AES-256-GCM (`totp_pending_enc`)
+ * using either dedicated `TOTP_ENCRYPTION_KEY` or HKDF-derived key from `JWT_SECRET`,
  * and returns the `otpauth://` URI + manual key so the frontend renders the QR locally.
  * - Requires password change to already be completed (`must_change_password === 0`).
  * - When called by an already-authenticated user (`scope === 'full'`) switching devices,
@@ -41,14 +42,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
-  let encKey: string;
-  try {
-    encKey = requireTotpEncryptionKey(env);
-  } catch {
+  const cryptoCtx = resolveTotpEncryptionContext(env);
+  if (!cryptoCtx) {
     return errorJsonResponse(
-      'Chave TOTP_ENCRYPTION_KEY não configurada nas variáveis secretas do Cloudflare Pages.',
-      'MISSING_TOTP_ENCRYPTION_KEY',
-      500,
+      'Não foi possível preparar o Google Authenticator no momento. Tente novamente em instantes.',
+      'TOTP_CRYPTO_UNAVAILABLE',
+      503,
       request,
       env
     );
@@ -105,8 +104,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       return errorJsonResponse('Configuração TOTP atual ausente.', 'TOTP_NOT_CONFIGURED', 400, request, env);
     }
 
-    const currentSecret = await decryptTotpSecret(user.totp_secret_enc, encKey);
-    const verification = await verifyTotpCode(currentSecret, currentTotpCode, 1);
+    let decrypted: Awaited<ReturnType<typeof decryptTotpSecretWithContext>>;
+    try {
+      decrypted = await decryptTotpSecretWithContext(user.totp_secret_enc, cryptoCtx);
+    } catch (err) {
+      console.error(
+        '[BuffeTech TOTP] Falha ao decifrar segredo atual em totp-setup:',
+        err instanceof Error ? err.message : 'erro desconhecido'
+      );
+      return errorJsonResponse(
+        'Não foi possível validar sua verificação em dois fatores no momento. Tente novamente em instantes ou contate o suporte.',
+        'TOTP_DECRYPTION_FAILED',
+        503,
+        request,
+        env
+      );
+    }
+
+    const verification = await verifyTotpCode(decrypted.secret, currentTotpCode, 1);
     if (
       !verification.valid ||
       verification.matchedStep === null ||
@@ -121,14 +136,22 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       );
     }
 
-    await dbCheck.db
-      .prepare(`UPDATE users SET totp_last_step = ? WHERE id = ?`)
-      .bind(verification.matchedStep, user.id)
-      .run();
+    if (decrypted.needsMigration) {
+      const migratedEnc = await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx);
+      await dbCheck.db
+        .prepare(`UPDATE users SET totp_last_step = ?, totp_secret_enc = ? WHERE id = ?`)
+        .bind(verification.matchedStep, migratedEnc, user.id)
+        .run();
+    } else {
+      await dbCheck.db
+        .prepare(`UPDATE users SET totp_last_step = ? WHERE id = ?`)
+        .bind(verification.matchedStep, user.id)
+        .run();
+    }
   }
 
   const secretBase32 = generateTotpSecret(20);
-  const encryptedPending = await encryptTotpSecret(secretBase32, encKey);
+  const encryptedPending = await encryptTotpSecretWithContext(secretBase32, cryptoCtx);
 
   await dbCheck.db
     .prepare(

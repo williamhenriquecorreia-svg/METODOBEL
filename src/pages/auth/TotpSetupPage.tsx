@@ -15,6 +15,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import type { TotpSetupPayload } from '../../types';
 import { generateQrMatrix } from '../../utils/qrCode';
+import { sanitizePublicAuthError } from '../../utils/validation';
 
 interface TotpSetupPageProps {
   mode: 'onboarding' | 'recovery_only';
@@ -79,9 +80,10 @@ export function TotpSetupPage({ mode }: TotpSetupPageProps) {
       setPayload(next);
     } catch (err) {
       setSetupError(
-        err instanceof Error
-          ? err.message
-          : 'Não foi possível preparar o Google Authenticator.'
+        sanitizePublicAuthError(
+          err,
+          'Não foi possível preparar o Google Authenticator no momento. Tente novamente em instantes.'
+        )
       );
     } finally {
       setLoadingSetup(false);
@@ -119,9 +121,10 @@ export function TotpSetupPage({ mode }: TotpSetupPageProps) {
       await activateTotp(digits);
     } catch (err) {
       setVerifyError(
-        err instanceof Error
-          ? err.message
-          : 'Código inválido ou expirado. Confira o horário do celular e tente novamente.'
+        sanitizePublicAuthError(
+          err,
+          'Código inválido ou expirado. Confira o horário do celular e tente novamente.'
+        )
       );
     } finally {
       setVerifying(false);

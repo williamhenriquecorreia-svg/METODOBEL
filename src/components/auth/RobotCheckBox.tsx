@@ -3,6 +3,7 @@ import { Check, RefreshCw, ShieldCheck } from 'lucide-react';
 import { apiClient, isCloudflareApiConfigured } from '../../services/apiClient';
 import type { RobotChallengeAction, RobotProofSubmission } from '../../types';
 import { solveRobotPow } from '../../utils/robotPow';
+import { sanitizePublicAuthError } from '../../utils/validation';
 
 interface RobotCheckBoxProps {
   action: RobotChallengeAction;
@@ -160,9 +161,12 @@ export function RobotCheckBox({
       onProofChange(null);
       setStatus('error');
       setFeedback(
-        err instanceof Error && err.message && err.message !== 'POW_ABORTED'
-          ? err.message
-          : 'Não foi possível concluir a verificação agora. Marque a caixinha para tentar de novo.'
+        err instanceof Error && err.message === 'POW_ABORTED'
+          ? 'Não foi possível concluir a verificação agora. Marque a caixinha para tentar de novo.'
+          : sanitizePublicAuthError(
+              err,
+              'Não foi possível concluir a verificação agora. Marque a caixinha para tentar de novo.'
+            )
       );
     }
   }, [action, clearTimersAndWork, email, honeypotValue, onProofChange]);

@@ -9,10 +9,11 @@ import { getClientIp, requireAuth, signJwt } from '../_lib/crypto';
 import {
   checkRateLimitStatus,
   clearRateLimit,
-  decryptTotpSecret,
+  decryptTotpSecretWithContext,
+  encryptTotpSecretWithContext,
   normalizeRecoveryCode,
   recordRateLimitAttempt,
-  requireTotpEncryptionKey,
+  resolveTotpEncryptionContext,
   verifySaltedToken,
   verifyTotpCode,
 } from '../_lib/totp';
@@ -52,14 +53,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
-  let encKey: string;
-  try {
-    encKey = requireTotpEncryptionKey(env);
-  } catch {
+  const cryptoCtx = resolveTotpEncryptionContext(env);
+  if (!cryptoCtx) {
     return errorJsonResponse(
-      'Chave TOTP_ENCRYPTION_KEY não configurada nas variáveis secretas do Cloudflare Pages.',
-      'MISSING_TOTP_ENCRYPTION_KEY',
-      500,
+      'Não foi possível validar sua verificação em dois fatores no momento. Tente novamente em instantes.',
+      'TOTP_CRYPTO_UNAVAILABLE',
+      503,
       request,
       env
     );
@@ -201,6 +200,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   let usedRecoveryCode = false;
   let remainingRecoveryCodes: number | undefined;
   let matchedStep: number | null = null;
+  let migratedTotpSecretEnc: string | null = null;
 
   if (rawRecovery) {
     const normalizedRecovery = normalizeRecoveryCode(rawRecovery);
@@ -248,8 +248,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       detail: `Código de recuperação de uso único consumido no login. Restam ${remainingRecoveryCodes} código(s).`,
     });
   } else {
-    const secretBase32 = await decryptTotpSecret(user.totp_secret_enc, encKey);
-    const totpCheck = await verifyTotpCode(secretBase32, rawCode, 1, nowMs);
+    let decrypted: Awaited<ReturnType<typeof decryptTotpSecretWithContext>>;
+    try {
+      decrypted = await decryptTotpSecretWithContext(user.totp_secret_enc, cryptoCtx);
+    } catch (err) {
+      console.error(
+        '[BuffeTech TOTP] Falha ao decifrar segredo TOTP em totp-verify:',
+        err instanceof Error ? err.message : 'erro desconhecido'
+      );
+      return errorJsonResponse(
+        'Não foi possível validar sua verificação em dois fatores no momento. Tente novamente em instantes ou contate o suporte.',
+        'TOTP_DECRYPTION_FAILED',
+        503,
+        request,
+        env
+      );
+    }
+
+    const totpCheck = await verifyTotpCode(decrypted.secret, rawCode, 1, nowMs);
 
     if (!totpCheck.valid || totpCheck.matchedStep === null) {
       return registerFailedAttempt(
@@ -268,6 +284,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     }
 
     matchedStep = totpCheck.matchedStep;
+    if (decrypted.needsMigration) {
+      migratedTotpSecretEnc = await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx);
+    }
   }
 
   await dbCheck.db.batch([
@@ -276,13 +295,21 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .bind(nowIso, challenge.id),
     ...(matchedStep !== null
       ? [
-          dbCheck.db
-            .prepare(
-              `UPDATE users
-               SET totp_last_step = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-               WHERE id = ?`
-            )
-            .bind(matchedStep, user.id),
+          migratedTotpSecretEnc
+            ? dbCheck.db
+                .prepare(
+                  `UPDATE users
+                   SET totp_last_step = ?, totp_secret_enc = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   WHERE id = ?`
+                )
+                .bind(matchedStep, migratedTotpSecretEnc, user.id)
+            : dbCheck.db
+                .prepare(
+                  `UPDATE users
+                   SET totp_last_step = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   WHERE id = ?`
+                )
+                .bind(matchedStep, user.id),
         ]
       : []),
   ]);
@@ -298,7 +325,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     targetEmail: user.email,
     detail: usedRecoveryCode
       ? 'Login concluído com código de recuperação 2FA.'
-      : 'Login concluído com senha + Google Authenticator.',
+      : migratedTotpSecretEnc
+        ? 'Login concluído com senha + Google Authenticator (segredo 2FA migrado automaticamente para chave dedicada).'
+        : 'Login concluído com senha + Google Authenticator.',
   });
 
   const fullToken = await signJwt(

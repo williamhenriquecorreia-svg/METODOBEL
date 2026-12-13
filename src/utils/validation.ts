@@ -236,3 +236,15 @@ export function validateMentorInviteForm(input: {
 
   return errors;
 }
+
+const INFRA_LEAK_PATTERN =
+  /\b(TOTP_ENCRYPTION_KEY|JWT_SECRET|WEBHOOK_API_KEY|EMAIL_API_KEY|INITIAL_ADMIN_PASSWORD|INITIAL_MASTER_ADMIN_PASSWORD|APP_URL|D1_ERROR|SQLITE_|env\.DB|wrangler)\b|Cloudflare\s+(Pages|D1|Workers)/i;
+
+export function sanitizePublicAuthError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error)) return fallback;
+  const msg = err.message?.trim();
+  if (!msg || INFRA_LEAK_PATTERN.test(msg)) {
+    return fallback;
+  }
+  return msg;
+}

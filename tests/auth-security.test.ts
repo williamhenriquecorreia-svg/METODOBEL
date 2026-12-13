@@ -17,7 +17,11 @@ import {
   type RobotChallengeEnvelope,
   type RobotProofSubmission,
 } from '../functions/api/_lib/robotChallenge';
-import { generateTotpAtStep } from '../functions/api/_lib/totp';
+import {
+  decryptTotpSecretWithContext,
+  generateTotpAtStep,
+  resolveTotpEncryptionContext,
+} from '../functions/api/_lib/totp';
 import { solvePowMainThreadAsync } from '../src/utils/robotPow';
 import { onRequestPost as robotChallengePost } from '../functions/api/auth/robot-challenge';
 import { onRequestGet as loginGet, onRequestPost as loginPost } from '../functions/api/auth/login';
@@ -101,7 +105,11 @@ class InMemoryD1Database implements D1Database {
   }
 }
 
-function createTestHarness(options?: { withEmailApiKey?: boolean }) {
+function createTestHarness(options?: {
+  withEmailApiKey?: boolean;
+  withoutTotpKey?: boolean;
+  withoutAppUrl?: boolean;
+}) {
   resetBootstrapCacheForTests();
   const db = new InMemoryD1Database();
   const sentEmails: Array<{ to: string[]; subject: string; html: string; from: string }> = [];
@@ -109,10 +117,12 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
   const env: Env = {
     DB: db,
     JWT_SECRET: 'test-jwt-secret-buffetech-64chars-000111222333444555666777888999',
-    TOTP_ENCRYPTION_KEY: 'test-totp-aes-gcm-key-buffetech-32bytes-minimum',
+    ...(options?.withoutTotpKey
+      ? {}
+      : { TOTP_ENCRYPTION_KEY: 'test-totp-aes-gcm-key-buffetech-32bytes-minimum' }),
     INITIAL_ADMIN_PASSWORD: 'TestFounderInit#2026!',
     INITIAL_MASTER_ADMIN_PASSWORD: 'TestMasterInit#2026!',
-    APP_URL: 'https://app.buffetech.com.br',
+    ...(options?.withoutAppUrl ? {} : { APP_URL: 'https://app.buffetech.com.br' }),
     EMAIL_PROVIDER: 'resend',
     EMAIL_FROM: 'BuffeTech Segurança <seguranca@buffetech.com.br>',
     ...(options?.withEmailApiKey ? { EMAIL_API_KEY: 're_test_key_buffetech' } : {}),
@@ -1437,6 +1447,287 @@ test('Initial bootstrap safety: missing INITIAL_* does not seed known password, 
     );
     assert.equal(masterFullSession.status, 200);
     assert.equal(masterFullSession.data.authStage, 'AUTHENTICATED');
+  } finally {
+    harness.restore();
+  }
+});
+
+test('Zero-manual-config TOTP: HKDF derivation from JWT_SECRET, safe migration to dedicated key, wrong-JWT protection, interrupted Stage 2 resumption, and leak-free diagnostics', async () => {
+  // 1. Environment WITHOUT TOTP_ENCRYPTION_KEY and WITHOUT APP_URL
+  const harness = createTestHarness({
+    withEmailApiKey: true,
+    withoutTotpKey: true,
+    withoutAppUrl: true,
+  });
+  try {
+    // Login Founder -> Stage 1 (password change)
+    const loginRes = await harness.call(loginPost, 'https://preview.buffetech.pages.dev/api/auth/login', {
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: 'TestFounderInit#2026!',
+        robotProof: await harness.solveRobot('login', {
+          email: 'willian.correia@buffetech.com.br',
+        }),
+      },
+    });
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.data.authStage, 'ONBOARDING');
+
+    const chgRes = await harness.call(
+      changePasswordPost,
+      'https://preview.buffetech.pages.dev/api/auth/change-password',
+      {
+        token: String(loginRes.data.token),
+        body: { newPassword: 'FounderNewStrongPassword#2026' },
+      }
+    );
+    assert.equal(chgRes.status, 200);
+    assert.equal(chgRes.data.authStage, 'ONBOARDING');
+
+    // 5. Simulate INTERRUPTED Stage 2: user leaves after Stage 1 (token discarded/expired),
+    // logs in again with NEW password -> must resume directly at Stage 2 (mustSetupTotp: true)
+    const resumeLoginRes = await harness.call(
+      loginPost,
+      'https://preview.buffetech.pages.dev/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'FounderNewStrongPassword#2026',
+          robotProof: await harness.solveRobot('login', {
+            email: 'willian.correia@buffetech.com.br',
+          }),
+        },
+      }
+    );
+    assert.equal(resumeLoginRes.status, 200);
+    assert.equal(resumeLoginRes.data.authStage, 'ONBOARDING');
+    assert.deepEqual(resumeLoginRes.data.pendingSteps, {
+      mustChangePassword: false,
+      mustSetupTotp: true,
+    });
+    const resumedToken = String(resumeLoginRes.data.token);
+
+    // Stage 2: totp-setup works WITHOUT TOTP_ENCRYPTION_KEY (derives via HKDF-SHA256 from JWT_SECRET)
+    const setupRes = await harness.call(
+      totpSetupPost,
+      'https://preview.buffetech.pages.dev/api/auth/totp-setup',
+      { token: resumedToken, body: {} }
+    );
+    assert.equal(setupRes.status, 200);
+    assert.ok(String(setupRes.data.otpauthUri).startsWith('otpauth://totp/'));
+    const founderTotpSecret = String(setupRes.data.manualSecret);
+
+    // Verify stored totp_pending_enc uses versioned derived prefix aes256gcm_hkdf_v1$
+    const pendingRow = await harness.db
+      .prepare(`SELECT totp_pending_enc FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ totp_pending_enc: string }>();
+    assert.ok(pendingRow?.totp_pending_enc.startsWith('aes256gcm_hkdf_v1$'));
+
+    // Activate TOTP with valid 6-digit code
+    const baseStep = Math.floor(Date.now() / 1000 / 30);
+    const step1 = baseStep - 1;
+    const code1 = await generateTotpAtStep(founderTotpSecret, step1);
+    const activateRes = await harness.call(
+      totpActivatePost,
+      'https://preview.buffetech.pages.dev/api/auth/totp-activate',
+      { token: resumedToken, body: { code: code1 } }
+    );
+    assert.equal(activateRes.status, 200);
+    assert.equal(activateRes.data.authStage, 'AUTHENTICATED');
+    assert.equal((activateRes.data.recoveryCodes as string[]).length, 10);
+
+    const activeRow = await harness.db
+      .prepare(`SELECT totp_secret_enc FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ totp_secret_enc: string }>();
+    assert.ok(activeRow?.totp_secret_enc.startsWith('aes256gcm_hkdf_v1$'));
+
+    // Admin diagnostics shows TOTP encryption ACTIVE in derived mode + rotation warning + APP_URL automatic
+    const sovDerived = await harness.call(
+      sovereigntyGet,
+      'https://preview.buffetech.pages.dev/api/admin/sovereignty',
+      { method: 'GET', token: String(activateRes.data.token) }
+    );
+    assert.equal(sovDerived.status, 200);
+    const diagDerived = sovDerived.data.configDiagnostics as {
+      items: Array<{ key: string; status: string; modeLabel?: string; warning?: string }>;
+      summary: { hasCriticalPending: boolean };
+    };
+    assert.equal(diagDerived.summary.hasCriticalPending, false);
+    const totpDiagDerived = diagDerived.items.find((i) => i.key === 'TOTP_ENCRYPTION_KEY');
+    assert.equal(totpDiagDerived?.status, 'CONFIGURED');
+    assert.match(totpDiagDerived?.modeLabel || '', /Derivada automaticamente de JWT_SECRET/i);
+    assert.match(totpDiagDerived?.warning || '', /JWT_SECRET/);
+    const appUrlDiag = diagDerived.items.find((i) => i.key === 'APP_URL');
+    assert.equal(appUrlDiag?.status, 'CONFIGURED');
+    assert.match(appUrlDiag?.modeLabel || '', /origem da requisição/i);
+
+    // Subsequent normal login + totp-verify works using derived key
+    const normalLogin1 = await harness.call(
+      loginPost,
+      'https://preview.buffetech.pages.dev/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'FounderNewStrongPassword#2026',
+          robotProof: await harness.solveRobot('login', {
+            email: 'willian.correia@buffetech.com.br',
+          }),
+        },
+      }
+    );
+    assert.equal(normalLogin1.status, 200);
+    assert.equal(normalLogin1.data.authStage, 'TOTP_CHALLENGE');
+
+    const step2 = step1 + 1;
+    const code2 = await generateTotpAtStep(founderTotpSecret, step2);
+    const verify1 = await harness.call(
+      totpVerifyPost,
+      'https://preview.buffetech.pages.dev/api/auth/totp-verify',
+      { token: String(normalLogin1.data.token), body: { code: code2 } }
+    );
+    assert.equal(verify1.status, 200);
+    assert.equal(verify1.data.authStage, 'AUTHENTICATED');
+
+    // 4. Changing JWT_SECRET on a derived ciphertext fails decryption safely with generic error (zero env var leak)
+    const wrongCtx = resolveTotpEncryptionContext({
+      JWT_SECRET: 'completely-different-jwt-secret-000000000000000000000',
+    });
+    assert.ok(wrongCtx);
+    await assert.rejects(async () => {
+      await decryptTotpSecretWithContext(activeRow!.totp_secret_enc, wrongCtx!);
+    });
+
+    // Also test HTTP response when decryption fails inside totp-verify (corrupted/mismatch ciphertext)
+    const normalLoginMismatch = await harness.call(
+      loginPost,
+      'https://preview.buffetech.pages.dev/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'FounderNewStrongPassword#2026',
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(normalLoginMismatch.status, 200);
+    const savedDerivedEnc = activeRow!.totp_secret_enc;
+    await harness.db
+      .prepare(
+        `UPDATE users SET totp_secret_enc = ? WHERE email = ?`
+      )
+      .bind(
+        'aes256gcm_hkdf_v1$AAAAAAAAAAAAAAAA$BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        'willian.correia@buffetech.com.br'
+      )
+      .run();
+    const mismatchRes = await harness.call(
+      totpVerifyPost,
+      'https://preview.buffetech.pages.dev/api/auth/totp-verify',
+      { token: String(normalLoginMismatch.data.token), body: { code: '123456' } }
+    );
+    assert.equal(mismatchRes.status, 503);
+    const mismatchErr = String(mismatchRes.data.error || '');
+    assert.ok(!/TOTP_ENCRYPTION_KEY|JWT_SECRET|Cloudflare/i.test(mismatchErr));
+    // Restore real derived secret for migration test below
+    await harness.db
+      .prepare(`UPDATE users SET totp_secret_enc = ? WHERE email = ?`)
+      .bind(savedDerivedEnc, 'willian.correia@buffetech.com.br')
+      .run();
+
+    // 3. Migration test: configure TOTP_ENCRYPTION_KEY later -> existing derived Authenticator STILL works
+    // and is opportunistically re-encrypted to aes256gcm$ without losing access!
+    harness.env.TOTP_ENCRYPTION_KEY = 'newly-configured-dedicated-totp-key-2026';
+    const loginBeforeMigration = await harness.call(
+      loginPost,
+      'https://preview.buffetech.pages.dev/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'FounderNewStrongPassword#2026',
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginBeforeMigration.status, 200);
+    const step3 = step2 + 1;
+    const code3 = await generateTotpAtStep(founderTotpSecret, step3);
+    const verifyMigrating = await harness.call(
+      totpVerifyPost,
+      'https://preview.buffetech.pages.dev/api/auth/totp-verify',
+      { token: String(loginBeforeMigration.data.token), body: { code: code3 } }
+    );
+    assert.equal(verifyMigrating.status, 200);
+    assert.equal(verifyMigrating.data.authStage, 'AUTHENTICATED');
+
+    const migratedRow = await harness.db
+      .prepare(`SELECT totp_secret_enc FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ totp_secret_enc: string }>();
+    assert.ok(migratedRow?.totp_secret_enc.startsWith('aes256gcm$'));
+
+    // Diagnostics now reflects dedicated mode with no rotation warning
+    const sovDedicated = await harness.call(
+      sovereigntyGet,
+      'https://preview.buffetech.pages.dev/api/admin/sovereignty',
+      { method: 'GET', token: String(verifyMigrating.data.token) }
+    );
+    assert.equal(sovDedicated.status, 200);
+    const diagDedicated = sovDedicated.data.configDiagnostics as {
+      items: Array<{ key: string; status: string; modeLabel?: string; warning?: string }>;
+    };
+    const totpDiagDedicated = diagDedicated.items.find((i) => i.key === 'TOTP_ENCRYPTION_KEY');
+    assert.equal(totpDiagDedicated?.status, 'CONFIGURED');
+    assert.equal(totpDiagDedicated?.modeLabel, 'Chave dedicada configurada');
+    assert.equal(totpDiagDedicated?.warning, undefined);
+
+    // Next login works with the migrated dedicated aes256gcm$ secret (+62s simulated clock step)
+    const loginAfterMigration = await harness.call(
+      loginPost,
+      'https://preview.buffetech.pages.dev/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'FounderNewStrongPassword#2026',
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterMigration.status, 200);
+    const realDateNow = Date.now;
+    const futureNow = realDateNow() + 62_000;
+    Date.now = () => futureNow;
+    let verifyPostMigration: { status: number; data: Record<string, unknown> };
+    try {
+      const step4 = Math.floor(futureNow / 1000 / 30);
+      assert.ok(step4 > step3);
+      const code4 = await generateTotpAtStep(founderTotpSecret, step4);
+      verifyPostMigration = await harness.call(
+        totpVerifyPost,
+        'https://preview.buffetech.pages.dev/api/auth/totp-verify',
+        { token: String(loginAfterMigration.data.token), body: { code: code4 } }
+      );
+    } finally {
+      Date.now = realDateNow;
+    }
+    assert.equal(verifyPostMigration.status, 200);
+    assert.equal(verifyPostMigration.data.authStage, 'AUTHENTICATED');
+
+    // Forgot-password without APP_URL derives resetUrl automatically from request origin
+    const forgotRes = await harness.call(
+      forgotPasswordPost,
+      'https://custom-preview.buffetech.pages.dev/api/auth/forgot-password',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          robotProof: await harness.solveRobot('forgot-password'),
+        },
+      }
+    );
+    assert.equal(forgotRes.status, 200);
+    const lastEmail = harness.sentEmails.at(-1);
+    assert.ok(lastEmail?.html.includes('https://custom-preview.buffetech.pages.dev/redefinir-senha?token='));
   } finally {
     harness.restore();
   }

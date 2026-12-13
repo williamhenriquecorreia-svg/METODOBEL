@@ -5,6 +5,7 @@ import {
   hashPassword,
   verifyWebhookKey,
 } from '../_lib/crypto';
+import { resolvePublicAppOrigin } from '../_lib/totp';
 import {
   errorJsonResponse,
   jsonResponse,
@@ -142,7 +143,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     detail: `Assinante provisionado via webhook com senha temporária de 72h${isTest ? ' (teste)' : ''}.`,
   });
 
-  const appUrl = (env.APP_URL || 'https://app.buffetech.com.br').replace(/\/+$/, '');
+  const appUrl = resolvePublicAppOrigin(request, env).replace(/\/+$/, '');
 
   return jsonResponse(
     {

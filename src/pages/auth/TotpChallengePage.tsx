@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, KeyRound, ShieldCheck } from 'lucide-react';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { useAuth } from '../../contexts/AuthContext';
+import { sanitizePublicAuthError } from '../../utils/validation';
 
 export function TotpChallengePage() {
   const { verifyTotp, logout } = useAuth();
@@ -35,7 +36,7 @@ export function TotpChallengePage() {
       );
     } catch (err) {
       setErrorMessage(
-        err instanceof Error ? err.message : 'Código inválido ou desafio expirado.'
+        sanitizePublicAuthError(err, 'Não foi possível validar o código agora. Tente novamente.')
       );
     } finally {
       setSubmitting(false);

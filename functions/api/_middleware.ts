@@ -34,7 +34,7 @@ export const onRequest: PagesFunction<Env> = async (context) => {
     const detail = err instanceof Error ? err.message : 'Erro desconhecido';
     console.error('[BuffeTech API Middleware Error]', detail);
     return errorJsonResponse(
-      'Erro interno inesperado na função serverless. Verifique os bindings e segredos no Cloudflare Pages.',
+      'Erro interno ao processar a solicitação. Tente novamente em instantes.',
       'UNHANDLED_WORKER_ERROR',
       500,
       request,

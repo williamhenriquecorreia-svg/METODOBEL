@@ -13,6 +13,8 @@ export interface ConfigDiagnosticItem {
   category: 'SEGURANCA' | 'EMAIL' | 'DOMINIO';
   status: 'CONFIGURED' | 'PENDING';
   required: boolean;
+  modeLabel?: string;
+  warning?: string;
   cloudflarePath: string;
   instruction: string;
 }
@@ -45,14 +47,19 @@ function hasEnvValue(value: unknown, minLength = 1): boolean {
 
 /**
  * Builds an administrator-only environment configuration diagnostic.
- * Strictly returns ONLY boolean/status flags and exact manual instructions —
+ * Strictly returns ONLY boolean/status flags, operational mode labels, and setup instructions —
  * NEVER returns secret values, prefixes, hashes, or internal env payloads.
  */
 export async function buildAdminConfigDiagnostics(
   db: D1Database,
   env: Env
 ): Promise<AdminConfigDiagnostics> {
-  const jwtConfigured = hasEnvValue(env?.JWT_SECRET, 32);
+  const jwtStrongConfigured = hasEnvValue(env?.JWT_SECRET, 32);
+  const jwtAnyConfigured = hasEnvValue(env?.JWT_SECRET, 1);
+  const dedicatedTotpConfigured = hasEnvValue(env?.TOTP_ENCRYPTION_KEY, 16);
+  const totpEncryptionActive = dedicatedTotpConfigured || jwtAnyConfigured;
+  const usingDerivedTotpKey = !dedicatedTotpConfigured && jwtAnyConfigured;
+  const appUrlConfigured = hasEnvValue(env?.APP_URL);
 
   const items: ConfigDiagnosticItem[] = [
     {
@@ -61,6 +68,9 @@ export async function buildAdminConfigDiagnostics(
       category: 'SEGURANCA',
       status: hasEnvValue(env?.JWT_SECRET, 16) ? 'CONFIGURED' : 'PENDING',
       required: true,
+      modeLabel: hasEnvValue(env?.JWT_SECRET, 16)
+        ? 'Prova criptográfica própria (sem widget externo)'
+        : undefined,
       cloudflarePath: 'Integrada automaticamente na plataforma',
       instruction:
         'A verificação anti-robô própria funciona nativamente sem widget externo, bastando que JWT_SECRET esteja configurado.',
@@ -69,21 +79,35 @@ export async function buildAdminConfigDiagnostics(
       key: 'JWT_SECRET',
       label: 'Chave de Assinatura de Sessões (JWT)',
       category: 'SEGURANCA',
-      status: jwtConfigured ? 'CONFIGURED' : 'PENDING',
+      status: jwtStrongConfigured ? 'CONFIGURED' : 'PENDING',
       required: true,
+      modeLabel: jwtStrongConfigured
+        ? usingDerivedTotpKey
+          ? 'Configurada (também sustenta derivação 2FA v1)'
+          : 'Configurada'
+        : undefined,
       cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
       instruction:
         'Crie o secret JWT_SECRET (Encrypt / Secret) com uma string aleatória forte de no mínimo 32 caracteres e faça um novo deploy.',
     },
     {
       key: 'TOTP_ENCRYPTION_KEY',
-      label: 'Chave de Criptografia 2FA (AES-256-GCM)',
+      label: 'Criptografia 2FA (Google Authenticator AES-256-GCM)',
       category: 'SEGURANCA',
-      status: hasEnvValue(env?.TOTP_ENCRYPTION_KEY, 16) ? 'CONFIGURED' : 'PENDING',
+      status: totpEncryptionActive ? 'CONFIGURED' : 'PENDING',
       required: true,
+      modeLabel: dedicatedTotpConfigured
+        ? 'Chave dedicada configurada'
+        : usingDerivedTotpKey
+          ? 'Derivada automaticamente de JWT_SECRET (v1)'
+          : undefined,
+      warning: usingDerivedTotpKey
+        ? 'Modo derivado ativo: não altere nem rotacione JWT_SECRET sem migração planejada, pois isso invalida as sessões e torna os segredos do Google Authenticator salvos neste modo ilegíveis.'
+        : undefined,
       cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
-      instruction:
-        'Crie o secret TOTP_ENCRYPTION_KEY (Encrypt / Secret) com no mínimo 16 caracteres aleatórios para cifrar os segredos do Google Authenticator no D1 e faça um novo deploy.',
+      instruction: dedicatedTotpConfigured
+        ? 'Chave dedicada TOTP_ENCRYPTION_KEY ativa. Segredos eventualmente cifrados no modo derivado v1 são migrados automaticamente após validação.'
+        : 'Criptografia ativa automaticamente por HKDF-SHA256 derivada de JWT_SECRET (versão v1). Definir TOTP_ENCRYPTION_KEY (16+ caracteres) é opcional para separar as chaves; ao adicioná-la depois, os segredos existentes migram automaticamente sem exigir novo QR Code.',
     },
     {
       key: 'EMAIL_PROVIDER',
@@ -119,11 +143,14 @@ export async function buildAdminConfigDiagnostics(
       key: 'APP_URL',
       label: 'URL Pública da Plataforma',
       category: 'DOMINIO',
-      status: hasEnvValue(env?.APP_URL) ? 'CONFIGURED' : 'PENDING',
-      required: true,
+      status: 'CONFIGURED',
+      required: false,
+      modeLabel: appUrlConfigured
+        ? 'URL canônica definida em APP_URL'
+        : 'Automática pela origem da requisição',
       cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
       instruction:
-        'Adicione a variável APP_URL com a URL canônica da plataforma publicada (ex.: https://app.buffetech.com.br) para validação de origem e geração de links seguros.',
+        'Opcional. Quando não definida, a plataforma deriva a origem automaticamente pela URL da requisição. Defina APP_URL apenas ao fixar domínio próprio único.',
     },
   ];
 
