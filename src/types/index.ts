@@ -91,6 +91,51 @@ export interface EmailDeliveryStatusSummary {
   recentEvents: EmailDeliveryEvent[];
 }
 
+export interface PublicRuntimeConfig {
+  turnstileSiteKey: string;
+  turnstileEnabled: boolean;
+}
+
+export interface ConfigDiagnosticItem {
+  key:
+    | 'TURNSTILE_SITE_KEY'
+    | 'TURNSTILE_SECRET_KEY'
+    | 'JWT_SECRET'
+    | 'TOTP_ENCRYPTION_KEY'
+    | 'EMAIL_PROVIDER'
+    | 'EMAIL_API_KEY'
+    | 'EMAIL_FROM'
+    | 'APP_URL';
+  label: string;
+  category: 'SEGURANCA' | 'EMAIL' | 'DOMINIO';
+  status: 'CONFIGURED' | 'PENDING';
+  required: boolean;
+  cloudflarePath: string;
+  instruction: string;
+}
+
+export interface InitialPasswordVarDiagnostic {
+  key: 'INITIAL_ADMIN_PASSWORD' | 'INITIAL_MASTER_ADMIN_PASSWORD';
+  targetEmail: string;
+  roleLabel: string;
+  varPresent: boolean;
+  accountExists: boolean;
+  firstAccessCompleted: boolean;
+  canRemove: boolean;
+  needsSetupToCreateAccount: boolean;
+}
+
+export interface AdminConfigDiagnostics {
+  items: ConfigDiagnosticItem[];
+  initialPasswordVars: InitialPasswordVarDiagnostic[];
+  summary: {
+    configuredCount: number;
+    totalCount: number;
+    hasCriticalPending: boolean;
+    removableInitialVarsCount: number;
+  };
+}
+
 export interface User {
   id: string;
   tenantId?: string;
@@ -148,6 +193,7 @@ export interface SoberaniaSnapshot {
   allAccounts: AdminAccountSummary[];
   auditLogs: AdminAuditLogEntry[];
   emailDeliveryStatus?: EmailDeliveryStatusSummary;
+  configDiagnostics?: AdminConfigDiagnostics;
 }
 
 export interface Company {

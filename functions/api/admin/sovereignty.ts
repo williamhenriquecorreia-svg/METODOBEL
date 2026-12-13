@@ -6,6 +6,7 @@ import {
   requireAuth,
   sha256Hex,
 } from '../_lib/crypto';
+import { buildAdminConfigDiagnostics } from '../_lib/diagnostics';
 import { resolvePublicAppOrigin } from '../_lib/totp';
 import {
   errorJsonResponse,
@@ -184,6 +185,8 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
   const masterAdmins = serialized.filter((a) => a.role === 'master_admin');
   const allAccounts = serialized.filter((a) => a.role !== 'founder');
 
+  const configDiagnostics = await buildAdminConfigDiagnostics(db, env);
+
   return jsonResponse(
     {
       ok: true,
@@ -220,6 +223,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
           createdAt: ev.created_at,
         })),
       },
+      configDiagnostics,
     },
     200,
     request,

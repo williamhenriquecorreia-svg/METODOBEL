@@ -34,6 +34,7 @@ import {
   isFounderRole,
   type ActionPlanItem,
   type AddonModuleId,
+  type AdminConfigDiagnostics,
   type ClientAccount,
   type CompanyType,
   type EmailDeliveryStatusSummary,
@@ -43,6 +44,7 @@ import {
 } from '../../types';
 import { formatCurrencyBRL } from '../../utils/formatters';
 import { type ValidationErrors, validateMentorInviteForm } from '../../utils/validation';
+import { ConfigDiagnosticsPanel } from './components/ConfigDiagnosticsPanel';
 import { GestorMentoriaTab } from './components/GestorMentoriaTab';
 import { SoberaniaFundadorTab } from './components/SoberaniaFundadorTab';
 import { type PlatformFinanceSnapshot, VisaoExecutivaTab } from './components/VisaoExecutivaTab';
@@ -108,6 +110,7 @@ export function TorreMentorModule() {
   const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<EmailDeliveryStatusSummary | null>(
     null
   );
+  const [configDiagnostics, setConfigDiagnostics] = useState<AdminConfigDiagnostics | null>(null);
   const [securityBusy, setSecurityBusy] = useState(false);
   const [confirmReset2faClient, setConfirmReset2faClient] = useState<ClientAccount | null>(null);
   const [securityResultModal, setSecurityResultModal] = useState<{
@@ -137,6 +140,7 @@ export function TorreMentorModule() {
       ]);
       setClients(clientsStatus.clients);
       setEmailDeliveryStatus(clientsStatus.emailDeliveryStatus || null);
+      setConfigDiagnostics(clientsStatus.configDiagnostics || null);
       setFinanceMetrics(finData);
       setCatalog(catData);
     } finally {
@@ -478,12 +482,15 @@ export function TorreMentorModule() {
           ))}
         </div>
       ) : activeTab === 'executiva' ? (
-        <VisaoExecutivaTab
-          clients={clients}
-          financeMetrics={financeMetrics}
-          onInspectClient={setInspectClient}
-          onToggleSuspension={handleToggleSuspension}
-        />
+        <div className="space-y-6">
+          <VisaoExecutivaTab
+            clients={clients}
+            financeMetrics={financeMetrics}
+            onInspectClient={setInspectClient}
+            onToggleSuspension={handleToggleSuspension}
+          />
+          <ConfigDiagnosticsPanel diagnostics={configDiagnostics} />
+        </div>
       ) : activeTab === 'conteudo' ? (
         <GestorMentoriaTab
           catalog={catalog}

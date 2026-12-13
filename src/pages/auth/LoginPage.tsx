@@ -20,6 +20,7 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileAvailable, setTurnstileAvailable] = useState(true);
   const [turnstileResetKey, setTurnstileResetKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -28,6 +29,7 @@ export function LoginPage() {
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState('');
   const [forgotTurnstileToken, setForgotTurnstileToken] = useState('');
+  const [forgotTurnstileAvailable, setForgotTurnstileAvailable] = useState(true);
   const [forgotTurnstileResetKey, setForgotTurnstileResetKey] = useState(0);
   const [forgotSubmitting, setForgotSubmitting] = useState(false);
   const [forgotFeedback, setForgotFeedback] = useState<string | null>(null);
@@ -43,6 +45,12 @@ export function LoginPage() {
     }
     if (!password.trim()) {
       setErrorMessage('Informe sua senha de acesso.');
+      return;
+    }
+    if (!turnstileAvailable) {
+      setErrorMessage(
+        'Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.'
+      );
       return;
     }
     if (!turnstileToken) {
@@ -83,6 +91,12 @@ export function LoginPage() {
 
     if (!validateEmail(forgotEmail)) {
       setForgotError('Informe um endereço de e-mail válido.');
+      return;
+    }
+    if (!forgotTurnstileAvailable) {
+      setForgotError(
+        'Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.'
+      );
       return;
     }
     if (!forgotTurnstileToken) {
@@ -223,6 +237,7 @@ export function LoginPage() {
                   action="forgot_password"
                   resetKey={forgotTurnstileResetKey}
                   onTokenChange={setForgotTurnstileToken}
+                  onAvailabilityChange={setForgotTurnstileAvailable}
                 />
 
                 {forgotError && (
@@ -330,6 +345,7 @@ export function LoginPage() {
                   action="login"
                   resetKey={turnstileResetKey}
                   onTokenChange={setTurnstileToken}
+                  onAvailabilityChange={setTurnstileAvailable}
                 />
 
                 {errorMessage && (

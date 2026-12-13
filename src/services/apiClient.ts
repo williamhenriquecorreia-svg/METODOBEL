@@ -1,7 +1,9 @@
 import type {
   AddonModuleId,
+  AdminConfigDiagnostics,
   EmailDeliveryStatusSummary,
   PendingAuthSteps,
+  PublicRuntimeConfig,
   SoberaniaSnapshot,
   TotpSetupPayload,
   User,
@@ -69,6 +71,7 @@ export function getBackendModeLabel(overrideBaseUrl?: string): string {
 
 // In-memory Bearer JWT storage (never persisted in localStorage/sessionStorage)
 let inMemoryAuthToken: string | null = null;
+let cachedPublicConfigPromise: Promise<PublicRuntimeConfig> | null = null;
 
 export function setAuthToken(token: string | null): void {
   inMemoryAuthToken = token && token.trim().length > 0 ? token.trim() : null;
@@ -244,6 +247,41 @@ export const apiClient = {
   clearToken: clearAuthToken,
   request: apiRequest,
 
+  async getPublicConfig(forceRefresh = false): Promise<PublicRuntimeConfig> {
+    const buildFallback = readTurnstileSiteKey();
+    if (!isCloudflareApiConfigured()) {
+      return {
+        turnstileSiteKey: buildFallback,
+        turnstileEnabled: buildFallback.length > 0,
+      };
+    }
+
+    if (forceRefresh || !cachedPublicConfigPromise) {
+      cachedPublicConfigPromise = apiRequest<{
+        ok?: boolean;
+        turnstileSiteKey?: unknown;
+        turnstileEnabled?: unknown;
+      }>('/public-config', { method: 'GET', skipAuth: true })
+        .then((res) => {
+          const siteKey =
+            typeof res?.turnstileSiteKey === 'string' ? res.turnstileSiteKey.trim() : '';
+          return {
+            turnstileSiteKey: siteKey,
+            turnstileEnabled: siteKey.length > 0,
+          };
+        })
+        .catch(() => {
+          cachedPublicConfigPromise = null;
+          return {
+            turnstileSiteKey: buildFallback,
+            turnstileEnabled: buildFallback.length > 0,
+          };
+        });
+    }
+
+    return cachedPublicConfigPromise;
+  },
+
   async login(
     email: string,
     password: string,
@@ -382,17 +420,20 @@ export const apiClient = {
   async listAdminUsersWithStatus(): Promise<{
     users: RemoteAdminUser[];
     emailDeliveryStatus?: EmailDeliveryStatusSummary;
+    configDiagnostics?: AdminConfigDiagnostics;
   }> {
     const res = await apiRequest<{
       ok: boolean;
       users: RemoteAdminUser[];
       emailDeliveryStatus?: EmailDeliveryStatusSummary;
+      configDiagnostics?: AdminConfigDiagnostics;
     }>('/admin/users', {
       method: 'GET',
     });
     return {
       users: res.users || [],
       emailDeliveryStatus: res.emailDeliveryStatus,
+      configDiagnostics: res.configDiagnostics,
     };
   },
 

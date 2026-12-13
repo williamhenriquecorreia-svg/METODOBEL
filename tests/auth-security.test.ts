@@ -7,8 +7,12 @@ import type {
   Env,
   PagesFunction,
 } from '../functions/api/_lib/types';
-import { resetBootstrapCacheForTests } from '../functions/api/_lib/bootstrap';
+import {
+  bootstrapDatabase,
+  resetBootstrapCacheForTests,
+} from '../functions/api/_lib/bootstrap';
 import { generateTotpAtStep } from '../functions/api/_lib/totp';
+import { onRequestGet as publicConfigGet } from '../functions/api/public-config';
 import { onRequestGet as loginGet, onRequestPost as loginPost } from '../functions/api/auth/login';
 import { onRequestPost as changePasswordPost } from '../functions/api/auth/change-password';
 import { onRequestPost as totpSetupPost } from '../functions/api/auth/totp-setup';
@@ -21,6 +25,7 @@ import {
   onRequestPost as adminUsersPost,
   onRequestPatch as adminUsersPatch,
 } from '../functions/api/admin/users';
+import { onRequestGet as sovereigntyGet } from '../functions/api/admin/sovereignty';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
 
 const require = createRequire(import.meta.url);
@@ -105,7 +110,8 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
     DB: db,
     JWT_SECRET: 'test-jwt-secret-buffetech-64chars-000111222333444555666777888999',
     TOTP_ENCRYPTION_KEY: 'test-totp-aes-gcm-key-buffetech-32bytes-minimum',
-    TURNSTILE_SECRET_KEY: '1x0000000000000000000000000000000AA',
+    TURNSTILE_SITE_KEY: '0x4AAAAAA_MOCK_SITE_KEY_RUNTIME',
+    TURNSTILE_SECRET_KEY: 'test-turnstile-secret-mock-only',
     INITIAL_ADMIN_PASSWORD: 'TestFounderInit#2026!',
     INITIAL_MASTER_ADMIN_PASSWORD: 'TestMasterInit#2026!',
     APP_URL: 'https://app.buffetech.com.br',
@@ -297,7 +303,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
     );
     assert.equal(blockedAdmin.status, 403);
 
-    // Pre-existing master_admin (already changed password, no 2FA) must ALSO be forced into ONBOARDING
+    // Newly bootstrapped master_admin starts with mustChangePassword=true and mustSetupTotp=true
     const masterPreTotp = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
@@ -312,6 +318,29 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
     assert.equal(masterPreTotp.status, 200);
     assert.equal(masterPreTotp.data.authStage, 'ONBOARDING');
     assert.deepEqual(masterPreTotp.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+
+    // Simulate pre-existing legacy master_admin (already changed password, no 2FA) -> still forced into ONBOARDING
+    await harness.db
+      .prepare(`UPDATE users SET must_change_password = 0 WHERE email = ?`)
+      .bind('adm.mestre@buffetech.com.br')
+      .run();
+    const legacyMasterPreTotp = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm.mestre@buffetech.com.br',
+          password: 'TestMasterInit#2026!',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(legacyMasterPreTotp.status, 200);
+    assert.equal(legacyMasterPreTotp.data.authStage, 'ONBOARDING');
+    assert.deepEqual(legacyMasterPreTotp.data.pendingSteps, {
       mustChangePassword: false,
       mustSetupTotp: true,
     });
@@ -542,7 +571,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: '',
         },
       }
@@ -557,7 +586,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: 'bad-turnstile-token-0001',
         },
       }
@@ -572,7 +601,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: singleUseToken,
         },
       }
@@ -587,7 +616,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: singleUseToken,
         },
       }
@@ -622,7 +651,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: harness.nextTurnstile(),
         },
       }
@@ -662,7 +691,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
+          password: 'TestMasterInit#2026!Updated99',
           turnstileToken: harness.nextTurnstile(),
         },
       }
@@ -919,6 +948,388 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
       assert.equal(forbidden.status, 403);
       assert.equal(forbidden.data.code, 'FOUNDER_IMMUTABLE');
     }
+  } finally {
+    harness.restore();
+  }
+});
+
+test('Section 4.1 + 4.2 + 4.3 + 4.4: /api/public-config runtime Site Key, zero secret leak, generic unavailable error, and Turnstile failure before password check', async () => {
+  const harness = createTestHarness();
+  try {
+    // 1. With TURNSTILE_SITE_KEY configured -> returns public key ONLY and zero secrets
+    const pubConfigured = await harness.call(
+      publicConfigGet,
+      'https://app.buffetech.com.br/api/public-config',
+      { method: 'GET' }
+    );
+    assert.equal(pubConfigured.status, 200);
+    assert.deepEqual(Object.keys(pubConfigured.data).sort(), [
+      'ok',
+      'turnstileEnabled',
+      'turnstileSiteKey',
+    ]);
+    assert.equal(pubConfigured.data.turnstileEnabled, true);
+    assert.equal(pubConfigured.data.turnstileSiteKey, '0x4AAAAAA_MOCK_SITE_KEY_RUNTIME');
+
+    const serializedPub = JSON.stringify(pubConfigured.data);
+    for (const forbiddenSecret of [
+      harness.env.JWT_SECRET!,
+      harness.env.TOTP_ENCRYPTION_KEY!,
+      harness.env.TURNSTILE_SECRET_KEY!,
+      harness.env.INITIAL_ADMIN_PASSWORD!,
+      harness.env.INITIAL_MASTER_ADMIN_PASSWORD!,
+    ]) {
+      assert.ok(!serializedPub.includes(forbiddenSecret));
+    }
+
+    // 2. Fallback to VITE_TURNSTILE_SITE_KEY when TURNSTILE_SITE_KEY is absent
+    const originalSiteKey = harness.env.TURNSTILE_SITE_KEY;
+    harness.env.TURNSTILE_SITE_KEY = '';
+    harness.env.VITE_TURNSTILE_SITE_KEY = '0x4AAAAAA_VITE_FALLBACK';
+    const pubFallback = await harness.call(
+      publicConfigGet,
+      'https://app.buffetech.com.br/api/public-config',
+      { method: 'GET' }
+    );
+    assert.equal(pubFallback.status, 200);
+    assert.equal(pubFallback.data.turnstileSiteKey, '0x4AAAAAA_VITE_FALLBACK');
+    assert.equal(pubFallback.data.turnstileEnabled, true);
+
+    // 3. Without any Site Key -> public endpoint returns empty key & disabled (no hardcoded test key!)
+    harness.env.VITE_TURNSTILE_SITE_KEY = '';
+    const pubMissing = await harness.call(
+      publicConfigGet,
+      'https://app.buffetech.com.br/api/public-config',
+      { method: 'GET' }
+    );
+    assert.equal(pubMissing.status, 200);
+    assert.equal(pubMissing.data.turnstileEnabled, false);
+    assert.equal(pubMissing.data.turnstileSiteKey, '');
+
+    // 4. Without TURNSTILE_SECRET_KEY -> login & forgot-password return generic message without env var names or Cloudflare
+    const originalTurnstileSecret = harness.env.TURNSTILE_SECRET_KEY;
+    harness.env.TURNSTILE_SECRET_KEY = '';
+    const missingSecretLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(missingSecretLogin.status, 503);
+    assert.equal(missingSecretLogin.data.code, 'MISSING_TURNSTILE_SECRET');
+    const publicErrMsg = String(missingSecretLogin.data.error);
+    assert.ok(!publicErrMsg.includes('TURNSTILE'));
+    assert.ok(!publicErrMsg.includes('VITE_'));
+    assert.ok(!publicErrMsg.toLowerCase().includes('cloudflare'));
+
+    const missingSecretForgot = await harness.call(
+      forgotPasswordPost,
+      'https://app.buffetech.com.br/api/auth/forgot-password',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          turnstileToken: harness.nextTurnstile('forgot'),
+        },
+      }
+    );
+    assert.equal(missingSecretForgot.status, 503);
+    assert.ok(!String(missingSecretForgot.data.error).includes('TURNSTILE'));
+
+    // Restore Turnstile keys for remaining checks
+    harness.env.TURNSTILE_SITE_KEY = originalSiteKey;
+    harness.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret;
+
+    // 5. Complete Founder onboarding so we can check failed_login_attempts invariance + diagnostics
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+
+    // Invalid/expired Turnstile token with WRONG password must be refused BEFORE password check (failed_login_attempts stays 0)
+    const badTurnstileLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordBeforeTurnstile!',
+          turnstileToken: 'bad-expired-turnstile-token',
+        },
+      }
+    );
+    assert.equal(badTurnstileLogin.status, 403);
+    assert.equal(badTurnstileLogin.data.code, 'TURNSTILE_FAILED');
+
+    const failCountRow = await harness.db
+      .prepare(`SELECT failed_login_attempts FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ failed_login_attempts: number }>();
+    assert.equal(failCountRow?.failed_login_attempts, 0);
+
+    // 6. Diagnostics visible to Founder, showing pending Turnstile when temporarily cleared, ZERO secrets in payload
+    harness.env.TURNSTILE_SITE_KEY = '';
+    const sovDiag = await harness.call(
+      sovereigntyGet,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { method: 'GET', token: founderAuth.token }
+    );
+    assert.equal(sovDiag.status, 200);
+    const diagnostics = sovDiag.data.configDiagnostics as {
+      items: Array<{ key: string; status: string }>;
+      initialPasswordVars: Array<{ key: string; varPresent: boolean; canRemove: boolean }>;
+    };
+    assert.ok(diagnostics);
+    const siteItem = diagnostics.items.find((i) => i.key === 'TURNSTILE_SITE_KEY');
+    assert.equal(siteItem?.status, 'PENDING');
+
+    const sovJson = JSON.stringify(sovDiag.data);
+    for (const secretVal of [
+      harness.env.JWT_SECRET!,
+      harness.env.TOTP_ENCRYPTION_KEY!,
+      harness.env.TURNSTILE_SECRET_KEY!,
+      harness.env.INITIAL_ADMIN_PASSWORD!,
+      harness.env.INITIAL_MASTER_ADMIN_PASSWORD!,
+    ]) {
+      assert.ok(!sovJson.includes(secretVal));
+    }
+
+    // Client account cannot read admin diagnostics (HTTP 403)
+    const clientCreation = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: founderAuth.token,
+        body: {
+          name: 'Cliente Diagnostico',
+          email: 'cliente.diag@buffet.com.br',
+          companyName: 'Buffet Diagnostico',
+        },
+      }
+    );
+    assert.equal(clientCreation.status, 201);
+    const clientAuth = await activateAdminWithTotp(
+      harness,
+      'cliente.diag@buffet.com.br',
+      String(clientCreation.data.provisionalPassword)
+    );
+    const forbiddenUsers = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: clientAuth.token }
+    );
+    assert.equal(forbiddenUsers.status, 403);
+  } finally {
+    harness.restore();
+  }
+});
+
+test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL_* inert after first access, and redeploy bootstrap is strictly idempotent', async () => {
+  const harness = createTestHarness({ withEmailApiKey: true });
+  try {
+    // 1. Fresh DB without INITIAL_ADMIN_PASSWORD / INITIAL_MASTER_ADMIN_PASSWORD -> boots cleanly with 0 users (zero generic fallback!)
+    const emptyEnv: Env = {
+      ...harness.env,
+      INITIAL_ADMIN_PASSWORD: '',
+      INITIAL_MASTER_ADMIN_PASSWORD: '',
+    };
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, emptyEnv);
+    const countRow = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users`)
+      .first<{ cnt: number }>();
+    assert.equal(countRow?.cnt, 0);
+
+    // 2. Fresh DB WITH INITIAL_ADMIN_PASSWORD + INITIAL_MASTER_ADMIN_PASSWORD -> provisions both with must_change_password=1 & totp_enabled=0
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, harness.env);
+    const seededFounder = await harness.db
+      .prepare(`SELECT must_change_password, totp_enabled FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ must_change_password: number; totp_enabled: number }>();
+    const seededMaster = await harness.db
+      .prepare(`SELECT must_change_password, totp_enabled FROM users WHERE email = ?`)
+      .bind('adm.mestre@buffetech.com.br')
+      .first<{ must_change_password: number; totp_enabled: number }>();
+    assert.ok(seededFounder && seededMaster);
+    assert.deepEqual({ ...seededFounder }, { must_change_password: 1, totp_enabled: 0 });
+    assert.deepEqual({ ...seededMaster }, { must_change_password: 1, totp_enabled: 0 });
+
+    // 3. Complete first access (password change + 2FA) for both Founder and Master Admin
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const masterAuth = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+
+    const beforeFounderRow = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_secret_enc, totp_enabled
+         FROM users WHERE email = ?`
+      )
+      .bind('willian.correia@buffetech.com.br')
+      .first<{
+        password_hash: string;
+        must_change_password: number;
+        totp_secret_enc: string;
+        totp_enabled: number;
+      }>();
+    const beforeMasterRow = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_secret_enc, totp_enabled
+         FROM users WHERE email = ?`
+      )
+      .bind('adm.mestre@buffetech.com.br')
+      .first<{
+        password_hash: string;
+        must_change_password: number;
+        totp_secret_enc: string;
+        totp_enabled: number;
+      }>();
+    assert.ok(beforeFounderRow && beforeMasterRow);
+    assert.equal(beforeFounderRow.must_change_password, 0);
+    assert.equal(beforeFounderRow.totp_enabled, 1);
+
+    // 4. Diagnostics flags both INITIAL_* variables as still present & safe to remove (`canRemove: true`)
+    const diagBeforeRemoval = await harness.call(
+      sovereigntyGet,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { method: 'GET', token: founderAuth.token }
+    );
+    assert.equal(diagBeforeRemoval.status, 200);
+    const initVarsBefore = (
+      diagBeforeRemoval.data.configDiagnostics as {
+        initialPasswordVars: Array<{ key: string; varPresent: boolean; canRemove: boolean }>;
+      }
+    ).initialPasswordVars;
+    assert.equal(
+      initVarsBefore.find((v) => v.key === 'INITIAL_ADMIN_PASSWORD')?.canRemove,
+      true
+    );
+    assert.equal(
+      initVarsBefore.find((v) => v.key === 'INITIAL_MASTER_ADMIN_PASSWORD')?.canRemove,
+      true
+    );
+
+    // 5. Simulate redeploy with DIFFERENT INITIAL_* values -> completely ignored; hijacked passwords MUST FAIL!
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, {
+      ...harness.env,
+      INITIAL_ADMIN_PASSWORD: 'HijackedFounderPassword#999!',
+      INITIAL_MASTER_ADMIN_PASSWORD: 'HijackedMasterPassword#999!',
+    });
+
+    const hijackFounderAttempt = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'HijackedFounderPassword#999!',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(hijackFounderAttempt.status, 401);
+
+    const hijackMasterAttempt = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm.mestre@buffetech.com.br',
+          password: 'HijackedMasterPassword#999!',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(hijackMasterAttempt.status, 401);
+
+    // 6. Simulate redeploy with INITIAL_* vars REMOVED -> existing accounts, passwords, 2FA, and recovery codes remain intact!
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, emptyEnv);
+
+    const afterFounderRow = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_secret_enc, totp_enabled
+         FROM users WHERE email = ?`
+      )
+      .bind('willian.correia@buffetech.com.br')
+      .first();
+    const afterMasterRow = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_secret_enc, totp_enabled
+         FROM users WHERE email = ?`
+      )
+      .bind('adm.mestre@buffetech.com.br')
+      .first();
+    assert.deepEqual(afterFounderRow, beforeFounderRow);
+    assert.deepEqual(afterMasterRow, beforeMasterRow);
+
+    const recoveryCount = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM recovery_codes WHERE user_id = (SELECT id FROM users WHERE email = ?)`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ cnt: number }>();
+    assert.equal(recoveryCount?.cnt, 10);
+
+    // Normal login with current personal password + Authenticator still succeeds
+    const normalFounderLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!Updated99',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(normalFounderLogin.status, 200);
+    assert.equal(normalFounderLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    const founderNextStep = Math.floor(Date.now() / 1000 / 30) + 1;
+    const founderTotp = await generateTotpAtStep(founderAuth.totpSecret, founderNextStep);
+    const founderFullSession = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      { token: String(normalFounderLogin.data.token), body: { code: founderTotp } }
+    );
+    assert.equal(founderFullSession.status, 200);
+    assert.equal(founderFullSession.data.authStage, 'AUTHENTICATED');
+
+    const normalMasterLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm.mestre@buffetech.com.br',
+          password: 'TestMasterInit#2026!Updated99',
+          turnstileToken: harness.nextTurnstile(),
+        },
+      }
+    );
+    assert.equal(normalMasterLogin.status, 200);
+    assert.equal(normalMasterLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    const masterNextStep = Math.floor(Date.now() / 1000 / 30) + 1;
+    const masterTotp = await generateTotpAtStep(masterAuth.totpSecret, masterNextStep);
+    const masterFullSession = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      { token: String(normalMasterLogin.data.token), body: { code: masterTotp } }
+    );
+    assert.equal(masterFullSession.status, 200);
+    assert.equal(masterFullSession.data.authStage, 'AUTHENTICATED');
   } finally {
     harness.restore();
   }

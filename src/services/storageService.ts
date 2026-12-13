@@ -8,6 +8,7 @@ import {
   type AddonModuleId,
   type AdminAccountSummary,
   type AdminAuditLogEntry,
+  type AdminConfigDiagnostics,
   type Client,
   type ClientAccount,
   type Company,
@@ -1536,6 +1537,7 @@ export const storageService = {
   async getMentorClientsWithStatus(): Promise<{
     clients: ClientAccount[];
     emailDeliveryStatus?: EmailDeliveryStatusSummary;
+    configDiagnostics?: AdminConfigDiagnostics;
   }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.listAdminUsersWithStatus();
@@ -1544,6 +1546,7 @@ export const storageService = {
           .filter((u) => normalizeUserRole(u.role, u.email) === 'client')
           .map(mapRemoteAdminUserToClientAccount),
         emailDeliveryStatus: res.emailDeliveryStatus,
+        configDiagnostics: res.configDiagnostics,
       };
     }
     await delay(40);

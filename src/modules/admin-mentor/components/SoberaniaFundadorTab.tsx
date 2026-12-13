@@ -31,6 +31,7 @@ import {
   type SoberaniaSnapshot,
 } from '../../../types';
 import { validateEmail } from '../../../utils/validation';
+import { ConfigDiagnosticsPanel } from './ConfigDiagnosticsPanel';
 
 function formatAuditDate(iso: string): string {
   const date = new Date(iso);
@@ -479,6 +480,9 @@ export function SoberaniaFundadorTab() {
         </div>
       ) : (
         <>
+          {/* Environment Configuration Diagnostics (Founder/Master Admin only, zero secrets) */}
+          <ConfigDiagnosticsPanel diagnostics={snapshot?.configDiagnostics} />
+
           {/* Master Admins Management */}
           <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

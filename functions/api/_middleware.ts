@@ -17,10 +17,16 @@ export const onRequest: PagesFunction<Env> = async (context) => {
   const { request, env } = context;
 
   try {
+    const pathname = new URL(request.url).pathname;
+    const isPublicEndpoint =
+      pathname.startsWith('/api/public/') || pathname === '/api/public-config';
+
     if (request.method === 'OPTIONS') {
-      const pathname = new URL(request.url).pathname;
-      const isPublicEndpoint = pathname.startsWith('/api/public/');
       return optionsResponse(request, env || {}, isPublicEndpoint);
+    }
+
+    if (pathname === '/api/public-config') {
+      return await context.next();
     }
 
     const dbCheck = requireDatabase(env || {}, request);

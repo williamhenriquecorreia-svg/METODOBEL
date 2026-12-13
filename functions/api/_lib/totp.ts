@@ -376,11 +376,15 @@ export async function verifyTurnstileToken(
 ): Promise<TurnstileVerificationResult> {
   const secret = typeof env?.TURNSTILE_SECRET_KEY === 'string' ? env.TURNSTILE_SECRET_KEY.trim() : '';
   if (!secret) {
+    console.error(
+      '[BuffeTech Security] TURNSTILE_SECRET_KEY não configurada no ambiente Cloudflare Pages.'
+    );
     return {
       ok: false,
-      status: 500,
+      status: 503,
       code: 'MISSING_TURNSTILE_SECRET',
-      error: 'Verificação anti-robô (TURNSTILE_SECRET_KEY) não configurada no servidor.',
+      error:
+        'Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.',
     };
   }
 

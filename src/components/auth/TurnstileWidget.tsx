@@ -1,6 +1,6 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { Check, ShieldCheck } from 'lucide-react';
-import { isCloudflareApiConfigured, readTurnstileSiteKey } from '../../services/apiClient';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { Check, RefreshCw, ShieldCheck } from 'lucide-react';
+import { apiClient, isCloudflareApiConfigured } from '../../services/apiClient';
 
 declare global {
   interface Window {
@@ -11,6 +11,7 @@ declare global {
           sitekey: string;
           action?: string;
           theme?: 'light' | 'dark' | 'auto';
+          appearance?: 'always' | 'execute' | 'interaction-only';
           callback?: (token: string) => void;
           'expired-callback'?: () => void;
           'error-callback'?: () => void;
@@ -26,6 +27,7 @@ interface TurnstileWidgetProps {
   action: 'login' | 'forgot_password';
   resetKey: number;
   onTokenChange: (token: string) => void;
+  onAvailabilityChange?: (available: boolean) => void;
 }
 
 const TURNSTILE_SCRIPT_ID = 'cf-turnstile-script';
@@ -39,10 +41,19 @@ function ensureTurnstileScriptLoaded(): Promise<void> {
   scriptLoadPromise = new Promise<void>((resolve, reject) => {
     const existing = document.getElementById(TURNSTILE_SCRIPT_ID) as HTMLScriptElement | null;
     if (existing) {
+      if (window.turnstile) {
+        resolve();
+        return;
+      }
       existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('Turnstile script failed')), {
-        once: true,
-      });
+      existing.addEventListener(
+        'error',
+        () => {
+          scriptLoadPromise = null;
+          reject(new Error('Falha ao carregar o desafio de segurança.'));
+        },
+        { once: true }
+      );
       return;
     }
 
@@ -54,7 +65,7 @@ function ensureTurnstileScriptLoaded(): Promise<void> {
     script.onload = () => resolve();
     script.onerror = () => {
       scriptLoadPromise = null;
-      reject(new Error('Não foi possível carregar o desafio anti-robô da Cloudflare.'));
+      reject(new Error('Falha ao carregar o desafio de segurança.'));
     };
     document.head.appendChild(script);
   });
@@ -69,40 +80,112 @@ function createPreviewToken(): string {
   return `preview-turnstile-${hex}`;
 }
 
-export function TurnstileWidget({ action, resetKey, onTokenChange }: TurnstileWidgetProps) {
-  const siteKey = readTurnstileSiteKey();
+export function TurnstileWidget({
+  action,
+  resetKey,
+  onTokenChange,
+  onAvailabilityChange,
+}: TurnstileWidgetProps) {
   const apiConfigured = isCloudflareApiConfigured();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | null>(null);
   const checkboxId = useId();
 
+  const [siteKey, setSiteKey] = useState<string>('');
+  const [configLoading, setConfigLoading] = useState<boolean>(apiConfigured);
+  const [configAttempt, setConfigAttempt] = useState<number>(0);
+
   const [previewChecked, setPreviewChecked] = useState(false);
+  const [widgetNotice, setWidgetNotice] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Managed Cloudflare Turnstile widget when VITE_TURNSTILE_SITE_KEY is configured
+  // Fetch public runtime config from GET /api/public-config (never depends on build-time VITE_TURNSTILE_SITE_KEY)
   useEffect(() => {
-    if (!siteKey) return;
+    if (!apiConfigured) {
+      setConfigLoading(false);
+      onAvailabilityChange?.(true);
+      return;
+    }
+
+    let cancelled = false;
+    setConfigLoading(true);
+
+    apiClient
+      .getPublicConfig(configAttempt > 0)
+      .then((cfg) => {
+        if (cancelled) return;
+        const resolvedKey = cfg.turnstileSiteKey.trim();
+        setSiteKey(resolvedKey);
+        setConfigLoading(false);
+        onAvailabilityChange?.(resolvedKey.length > 0);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setSiteKey('');
+        setConfigLoading(false);
+        onAvailabilityChange?.(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [apiConfigured, configAttempt, onAvailabilityChange]);
+
+  const resetRenderedWidget = useCallback(() => {
+    onTokenChange('');
+    setLoadError(null);
+    setWidgetNotice(null);
+    if (widgetIdRef.current && window.turnstile) {
+      try {
+        window.turnstile.reset(widgetIdRef.current);
+      } catch {
+        // ignore reset error
+      }
+    }
+  }, [onTokenChange]);
+
+  // Render managed Cloudflare Turnstile widget once runtime siteKey is available
+  useEffect(() => {
+    if (!apiConfigured || !siteKey) return;
     let cancelled = false;
 
     ensureTurnstileScriptLoaded()
       .then(() => {
         if (cancelled || !containerRef.current || !window.turnstile) return;
         setLoadError(null);
+        setWidgetNotice(null);
         containerRef.current.innerHTML = '';
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: siteKey,
           action,
           theme: 'light',
-          callback: (token: string) => onTokenChange(token),
-          'expired-callback': () => onTokenChange(''),
-          'error-callback': () => onTokenChange(''),
+          appearance: 'always',
+          callback: (token: string) => {
+            setLoadError(null);
+            setWidgetNotice(null);
+            onTokenChange(token);
+          },
+          'expired-callback': () => {
+            onTokenChange('');
+            setWidgetNotice('Verificação expirada. Conclua o desafio novamente.');
+            if (widgetIdRef.current && window.turnstile) {
+              try {
+                window.turnstile.reset(widgetIdRef.current);
+              } catch {
+                // ignore reset error
+              }
+            }
+          },
+          'error-callback': () => {
+            onTokenChange('');
+            setLoadError('Não foi possível validar o desafio de segurança. Tente novamente.');
+          },
         });
       })
-      .catch((err) => {
+      .catch(() => {
         if (!cancelled) {
-          setLoadError(
-            err instanceof Error ? err.message : 'Falha ao iniciar verificação anti-robô.'
-          );
+          onTokenChange('');
+          setLoadError('Não foi possível carregar a verificação de segurança. Tente novamente.');
         }
       });
 
@@ -117,51 +200,86 @@ export function TurnstileWidget({ action, resetKey, onTokenChange }: TurnstileWi
         widgetIdRef.current = null;
       }
     };
-  }, [siteKey, action, onTokenChange]);
+  }, [apiConfigured, siteKey, action, onTokenChange]);
 
   // Reset widget token whenever parent requests a reset (e.g. failed login or tab switch)
   useEffect(() => {
     if (resetKey === 0) return;
     onTokenChange('');
     setPreviewChecked(false);
-    if (siteKey && widgetIdRef.current && window.turnstile) {
+    setWidgetNotice(null);
+    if (apiConfigured && siteKey && widgetIdRef.current && window.turnstile) {
       try {
         window.turnstile.reset(widgetIdRef.current);
       } catch {
         // ignore reset failure
       }
     }
-  }, [resetKey, siteKey, onTokenChange]);
-
-  if (siteKey) {
-    return (
-      <div className="space-y-1.5">
-        <div
-          ref={containerRef}
-          className="min-h-[66px] rounded-lg border border-slate-200 bg-slate-50/60 flex items-center justify-center p-1"
-        />
-        {loadError && (
-          <p className="text-xs text-red-600" role="alert">
-            {loadError}
-          </p>
-        )}
-      </div>
-    );
-  }
+  }, [resetKey, apiConfigured, siteKey, onTokenChange]);
 
   if (apiConfigured) {
+    if (configLoading) {
+      return (
+        <div
+          aria-live="polite"
+          className="min-h-[66px] rounded-lg border border-slate-200 bg-slate-50/70 px-3.5 py-3 flex items-center gap-2.5 text-xs text-slate-500"
+        >
+          <RefreshCw className="w-4 h-4 animate-spin text-slate-400 shrink-0" aria-hidden="true" />
+          <span>Carregando verificação de segurança...</span>
+        </div>
+      );
+    }
+
+    if (siteKey) {
+      return (
+        <div className="space-y-1.5">
+          <div
+            ref={containerRef}
+            className="min-h-[66px] rounded-lg border border-slate-200 bg-slate-50/60 flex items-center justify-center p-1"
+          />
+          {widgetNotice && (
+            <p className="text-xs text-amber-700" role="status">
+              {widgetNotice}
+            </p>
+          )}
+          {loadError && (
+            <div className="flex items-center justify-between gap-2 text-xs text-red-600" role="alert">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={resetRenderedWidget}
+                className="font-semibold underline hover:text-red-700 shrink-0"
+              >
+                Tentar novamente
+              </button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    // Generic, professional message without exposing internal variable names or provider details
     return (
       <div
         role="alert"
-        className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 leading-relaxed"
+        className="rounded-lg border border-amber-200 bg-amber-50/80 p-3 text-xs text-amber-950 leading-relaxed flex items-start justify-between gap-3"
       >
-        Verificação anti-robô aguardando configuração da variável{' '}
-        <span className="font-mono font-semibold">VITE_TURNSTILE_SITE_KEY</span> no Cloudflare
-        Pages.
+        <span>
+          Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou
+          fale com o suporte.
+        </span>
+        <button
+          type="button"
+          onClick={() => setConfigAttempt((prev) => prev + 1)}
+          className="font-semibold text-amber-900 underline hover:text-amber-700 shrink-0"
+        >
+          Atualizar
+        </button>
       </div>
     );
   }
 
+  // Offline local-preview checkbox (only when VITE_API_BASE_URL is empty)
   return (
     <div className="rounded-lg border border-slate-300 bg-slate-50/70 px-3.5 py-3 flex items-center justify-between gap-3">
       <label htmlFor={checkboxId} className="flex items-center gap-3 cursor-pointer select-none">
@@ -191,7 +309,7 @@ export function TurnstileWidget({ action, resetKey, onTokenChange }: TurnstileWi
       </label>
       <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
         <ShieldCheck className="w-4 h-4 text-amber-600" aria-hidden="true" />
-        <span>Cloudflare Turnstile</span>
+        <span>Verificação local</span>
       </div>
     </div>
   );

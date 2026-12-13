@@ -126,8 +126,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const jwtSecret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
   if (!jwtSecret) {
+    console.error('[BuffeTech Security] JWT_SECRET não configurado no servidor Cloudflare Pages.');
     return errorJsonResponse(
-      'Segredo JWT_SECRET não configurado no servidor Cloudflare Pages.',
+      'Serviço de autenticação temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.',
       'MISSING_JWT_SECRET',
       500,
       request,
