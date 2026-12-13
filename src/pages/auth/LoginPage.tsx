@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Eye, EyeOff, KeyRound } from 'lucide-react';
-import { TurnstileWidget } from '../../components/auth/TurnstileWidget';
+import { RobotCheckBox } from '../../components/auth/RobotCheckBox';
 import { BrandLogo } from '../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
+import type { RobotProofSubmission } from '../../types';
 import { validateEmail } from '../../utils/validation';
 
 export function LoginPage() {
@@ -19,18 +20,16 @@ export function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [turnstileToken, setTurnstileToken] = useState('');
-  const [turnstileAvailable, setTurnstileAvailable] = useState(true);
-  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [robotProof, setRobotProof] = useState<RobotProofSubmission | null>(null);
+  const [robotResetKey, setRobotResetKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [bannerLoadError, setBannerLoadError] = useState(false);
 
   // Forgot password state
   const [forgotEmail, setForgotEmail] = useState('');
-  const [forgotTurnstileToken, setForgotTurnstileToken] = useState('');
-  const [forgotTurnstileAvailable, setForgotTurnstileAvailable] = useState(true);
-  const [forgotTurnstileResetKey, setForgotTurnstileResetKey] = useState(0);
+  const [forgotRobotProof, setForgotRobotProof] = useState<RobotProofSubmission | null>(null);
+  const [forgotRobotResetKey, setForgotRobotResetKey] = useState(0);
   const [forgotSubmitting, setForgotSubmitting] = useState(false);
   const [forgotFeedback, setForgotFeedback] = useState<string | null>(null);
   const [forgotError, setForgotError] = useState<string | null>(null);
@@ -47,20 +46,14 @@ export function LoginPage() {
       setErrorMessage('Informe sua senha de acesso.');
       return;
     }
-    if (!turnstileAvailable) {
-      setErrorMessage(
-        'Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.'
-      );
-      return;
-    }
-    if (!turnstileToken) {
+    if (!robotProof) {
       setErrorMessage('Conclua a verificação anti-robô ("Não sou um robô") antes de entrar.');
       return;
     }
 
     setSubmitting(true);
     try {
-      const result = await login(email, password, turnstileToken);
+      const result = await login(email, password, robotProof);
       if (result.authStage === 'ONBOARDING') {
         showToast('Primeiro acesso identificado', {
           description: result.pendingSteps?.mustChangePassword
@@ -78,7 +71,7 @@ export function LoginPage() {
       setErrorMessage(
         err instanceof Error ? err.message : 'Não foi possível validar suas credenciais.'
       );
-      setTurnstileResetKey((k) => k + 1);
+      setRobotResetKey((k) => k + 1);
     } finally {
       setSubmitting(false);
     }
@@ -93,27 +86,21 @@ export function LoginPage() {
       setForgotError('Informe um endereço de e-mail válido.');
       return;
     }
-    if (!forgotTurnstileAvailable) {
-      setForgotError(
-        'Verificação de segurança temporariamente indisponível. Tente novamente em alguns minutos ou fale com o suporte.'
-      );
-      return;
-    }
-    if (!forgotTurnstileToken) {
-      setForgotError('Conclua a verificação anti-robô antes de solicitar a redefinição.');
+    if (!forgotRobotProof) {
+      setForgotError('Conclua a verificação anti-robô ("Não sou um robô") antes de solicitar a redefinição.');
       return;
     }
 
     setForgotSubmitting(true);
     try {
-      const msg = await storageService.forgotPassword(forgotEmail, forgotTurnstileToken);
+      const msg = await storageService.forgotPassword(forgotEmail, forgotRobotProof);
       setForgotFeedback(msg);
-      setForgotTurnstileResetKey((k) => k + 1);
+      setForgotRobotResetKey((k) => k + 1);
     } catch (err) {
       setForgotError(
         err instanceof Error ? err.message : 'Não foi possível processar a solicitação.'
       );
-      setForgotTurnstileResetKey((k) => k + 1);
+      setForgotRobotResetKey((k) => k + 1);
     } finally {
       setForgotSubmitting(false);
     }
@@ -233,11 +220,11 @@ export function LoginPage() {
                   />
                 </div>
 
-                <TurnstileWidget
-                  action="forgot_password"
-                  resetKey={forgotTurnstileResetKey}
-                  onTokenChange={setForgotTurnstileToken}
-                  onAvailabilityChange={setForgotTurnstileAvailable}
+                <RobotCheckBox
+                  action="forgot-password"
+                  email={forgotEmail}
+                  resetKey={forgotRobotResetKey}
+                  onProofChange={setForgotRobotProof}
                 />
 
                 {forgotError && (
@@ -341,11 +328,11 @@ export function LoginPage() {
                   </div>
                 </div>
 
-                <TurnstileWidget
+                <RobotCheckBox
                   action="login"
-                  resetKey={turnstileResetKey}
-                  onTokenChange={setTurnstileToken}
-                  onAvailabilityChange={setTurnstileAvailable}
+                  email={email}
+                  resetKey={robotResetKey}
+                  onProofChange={setRobotProof}
                 />
 
                 {errorMessage && (

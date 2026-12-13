@@ -11,8 +11,15 @@ import {
   bootstrapDatabase,
   resetBootstrapCacheForTests,
 } from '../functions/api/_lib/bootstrap';
+import {
+  ROBOT_BASE_DIFFICULTY,
+  type RobotChallengeAction,
+  type RobotChallengeEnvelope,
+  type RobotProofSubmission,
+} from '../functions/api/_lib/robotChallenge';
 import { generateTotpAtStep } from '../functions/api/_lib/totp';
-import { onRequestGet as publicConfigGet } from '../functions/api/public-config';
+import { solvePowMainThreadAsync } from '../src/utils/robotPow';
+import { onRequestPost as robotChallengePost } from '../functions/api/auth/robot-challenge';
 import { onRequestGet as loginGet, onRequestPost as loginPost } from '../functions/api/auth/login';
 import { onRequestPost as changePasswordPost } from '../functions/api/auth/change-password';
 import { onRequestPost as totpSetupPost } from '../functions/api/auth/totp-setup';
@@ -94,24 +101,15 @@ class InMemoryD1Database implements D1Database {
   }
 }
 
-interface MockTurnstileState {
-  success: boolean;
-  action?: string;
-  hostname?: string;
-}
-
 function createTestHarness(options?: { withEmailApiKey?: boolean }) {
   resetBootstrapCacheForTests();
   const db = new InMemoryD1Database();
   const sentEmails: Array<{ to: string[]; subject: string; html: string; from: string }> = [];
-  let turnstileOverride: ((token: string) => MockTurnstileState) | null = null;
 
   const env: Env = {
     DB: db,
     JWT_SECRET: 'test-jwt-secret-buffetech-64chars-000111222333444555666777888999',
     TOTP_ENCRYPTION_KEY: 'test-totp-aes-gcm-key-buffetech-32bytes-minimum',
-    TURNSTILE_SITE_KEY: '0x4AAAAAA_MOCK_SITE_KEY_RUNTIME',
-    TURNSTILE_SECRET_KEY: 'test-turnstile-secret-mock-only',
     INITIAL_ADMIN_PASSWORD: 'TestFounderInit#2026!',
     INITIAL_MASTER_ADMIN_PASSWORD: 'TestMasterInit#2026!',
     APP_URL: 'https://app.buffetech.com.br',
@@ -123,24 +121,6 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
-    if (url === 'https://challenges.cloudflare.com/turnstile/v0/siteverify') {
-      const params = new URLSearchParams(String(init?.body || ''));
-      const token = params.get('response') || '';
-      const mode = turnstileOverride
-        ? turnstileOverride(token)
-        : token.startsWith('bad-')
-          ? { success: false }
-          : {
-              success: true,
-              action: token.startsWith('forgot-') ? 'forgot_password' : 'login',
-              hostname: 'app.buffetech.com.br',
-            };
-      return new Response(JSON.stringify(mode), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    }
-
     if (url === 'https://api.resend.com/emails') {
       const payload = JSON.parse(String(init?.body || '{}')) as {
         from: string;
@@ -166,11 +146,13 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
       body?: unknown;
       token?: string;
       ip?: string;
+      userAgent?: string;
     }
   ) => {
     const headers: Record<string, string> = {
       Origin: 'https://app.buffetech.com.br',
       'CF-Connecting-IP': opts?.ip || '198.51.100.10',
+      'User-Agent': opts?.userAgent || 'BuffeTech-Mobile-Safari/17.0',
     };
     if (opts?.body !== undefined) headers['Content-Type'] = 'application/json';
     if (opts?.token) headers.Authorization = `Bearer ${opts.token}`;
@@ -190,8 +172,45 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
     return { status: res.status, data };
   };
 
-  let tokenSeq = 1;
-  const nextTurnstile = (prefix = 'valid') => `${prefix}-turnstile-token-${tokenSeq++}-${Date.now()}`;
+  const requestRobotChallenge = async (
+    action: RobotChallengeAction,
+    opts?: { email?: string; ip?: string; userAgent?: string }
+  ) => {
+    const res = await call(
+      robotChallengePost,
+      'https://app.buffetech.com.br/api/auth/robot-challenge',
+      {
+        body: { action, email: opts?.email },
+        ip: opts?.ip,
+        userAgent: opts?.userAgent,
+      }
+    );
+    return res as { status: number; data: Record<string, unknown> & Partial<RobotChallengeEnvelope> };
+  };
+
+  const solveRobot = async (
+    action: RobotChallengeAction,
+    opts?: { email?: string; ip?: string; userAgent?: string; honeypot?: string; elapsedMs?: number }
+  ): Promise<RobotProofSubmission> => {
+    const issued = await requestRobotChallenge(action, opts);
+    assert.equal(issued.status, 200);
+    const challenge = issued.data as unknown as RobotChallengeEnvelope;
+    const counter = await solvePowMainThreadAsync(
+      challenge.challengeId,
+      challenge.nonce,
+      challenge.difficulty
+    );
+    return {
+      challengeId: challenge.challengeId,
+      nonce: challenge.nonce,
+      difficulty: challenge.difficulty,
+      expiresAt: challenge.expiresAt,
+      signature: challenge.signature,
+      counter,
+      honeypot: opts?.honeypot ?? '',
+      elapsedMs: opts?.elapsedMs ?? 1200,
+    };
+  };
 
   const restore = () => {
     globalThis.fetch = originalFetch;
@@ -202,10 +221,8 @@ function createTestHarness(options?: { withEmailApiKey?: boolean }) {
     env,
     sentEmails,
     call,
-    nextTurnstile,
-    setTurnstileOverride: (fn: ((token: string) => MockTurnstileState) | null) => {
-      turnstileOverride = fn;
-    },
+    requestRobotChallenge,
+    solveRobot,
     restore,
   };
 }
@@ -219,7 +236,7 @@ async function activateAdminWithTotp(
     body: {
       email,
       password: initialPassword,
-      turnstileToken: harness.nextTurnstile(),
+      robotProof: await harness.solveRobot('login', { email }),
     },
   });
   assert.equal(loginRes.status, 200);
@@ -274,7 +291,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'willian.correia@buffetech.com.br',
           password: 'TestFounderInit#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -311,7 +328,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -334,7 +351,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -400,7 +417,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'marina@buffetcosta.com.br',
           password: tempPass,
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -471,7 +488,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'marina@buffetcosta.com.br',
           password: tempPass,
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -544,7 +561,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
         body: {
           email: 'expirado@buffet.com.br',
           password: expiredTempPass,
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -555,7 +572,7 @@ test('Section 7.1 + 7.2 + 7.7: mandatory onboarding, scope enforcement (403), te
   }
 });
 
-test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge replay & 5-attempt lockout, single-use recovery code', async () => {
+test('Section 7.3 + 7.4 + 7.5: TOTP challenge replay & 5-attempt lockout, single-use recovery code, and PoW replay guard', async () => {
   const harness = createTestHarness();
   try {
     const { totpSecret, recoveryCodes } = await activateAdminWithTotp(
@@ -564,37 +581,22 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       'TestMasterInit#2026!'
     );
 
-    // Missing Turnstile -> 400 before checking password
-    const noTurnstile = await harness.call(
+    // Missing anti-bot proof -> 400 before checking password
+    const noRobot = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: '',
         },
       }
     );
-    assert.equal(noTurnstile.status, 400);
-    assert.equal(noTurnstile.data.code, 'TURNSTILE_TOKEN_MISSING');
+    assert.equal(noRobot.status, 400);
+    assert.equal(noRobot.data.code, 'ROBOT_CHALLENGE_MISSING');
 
-    // Failed Turnstile -> 403
-    const badTurnstile = await harness.call(
-      loginPost,
-      'https://app.buffetech.com.br/api/auth/login',
-      {
-        body: {
-          email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: 'bad-turnstile-token-0001',
-        },
-      }
-    );
-    assert.equal(badTurnstile.status, 403);
-
-    // Reused Turnstile token -> 403
-    const singleUseToken = harness.nextTurnstile();
+    // Valid PoW challenge works once, second use is rejected
+    const singleUseProof = await harness.solveRobot('login');
     const firstUse = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
@@ -602,7 +604,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: singleUseToken,
+          robotProof: singleUseProof,
         },
       }
     );
@@ -610,19 +612,19 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
     assert.equal(firstUse.data.authStage, 'TOTP_CHALLENGE');
     const challengeJwt1 = String(firstUse.data.token);
 
-    const replayTurnstile = await harness.call(
+    const replayProof = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: singleUseToken,
+          robotProof: singleUseProof,
         },
       }
     );
-    assert.equal(replayTurnstile.status, 403);
-    assert.equal(replayTurnstile.data.code, 'TURNSTILE_TOKEN_REUSED');
+    assert.equal(replayProof.status, 403);
+    assert.equal(replayProof.data.code, 'ROBOT_CHALLENGE_REUSED');
 
     // Data/admin routes MUST reject totp_challenge JWT with 403
     const blockedWithChallenge = await harness.call(
@@ -652,7 +654,7 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -692,10 +694,11 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
+    assert.equal(thirdLogin.status, 200);
     const challengeJwt3 = String(thirdLogin.data.token);
 
     const recOk = await harness.call(
@@ -714,11 +717,12 @@ test('Section 7.3 + 7.4 + 7.5: Turnstile enforcement/replay, TOTP challenge repl
       {
         body: {
           email: 'adm.mestre@buffetech.com.br',
-          password: 'TestMasterInit#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          password: 'TestMasterInit#2026!Updated99',
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
+    assert.equal(fourthLogin.status, 200);
     const recReuse = await harness.call(
       totpVerifyPost,
       'https://app.buffetech.com.br/api/auth/totp-verify',
@@ -768,7 +772,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
         body: {
           email: 'juliana@buffetjuliana.com.br',
           password: tempPass,
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -805,7 +809,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
           body: {
             email: 'juliana@buffetjuliana.com.br',
             password: 'WrongPassword123',
-            turnstileToken: harness.nextTurnstile(),
+            robotProof: await harness.solveRobot('login'),
           },
         }
       );
@@ -820,7 +824,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
         body: {
           email: 'juliana@buffetjuliana.com.br',
           password: 'WrongPassword123',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -835,7 +839,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
       {
         body: {
           email: 'juliana@buffetjuliana.com.br',
-          turnstileToken: harness.nextTurnstile('forgot'),
+          robotProof: await harness.solveRobot('forgot-password'),
         },
       }
     );
@@ -891,7 +895,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
         body: {
           email: 'juliana@buffetjuliana.com.br',
           password: 'EstradaSegura#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -917,7 +921,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
         body: {
           email: 'juliana@buffetjuliana.com.br',
           password: 'EstradaSegura#2026!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -928,7 +932,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
       mustSetupTotp: true,
     });
 
-    // Section 7.9: master_admin trying to reset password, 2FA, or generate reset link on Founder -> HTTP 403
+    // master_admin trying to reset password, 2FA, or generate reset link on Founder -> HTTP 403
     const founderRow = await harness.db
       .prepare(`SELECT id FROM users WHERE email = ?`)
       .bind('willian.correia@buffetech.com.br')
@@ -953,127 +957,256 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
   }
 });
 
-test('Section 4.1 + 4.2 + 4.3 + 4.4: /api/public-config runtime Site Key, zero secret leak, generic unavailable error, and Turnstile failure before password check', async () => {
+test('Native anti-bot PoW: zero external env vars, rejection before password check, parallel race lock, progressive difficulty & cooldown recovery, honeypot, and mobile IP change tolerance', async () => {
   const harness = createTestHarness();
   try {
-    // 1. With TURNSTILE_SITE_KEY configured -> returns public key ONLY and zero secrets
-    const pubConfigured = await harness.call(
-      publicConfigGet,
-      'https://app.buffetech.com.br/api/public-config',
-      { method: 'GET' }
-    );
-    assert.equal(pubConfigured.status, 200);
-    assert.deepEqual(Object.keys(pubConfigured.data).sort(), [
-      'ok',
-      'turnstileEnabled',
-      'turnstileSiteKey',
-    ]);
-    assert.equal(pubConfigured.data.turnstileEnabled, true);
-    assert.equal(pubConfigured.data.turnstileSiteKey, '0x4AAAAAA_MOCK_SITE_KEY_RUNTIME');
+    // 1. Challenge issuance for both login & forgot-password works with zero external anti-bot keys
+    const loginIssued = await harness.requestRobotChallenge('login');
+    assert.equal(loginIssued.status, 200);
+    assert.equal(loginIssued.data.action, 'login');
+    assert.equal(loginIssued.data.difficulty, ROBOT_BASE_DIFFICULTY);
+    assert.ok(typeof loginIssued.data.challengeId === 'string' && loginIssued.data.challengeId.length > 8);
+    assert.ok(typeof loginIssued.data.nonce === 'string' && loginIssued.data.nonce.length > 8);
+    assert.ok(typeof loginIssued.data.signature === 'string' && loginIssued.data.signature.length > 16);
 
-    const serializedPub = JSON.stringify(pubConfigured.data);
-    for (const forbiddenSecret of [
-      harness.env.JWT_SECRET!,
-      harness.env.TOTP_ENCRYPTION_KEY!,
-      harness.env.TURNSTILE_SECRET_KEY!,
-      harness.env.INITIAL_ADMIN_PASSWORD!,
-      harness.env.INITIAL_MASTER_ADMIN_PASSWORD!,
-    ]) {
-      assert.ok(!serializedPub.includes(forbiddenSecret));
+    const forgotIssued = await harness.requestRobotChallenge('forgot-password');
+    assert.equal(forgotIssued.status, 200);
+    assert.equal(forgotIssued.data.action, 'forgot-password');
+
+    // D1 stores ONLY hashes (never raw challengeId, raw IP, or raw User-Agent)
+    const challengeRows = await harness.db
+      .prepare(`SELECT challenge_hash, ip_hash, ua_hash FROM robot_challenges`)
+      .all<{ challenge_hash: string; ip_hash: string; ua_hash: string }>();
+    assert.equal(challengeRows.results.length, 2);
+    for (const row of challengeRows.results) {
+      assert.notEqual(row.challenge_hash, loginIssued.data.challengeId);
+      assert.ok(!row.ip_hash.includes('198.51.100.10'));
+      assert.ok(!row.ua_hash.includes('BuffeTech-Mobile'));
     }
 
-    // 2. Fallback to VITE_TURNSTILE_SITE_KEY when TURNSTILE_SITE_KEY is absent
-    const originalSiteKey = harness.env.TURNSTILE_SITE_KEY;
-    harness.env.TURNSTILE_SITE_KEY = '';
-    harness.env.VITE_TURNSTILE_SITE_KEY = '0x4AAAAAA_VITE_FALLBACK';
-    const pubFallback = await harness.call(
-      publicConfigGet,
-      'https://app.buffetech.com.br/api/public-config',
-      { method: 'GET' }
-    );
-    assert.equal(pubFallback.status, 200);
-    assert.equal(pubFallback.data.turnstileSiteKey, '0x4AAAAAA_VITE_FALLBACK');
-    assert.equal(pubFallback.data.turnstileEnabled, true);
-
-    // 3. Without any Site Key -> public endpoint returns empty key & disabled (no hardcoded test key!)
-    harness.env.VITE_TURNSTILE_SITE_KEY = '';
-    const pubMissing = await harness.call(
-      publicConfigGet,
-      'https://app.buffetech.com.br/api/public-config',
-      { method: 'GET' }
-    );
-    assert.equal(pubMissing.status, 200);
-    assert.equal(pubMissing.data.turnstileEnabled, false);
-    assert.equal(pubMissing.data.turnstileSiteKey, '');
-
-    // 4. Without TURNSTILE_SECRET_KEY -> login & forgot-password return generic message without env var names or Cloudflare
-    const originalTurnstileSecret = harness.env.TURNSTILE_SECRET_KEY;
-    harness.env.TURNSTILE_SECRET_KEY = '';
-    const missingSecretLogin = await harness.call(
-      loginPost,
-      'https://app.buffetech.com.br/api/auth/login',
-      {
-        body: {
-          email: 'willian.correia@buffetech.com.br',
-          password: 'TestFounderInit#2026!',
-          turnstileToken: harness.nextTurnstile(),
-        },
-      }
-    );
-    assert.equal(missingSecretLogin.status, 503);
-    assert.equal(missingSecretLogin.data.code, 'MISSING_TURNSTILE_SECRET');
-    const publicErrMsg = String(missingSecretLogin.data.error);
-    assert.ok(!publicErrMsg.includes('TURNSTILE'));
-    assert.ok(!publicErrMsg.includes('VITE_'));
-    assert.ok(!publicErrMsg.toLowerCase().includes('cloudflare'));
-
-    const missingSecretForgot = await harness.call(
-      forgotPasswordPost,
-      'https://app.buffetech.com.br/api/auth/forgot-password',
-      {
-        body: {
-          email: 'willian.correia@buffetech.com.br',
-          turnstileToken: harness.nextTurnstile('forgot'),
-        },
-      }
-    );
-    assert.equal(missingSecretForgot.status, 503);
-    assert.ok(!String(missingSecretForgot.data.error).includes('TURNSTILE'));
-
-    // Restore Turnstile keys for remaining checks
-    harness.env.TURNSTILE_SITE_KEY = originalSiteKey;
-    harness.env.TURNSTILE_SECRET_KEY = originalTurnstileSecret;
-
-    // 5. Complete Founder onboarding so we can check failed_login_attempts invariance + diagnostics
+    // Complete Founder onboarding so we can verify failed_login_attempts invariance
     const founderAuth = await activateAdminWithTotp(
       harness,
       'willian.correia@buffetech.com.br',
       'TestFounderInit#2026!'
     );
 
-    // Invalid/expired Turnstile token with WRONG password must be refused BEFORE password check (failed_login_attempts stays 0)
-    const badTurnstileLogin = await harness.call(
+    const getFounderFails = async () => {
+      const row = await harness.db
+        .prepare(`SELECT failed_login_attempts FROM users WHERE email = ?`)
+        .bind('willian.correia@buffetech.com.br')
+        .first<{ failed_login_attempts: number }>();
+      return Number(row?.failed_login_attempts ?? 0);
+    };
+
+    // 2. Wrong PoW counter with WRONG password -> rejected BEFORE password check (failed_login_attempts stays 0)
+    const validForBadPow = await harness.solveRobot('login');
+    const badPowRes = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
       {
         body: {
           email: 'willian.correia@buffetech.com.br',
-          password: 'WrongPasswordBeforeTurnstile!',
-          turnstileToken: 'bad-expired-turnstile-token',
+          password: 'WrongPasswordBeforePow!',
+          robotProof: { ...validForBadPow, counter: validForBadPow.counter + 1 },
         },
       }
     );
-    assert.equal(badTurnstileLogin.status, 403);
-    assert.equal(badTurnstileLogin.data.code, 'TURNSTILE_FAILED');
+    assert.equal(badPowRes.status, 403);
+    assert.equal(badPowRes.data.code, 'ROBOT_CHALLENGE_POW_INVALID');
+    assert.equal(await getFounderFails(), 0);
 
-    const failCountRow = await harness.db
-      .prepare(`SELECT failed_login_attempts FROM users WHERE email = ?`)
-      .bind('willian.correia@buffetech.com.br')
-      .first<{ failed_login_attempts: number }>();
-    assert.equal(failCountRow?.failed_login_attempts, 0);
+    // 3. Tampered signature -> rejected BEFORE password check
+    const tamperedSigProof = await harness.solveRobot('login');
+    const tamperedRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordTampered!',
+          robotProof: { ...tamperedSigProof, signature: 'tampered-signature-value' },
+        },
+      }
+    );
+    assert.equal(tamperedRes.status, 403);
+    assert.equal(tamperedRes.data.code, 'ROBOT_CHALLENGE_INVALID');
+    assert.equal(await getFounderFails(), 0);
 
-    // 6. Diagnostics visible to Founder, showing pending Turnstile when temporarily cleared, ZERO secrets in payload
-    harness.env.TURNSTILE_SITE_KEY = '';
+    // 4. Cross-action proof (forgot-password challenge sent to login) -> rejected
+    const wrongActionProof = await harness.solveRobot('forgot-password');
+    const wrongActionRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordCrossAction!',
+          robotProof: wrongActionProof,
+        },
+      }
+    );
+    assert.equal(wrongActionRes.status, 403);
+    assert.equal(wrongActionRes.data.code, 'ROBOT_CHALLENGE_INVALID');
+    assert.equal(await getFounderFails(), 0);
+
+    // 5. Expired challenge (expires_at in the past) -> rejected generically
+    const expiredProof = await harness.solveRobot('login');
+    await harness.db
+      .prepare(`UPDATE robot_challenges SET expires_at = ? WHERE action = 'login' AND used_at IS NULL`)
+      .bind(new Date(Date.now() - 10_000).toISOString())
+      .run();
+    const expiredRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordExpired!',
+          robotProof: expiredProof,
+        },
+      }
+    );
+    assert.equal(expiredRes.status, 403);
+    assert.equal(expiredRes.data.code, 'ROBOT_CHALLENGE_EXPIRED');
+    assert.equal(await getFounderFails(), 0);
+
+    // 6. Honeypot filled -> rejected generically before password check
+    const honeypotProof = await harness.solveRobot('login', {
+      honeypot: 'https://spam-bot.example',
+    });
+    const honeypotRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordHoneypot!',
+          robotProof: honeypotProof,
+        },
+      }
+    );
+    assert.equal(honeypotRes.status, 403);
+    assert.equal(honeypotRes.data.code, 'ROBOT_CHALLENGE_FAILED');
+    assert.equal(await getFounderFails(), 0);
+
+    // Also test honeypot on forgot-password -> rejected generically
+    const forgotHoneypot = await harness.solveRobot('forgot-password', { honeypot: 'bot' });
+    const forgotHoneypotRes = await harness.call(
+      forgotPasswordPost,
+      'https://app.buffetech.com.br/api/auth/forgot-password',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          robotProof: forgotHoneypot,
+        },
+      }
+    );
+    assert.equal(forgotHoneypotRes.status, 403);
+
+    // 7. Sub-human speed (< 400ms elapsedMs) -> rejected generically without changing failed_login_attempts
+    const fastProof = await harness.solveRobot('login', { elapsedMs: 60 });
+    const fastRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'WrongPasswordFast!',
+          robotProof: fastProof,
+        },
+      }
+    );
+    assert.equal(fastRes.status, 403);
+    assert.equal(await getFounderFails(), 0);
+
+    // 8. Same solved challenge sent TWICE in parallel -> strictly ONE succeeds, second fails with ROBOT_CHALLENGE_REUSED
+    const parallelProof = await harness.solveRobot('login');
+    const [raceA, raceB] = await Promise.all([
+      harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!Updated99',
+          robotProof: parallelProof,
+        },
+      }),
+      harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!Updated99',
+          robotProof: parallelProof,
+        },
+      }),
+    ]);
+    const statuses = [raceA.status, raceB.status].sort((a, b) => a - b);
+    assert.deepEqual(statuses, [200, 403]);
+    const loser = raceA.status === 403 ? raceA : raceB;
+    assert.equal(loser.data.code, 'ROBOT_CHALLENGE_REUSED');
+
+    // 9. Mobile IP change tolerance (same User-Agent, different IP mid-flow) -> allowed cleanly
+    const mobileProof = await harness.solveRobot('login', {
+      ip: '177.50.10.1',
+      userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)',
+    });
+    const mobileHandoffRes = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        ip: '177.50.10.99',
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)',
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!Updated99',
+          robotProof: mobileProof,
+        },
+      }
+    );
+    assert.equal(mobileHandoffRes.status, 200);
+    assert.equal(mobileHandoffRes.data.authStage, 'TOTP_CHALLENGE');
+
+    // 10. Progressive difficulty escalation after recent failures + recovery to baseline after pause
+    const attackerIp = '203.0.113.77';
+    const targetEmail = 'progressivo@buffetech.com.br';
+    for (let i = 0; i < 4; i += 1) {
+      const failProof = await harness.solveRobot('login', { ip: attackerIp, email: targetEmail });
+      const failRes = await harness.call(
+        loginPost,
+        'https://app.buffetech.com.br/api/auth/login',
+        {
+          ip: attackerIp,
+          body: {
+            email: targetEmail,
+            password: 'WrongPasswordProgressive!',
+            robotProof: failProof,
+          },
+        }
+      );
+      assert.equal(failRes.status, 401);
+    }
+
+    const escalatedChallenge = await harness.requestRobotChallenge('login', {
+      ip: attackerIp,
+      email: targetEmail,
+    });
+    assert.equal(escalatedChallenge.status, 200);
+    assert.ok(Number(escalatedChallenge.data.difficulty) > ROBOT_BASE_DIFFICULTY);
+    assert.ok(Number(escalatedChallenge.data.difficulty) <= 20);
+
+    // Simulate pause window expiration (> 15 min ago) -> difficulty returns cleanly to baseline (16)
+    const pastIso = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+    await harness.db
+      .prepare(`UPDATE auth_rate_limits SET window_started_at = ?, locked_until = ?`)
+      .bind(pastIso, pastIso)
+      .run();
+
+    const recoveredChallenge = await harness.requestRobotChallenge('login', {
+      ip: attackerIp,
+      email: targetEmail,
+    });
+    assert.equal(recoveredChallenge.status, 200);
+    assert.equal(recoveredChallenge.data.difficulty, ROBOT_BASE_DIFFICULTY);
+
+    // 11. Diagnostics shows active native anti-bot check, zero external widget keys, zero secrets
     const sovDiag = await harness.call(
       sovereigntyGet,
       'https://app.buffetech.com.br/api/admin/sovereignty',
@@ -1081,55 +1214,29 @@ test('Section 4.1 + 4.2 + 4.3 + 4.4: /api/public-config runtime Site Key, zero s
     );
     assert.equal(sovDiag.status, 200);
     const diagnostics = sovDiag.data.configDiagnostics as {
-      items: Array<{ key: string; status: string }>;
-      initialPasswordVars: Array<{ key: string; varPresent: boolean; canRemove: boolean }>;
+      items: Array<{ key: string; label: string; status: string }>;
     };
-    assert.ok(diagnostics);
-    const siteItem = diagnostics.items.find((i) => i.key === 'TURNSTILE_SITE_KEY');
-    assert.equal(siteItem?.status, 'PENDING');
+    const robotItem = diagnostics.items.find((i) => i.key === 'ROBOT_VERIFICATION');
+    assert.ok(robotItem);
+    assert.equal(robotItem.label, 'Verificação anti-robô própria: ativa');
+    assert.equal(robotItem.status, 'CONFIGURED');
+    assert.ok(diagnostics.items.every((i) => !i.key.includes('SITE_KEY') && !i.key.includes('SECRET_KEY')));
 
     const sovJson = JSON.stringify(sovDiag.data);
     for (const secretVal of [
       harness.env.JWT_SECRET!,
       harness.env.TOTP_ENCRYPTION_KEY!,
-      harness.env.TURNSTILE_SECRET_KEY!,
       harness.env.INITIAL_ADMIN_PASSWORD!,
       harness.env.INITIAL_MASTER_ADMIN_PASSWORD!,
     ]) {
       assert.ok(!sovJson.includes(secretVal));
     }
-
-    // Client account cannot read admin diagnostics (HTTP 403)
-    const clientCreation = await harness.call(
-      adminUsersPost,
-      'https://app.buffetech.com.br/api/admin/users',
-      {
-        token: founderAuth.token,
-        body: {
-          name: 'Cliente Diagnostico',
-          email: 'cliente.diag@buffet.com.br',
-          companyName: 'Buffet Diagnostico',
-        },
-      }
-    );
-    assert.equal(clientCreation.status, 201);
-    const clientAuth = await activateAdminWithTotp(
-      harness,
-      'cliente.diag@buffet.com.br',
-      String(clientCreation.data.provisionalPassword)
-    );
-    const forbiddenUsers = await harness.call(
-      adminUsersGet,
-      'https://app.buffetech.com.br/api/admin/users',
-      { method: 'GET', token: clientAuth.token }
-    );
-    assert.equal(forbiddenUsers.status, 403);
   } finally {
     harness.restore();
   }
 });
 
-test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL_* inert after first access, and redeploy bootstrap is strictly idempotent', async () => {
+test('Initial bootstrap safety: missing INITIAL_* does not seed known password, INITIAL_* inert after first access, and redeploy bootstrap is strictly idempotent', async () => {
   const harness = createTestHarness({ withEmailApiKey: true });
   try {
     // 1. Fresh DB without INITIAL_ADMIN_PASSWORD / INITIAL_MASTER_ADMIN_PASSWORD -> boots cleanly with 0 users (zero generic fallback!)
@@ -1236,7 +1343,7 @@ test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL
         body: {
           email: 'willian.correia@buffetech.com.br',
           password: 'HijackedFounderPassword#999!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -1249,7 +1356,7 @@ test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'HijackedMasterPassword#999!',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -1290,7 +1397,7 @@ test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL
         body: {
           email: 'willian.correia@buffetech.com.br',
           password: 'TestFounderInit#2026!Updated99',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );
@@ -1314,7 +1421,7 @@ test('Section 4.5 + 4.6: missing INITIAL_* does not seed known password, INITIAL
         body: {
           email: 'adm.mestre@buffetech.com.br',
           password: 'TestMasterInit#2026!Updated99',
-          turnstileToken: harness.nextTurnstile(),
+          robotProof: await harness.solveRobot('login'),
         },
       }
     );

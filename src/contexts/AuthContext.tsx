@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useState } fr
 import type {
   AuthStage,
   PendingAuthSteps,
+  RobotProofSubmission,
   TotpSetupPayload,
   User,
 } from '../types';
@@ -18,7 +19,7 @@ interface AuthContextValue {
   login: (
     email: string,
     password: string,
-    turnstileToken: string
+    robotProof: RobotProofSubmission
   ) => Promise<{
     authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
     pendingSteps?: PendingAuthSteps;
@@ -85,8 +86,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const login = useCallback(
-    async (email: string, password: string, turnstileToken: string) => {
-      const result = await storageService.authenticate(email, password, turnstileToken);
+    async (email: string, password: string, robotProof: RobotProofSubmission) => {
+      const result = await storageService.authenticate(email, password, robotProof);
       setPendingRecoveryCodes([]);
       setRecoveryWarning(null);
       setAuthStage(result.authStage);

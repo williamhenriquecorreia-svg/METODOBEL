@@ -1,12 +1,12 @@
 import { USER_AUTH_SELECT_COLUMNS, type AuthUserRow } from '../_lib/auth-helpers';
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import { generateSecureToken, getClientIp, sha256Hex } from '../_lib/crypto';
+import { verifyRobotChallengeProof } from '../_lib/robotChallenge';
 import {
   checkRateLimitStatus,
   recordRateLimitAttempt,
   resolvePublicAppOrigin,
   sendTransactionalResetEmail,
-  verifyTurnstileToken,
 } from '../_lib/totp';
 import {
   errorJsonResponse,
@@ -32,7 +32,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 
 /**
  * POST /api/auth/forgot-password
- * Public endpoint requiring valid Cloudflare Turnstile (`forgot_password` action).
+ * Public endpoint requiring valid native anti-bot Proof-of-Work (`forgot-password` action).
  * Throttles reset emails to max 1 every 15 minutes per account and always returns
  * the same generic response whether the email exists or not.
  */
@@ -56,27 +56,26 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  let body: { email?: unknown; turnstileToken?: unknown };
+  let body: { email?: unknown; robotProof?: unknown };
   try {
-    body = (await request.json()) as { email?: unknown; turnstileToken?: unknown };
+    body = (await request.json()) as { email?: unknown; robotProof?: unknown };
   } catch {
     return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
-  const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken : '';
-  const turnstileCheck = await verifyTurnstileToken(
+  const robotCheck = await verifyRobotChallengeProof(
     request,
     env,
     dbCheck.db,
-    turnstileToken,
-    'forgot_password',
+    body.robotProof,
+    'forgot-password',
     clientIp
   );
-  if (!turnstileCheck.ok) {
+  if (!robotCheck.ok) {
     return errorJsonResponse(
-      turnstileCheck.error,
-      turnstileCheck.code,
-      turnstileCheck.status,
+      robotCheck.error,
+      robotCheck.code,
+      robotCheck.status,
       request,
       env
     );

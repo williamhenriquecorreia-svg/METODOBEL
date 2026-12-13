@@ -43,9 +43,6 @@ export interface Env {
   PLATFORM_SPLIT_WALLET_ID?: string;
   INITIAL_ADMIN_PASSWORD?: string;
   INITIAL_MASTER_ADMIN_PASSWORD?: string;
-  TURNSTILE_SITE_KEY?: string;
-  VITE_TURNSTILE_SITE_KEY?: string;
-  TURNSTILE_SECRET_KEY?: string;
   TOTP_ENCRYPTION_KEY?: string;
   EMAIL_API_KEY?: string;
   EMAIL_PROVIDER?: string;

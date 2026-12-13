@@ -20,6 +20,7 @@ import {
   type MentorshipTrackModule,
   type NotificationItem,
   type PendingAuthSteps,
+  type RobotProofSubmission,
   type SoberaniaSnapshot,
   type SubscriptionState,
   type TotpSetupPayload,
@@ -675,14 +676,14 @@ export const storageService = {
   async authenticate(
     email: string,
     password: string,
-    turnstileToken: string
+    robotProof: RobotProofSubmission
   ): Promise<{
     authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
     pendingSteps?: PendingAuthSteps;
     user?: User;
   }> {
     if (isCloudflareApiConfigured()) {
-      const res = await apiClient.login(email, password, turnstileToken);
+      const res = await apiClient.login(email, password, robotProof);
       const normalized = res.user
         ? {
             ...res.user,
@@ -697,7 +698,13 @@ export const storageService = {
     }
 
     await delay(100);
-    if (!turnstileToken || turnstileToken.trim().length < 10) {
+    if (
+      !robotProof ||
+      !robotProof.challengeId ||
+      !robotProof.nonce ||
+      typeof robotProof.counter !== 'number' ||
+      (typeof robotProof.honeypot === 'string' && robotProof.honeypot.trim().length > 0)
+    ) {
       throw new Error('Conclua a verificação anti-robô ("Não sou um robô") para continuar.');
     }
 
@@ -1160,14 +1167,20 @@ export const storageService = {
     return codes;
   },
 
-  async forgotPassword(email: string, turnstileToken: string): Promise<string> {
+  async forgotPassword(email: string, robotProof: RobotProofSubmission): Promise<string> {
     if (isCloudflareApiConfigured()) {
-      const res = await apiClient.forgotPassword(email, turnstileToken);
+      const res = await apiClient.forgotPassword(email, robotProof);
       return res.message;
     }
 
     await delay(80);
-    if (!turnstileToken || turnstileToken.trim().length < 10) {
+    if (
+      !robotProof ||
+      !robotProof.challengeId ||
+      !robotProof.nonce ||
+      typeof robotProof.counter !== 'number' ||
+      (typeof robotProof.honeypot === 'string' && robotProof.honeypot.trim().length > 0)
+    ) {
       throw new Error('Conclua a verificação anti-robô ("Não sou um robô") para continuar.');
     }
 

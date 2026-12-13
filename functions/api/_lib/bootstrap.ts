@@ -411,11 +411,18 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
 
-  `CREATE TABLE IF NOT EXISTS used_turnstile_tokens (
-    token_hash TEXT PRIMARY KEY,
+  `CREATE TABLE IF NOT EXISTS robot_challenges (
+    challenge_hash TEXT PRIMARY KEY,
+    action TEXT NOT NULL,
+    difficulty INTEGER NOT NULL,
     expires_at TEXT NOT NULL,
+    ip_hash TEXT NOT NULL,
+    ua_hash TEXT NOT NULL,
+    used_at TEXT,
+    issued_at_ms INTEGER NOT NULL,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
   )`,
+  `CREATE INDEX IF NOT EXISTS idx_robot_challenges_expires ON robot_challenges (expires_at)`,
 
   `CREATE TABLE IF NOT EXISTS email_delivery_queue (
     id TEXT PRIMARY KEY,

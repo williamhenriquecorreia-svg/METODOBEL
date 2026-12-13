@@ -91,15 +91,32 @@ export interface EmailDeliveryStatusSummary {
   recentEvents: EmailDeliveryEvent[];
 }
 
-export interface PublicRuntimeConfig {
-  turnstileSiteKey: string;
-  turnstileEnabled: boolean;
+export type RobotChallengeAction = 'login' | 'forgot-password';
+
+export interface RobotChallengeEnvelope {
+  challengeId: string;
+  nonce: string;
+  action: RobotChallengeAction;
+  difficulty: number;
+  expiresAt: string;
+  expiresInSeconds: number;
+  signature: string;
+}
+
+export interface RobotProofSubmission {
+  challengeId: string;
+  nonce: string;
+  difficulty: number;
+  expiresAt: string;
+  signature: string;
+  counter: number;
+  honeypot?: string;
+  elapsedMs?: number;
 }
 
 export interface ConfigDiagnosticItem {
   key:
-    | 'TURNSTILE_SITE_KEY'
-    | 'TURNSTILE_SECRET_KEY'
+    | 'ROBOT_VERIFICATION'
     | 'JWT_SECRET'
     | 'TOTP_ENCRYPTION_KEY'
     | 'EMAIL_PROVIDER'

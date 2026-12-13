@@ -404,7 +404,7 @@ CREATE TABLE IF NOT EXISTS totp_challenges (
 CREATE INDEX IF NOT EXISTS idx_totp_challenges_user ON totp_challenges (user_id);
 
 -- -----------------------------------------------------------------------------
--- 16. Rate Limiting & Single-Use Turnstile Guard
+-- 16. Rate Limiting & Native Anti-Bot Challenge Guard
 -- -----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS auth_rate_limits (
   bucket_key TEXT PRIMARY KEY,
@@ -414,11 +414,19 @@ CREATE TABLE IF NOT EXISTS auth_rate_limits (
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
-CREATE TABLE IF NOT EXISTS used_turnstile_tokens (
-  token_hash TEXT PRIMARY KEY,
+CREATE TABLE IF NOT EXISTS robot_challenges (
+  challenge_hash TEXT PRIMARY KEY,
+  action TEXT NOT NULL,
+  difficulty INTEGER NOT NULL,
   expires_at TEXT NOT NULL,
+  ip_hash TEXT NOT NULL,
+  ua_hash TEXT NOT NULL,
+  used_at TEXT,
+  issued_at_ms INTEGER NOT NULL,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
+
+CREATE INDEX IF NOT EXISTS idx_robot_challenges_expires ON robot_challenges (expires_at);
 
 -- -----------------------------------------------------------------------------
 -- 17. Email Delivery Status Log (Never stores raw secrets/tokens/passwords)

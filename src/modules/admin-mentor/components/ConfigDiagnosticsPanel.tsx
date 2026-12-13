@@ -106,9 +106,11 @@ export function ConfigDiagnosticsPanel({ diagnostics }: ConfigDiagnosticsPanelPr
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <p className="font-mono text-xs font-semibold text-slate-900 break-all">
-                      {item.key}
+                      {item.key === 'ROBOT_VERIFICATION' ? item.label : item.key}
                     </p>
-                    <p className="text-xs text-slate-500 mt-0.5">{item.label}</p>
+                    {item.key !== 'ROBOT_VERIFICATION' && (
+                      <p className="text-xs text-slate-500 mt-0.5">{item.label}</p>
+                    )}
                   </div>
                   <StatusBadge
                     label={isConfigured ? 'Configurado' : 'Pendente'}

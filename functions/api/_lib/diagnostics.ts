@@ -2,8 +2,7 @@ import { DEFAULT_MASTER_ADMIN_EMAIL, FOUNDER_EMAIL, type D1Database, type Env } 
 
 export interface ConfigDiagnosticItem {
   key:
-    | 'TURNSTILE_SITE_KEY'
-    | 'TURNSTILE_SECRET_KEY'
+    | 'ROBOT_VERIFICATION'
     | 'JWT_SECRET'
     | 'TOTP_ENCRYPTION_KEY'
     | 'EMAIL_PROVIDER'
@@ -53,35 +52,24 @@ export async function buildAdminConfigDiagnostics(
   db: D1Database,
   env: Env
 ): Promise<AdminConfigDiagnostics> {
-  const turnstileSiteConfigured =
-    hasEnvValue(env?.TURNSTILE_SITE_KEY) || hasEnvValue(env?.VITE_TURNSTILE_SITE_KEY);
+  const jwtConfigured = hasEnvValue(env?.JWT_SECRET, 32);
 
   const items: ConfigDiagnosticItem[] = [
     {
-      key: 'TURNSTILE_SITE_KEY',
-      label: 'Chave Pública Anti-Robô (Turnstile Site Key)',
+      key: 'ROBOT_VERIFICATION',
+      label: 'Verificação anti-robô própria: ativa',
       category: 'SEGURANCA',
-      status: turnstileSiteConfigured ? 'CONFIGURED' : 'PENDING',
+      status: hasEnvValue(env?.JWT_SECRET, 16) ? 'CONFIGURED' : 'PENDING',
       required: true,
-      cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
+      cloudflarePath: 'Integrada automaticamente na plataforma',
       instruction:
-        'Crie primeiro o widget Turnstile no painel da Cloudflare vinculado aos domínios metodobel.pages.dev e app.buffetech.com.br. Depois adicione a variável TURNSTILE_SITE_KEY (Text) com a Site Key gerada e faça um novo deploy.',
-    },
-    {
-      key: 'TURNSTILE_SECRET_KEY',
-      label: 'Chave Secreta Anti-Robô (Turnstile Secret Key)',
-      category: 'SEGURANCA',
-      status: hasEnvValue(env?.TURNSTILE_SECRET_KEY) ? 'CONFIGURED' : 'PENDING',
-      required: true,
-      cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
-      instruction:
-        'Adicione o secret TURNSTILE_SECRET_KEY (Encrypt / Secret) com a Secret Key do mesmo widget Turnstile e faça um novo deploy.',
+        'A verificação anti-robô própria funciona nativamente sem widget externo, bastando que JWT_SECRET esteja configurado.',
     },
     {
       key: 'JWT_SECRET',
       label: 'Chave de Assinatura de Sessões (JWT)',
       category: 'SEGURANCA',
-      status: hasEnvValue(env?.JWT_SECRET, 32) ? 'CONFIGURED' : 'PENDING',
+      status: jwtConfigured ? 'CONFIGURED' : 'PENDING',
       required: true,
       cloudflarePath: 'Workers & Pages → projeto BuffeTech → Settings → Variables and Secrets → Production',
       instruction:

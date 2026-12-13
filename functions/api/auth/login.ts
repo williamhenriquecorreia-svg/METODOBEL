@@ -14,13 +14,13 @@ import {
   signJwt,
   verifyPassword,
 } from '../_lib/crypto';
+import { verifyRobotChallengeProof } from '../_lib/robotChallenge';
 import {
   checkRateLimitStatus,
   clearRateLimit,
   recordRateLimitAttempt,
   resolvePublicAppOrigin,
   sendTransactionalResetEmail,
-  verifyTurnstileToken,
 } from '../_lib/totp';
 import {
   errorJsonResponse,
@@ -115,7 +115,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 /**
  * POST /api/auth/login
  * 1. Rate limit by IP.
- * 2. Mandatory Cloudflare Turnstile anti-bot verification BEFORE checking password.
+ * 2. Mandatory native anti-bot Proof-of-Work verification BEFORE checking password.
  * 3. PBKDF2 password verification with constant-time dummy hash for unknown accounts.
  * 4. Account lockout (15m) + single-use 30m email reset link after 3 consecutive failures.
  * 5. Never returns `full` session here: returns either `onboarding` (15m) or `totp_challenge` (5m).
@@ -152,31 +152,30 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  let body: { email?: unknown; password?: unknown; turnstileToken?: unknown };
+  let body: { email?: unknown; password?: unknown; robotProof?: unknown };
   try {
     body = (await request.json()) as {
       email?: unknown;
       password?: unknown;
-      turnstileToken?: unknown;
+      robotProof?: unknown;
     };
   } catch {
     return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
-  const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken : '';
-  const turnstileCheck = await verifyTurnstileToken(
+  const robotCheck = await verifyRobotChallengeProof(
     request,
     env,
     dbCheck.db,
-    turnstileToken,
+    body.robotProof,
     'login',
     clientIp
   );
-  if (!turnstileCheck.ok) {
+  if (!robotCheck.ok) {
     return errorJsonResponse(
-      turnstileCheck.error,
-      turnstileCheck.code,
-      turnstileCheck.status,
+      robotCheck.error,
+      robotCheck.code,
+      robotCheck.status,
       request,
       env
     );
@@ -188,6 +187,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   if (!email || !password || email.length > 254 || password.length > 256) {
     return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
   }
+
+  const acctBucket = `login_acct_fail:${await sha256Hex(email)}`;
 
   const user = await dbCheck.db
     .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE email = ? LIMIT 1`)
@@ -201,6 +202,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ipBucket,
       IP_RATE_MAX_ATTEMPTS,
       IP_RATE_WINDOW_MS,
+      LOCKOUT_DURATION_MS
+    );
+    await recordRateLimitAttempt(
+      dbCheck.db,
+      acctBucket,
+      3,
+      LOCKOUT_DURATION_MS,
       LOCKOUT_DURATION_MS
     );
     return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
@@ -233,6 +241,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ipBucket,
       IP_RATE_MAX_ATTEMPTS,
       IP_RATE_WINDOW_MS,
+      LOCKOUT_DURATION_MS
+    );
+    await recordRateLimitAttempt(
+      dbCheck.db,
+      acctBucket,
+      3,
+      LOCKOUT_DURATION_MS,
       LOCKOUT_DURATION_MS
     );
 
@@ -398,6 +413,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .run();
   }
   await clearRateLimit(dbCheck.db, ipBucket);
+  await clearRateLimit(dbCheck.db, acctBucket);
 
   const appRole = normalizeUserRole(user.role, user.email);
   const mustChangePassword = Number(user.must_change_password) === 1;
