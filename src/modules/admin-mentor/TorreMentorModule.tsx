@@ -14,6 +14,7 @@ import {
   MailWarning,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShieldOff,
@@ -45,11 +46,12 @@ import {
 import { formatCurrencyBRL } from '../../utils/formatters';
 import { type ValidationErrors, validateMentorInviteForm } from '../../utils/validation';
 import { ConfigDiagnosticsPanel } from './components/ConfigDiagnosticsPanel';
+import { EmpresasExcluidasTab } from './components/EmpresasExcluidasTab';
 import { GestorMentoriaTab } from './components/GestorMentoriaTab';
 import { SoberaniaFundadorTab } from './components/SoberaniaFundadorTab';
 import { type PlatformFinanceSnapshot, VisaoExecutivaTab } from './components/VisaoExecutivaTab';
 
-type MentorTabId = 'executiva' | 'assinantes' | 'conteudo' | 'soberania';
+type MentorTabId = 'executiva' | 'assinantes' | 'conteudo' | 'excluidas' | 'soberania';
 
 const ADDON_SHORT_LABELS: Record<AddonModuleId, string> = {
   financeiro: 'Fin',
@@ -435,6 +437,11 @@ export function TorreMentorModule() {
                 label: `Gestor da Mentoria ${BRAND_CONFIG.shortName}`,
                 icon: BookOpen,
               },
+              {
+                id: 'excluidas' as const,
+                label: 'Empresas Excluídas (30d)',
+                icon: RotateCcw,
+              },
               ...(isFounder
                 ? [
                     {
@@ -475,6 +482,8 @@ export function TorreMentorModule() {
 
       {activeTab === 'soberania' && isFounder ? (
         <SoberaniaFundadorTab />
+      ) : activeTab === 'excluidas' ? (
+        <EmpresasExcluidasTab />
       ) : loading ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-4">
           {[1, 2, 3].map((row) => (

@@ -114,6 +114,12 @@ function getAuditActionMeta(action: string): {
       return { label: 'Códigos Regenerados', tone: 'neutral' };
     case 'WEBHOOK_PROVISION_USER':
       return { label: 'Provisionamento Webhook', tone: 'success' };
+    case 'COMPANY_SOFT_DELETED':
+      return { label: 'Empresa Excluída (30d)', tone: 'danger' };
+    case 'COMPANY_RESTORED':
+      return { label: 'Empresa Restaurada', tone: 'success' };
+    case 'COMPANY_PURGED':
+      return { label: 'Expurgo Pós-30 Dias', tone: 'warning' };
     default:
       return { label: action, tone: 'neutral' };
   }

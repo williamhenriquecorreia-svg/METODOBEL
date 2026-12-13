@@ -1,6 +1,12 @@
 import type {
   AddonModuleId,
   AdminConfigDiagnostics,
+  Company,
+  CompanyDeletionBlocker,
+  CompanyDeletionPreview,
+  CompanyLinkCounts,
+  DeleteCompanyConfirmPayload,
+  DeletedCompanyAdminRecord,
   EmailDeliveryStatusSummary,
   PendingAuthSteps,
   RobotChallengeAction,
@@ -85,12 +91,21 @@ export function buildApiEndpointUrl(path: string, baseUrl: string = API_BASE_URL
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code?: string;
+  readonly blockers?: CompanyDeletionBlocker[];
+  readonly counts?: CompanyLinkCounts;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    details?: { blockers?: CompanyDeletionBlocker[]; counts?: CompanyLinkCounts }
+  ) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
     this.code = code;
+    this.blockers = details?.blockers;
+    this.counts = details?.counts;
   }
 }
 
@@ -162,7 +177,22 @@ export async function apiRequest<T>(
       typeof (parsed as { code?: unknown }).code === 'string'
         ? (parsed as { code: string }).code
         : undefined;
-    throw new ApiClientError(serverMessage, response.status, serverCode);
+    const blockers =
+      parsed &&
+      typeof parsed === 'object' &&
+      'blockers' in parsed &&
+      Array.isArray((parsed as { blockers?: unknown }).blockers)
+        ? ((parsed as { blockers: CompanyDeletionBlocker[] }).blockers)
+        : undefined;
+    const counts =
+      parsed &&
+      typeof parsed === 'object' &&
+      'counts' in parsed &&
+      typeof (parsed as { counts?: unknown }).counts === 'object' &&
+      (parsed as { counts?: unknown }).counts !== null
+        ? ((parsed as { counts: CompanyLinkCounts }).counts)
+        : undefined;
+    throw new ApiClientError(serverMessage, response.status, serverCode, { blockers, counts });
   }
 
   return parsed as T;
@@ -632,6 +662,99 @@ export const apiClient = {
       method: 'POST',
       body: payload,
       headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
+  },
+
+  async listCompanies(): Promise<Company[]> {
+    const res = await apiRequest<{ ok: boolean; companies: Company[] }>('/companies', {
+      method: 'GET',
+    });
+    return res.companies || [];
+  },
+
+  async createCompany(
+    payload: Omit<Company, 'id' | 'ownerUserId' | 'createdAt' | 'updatedAt' | 'active'>
+  ): Promise<Company> {
+    const res = await apiRequest<{ ok: boolean; company: Company }>('/companies', {
+      method: 'POST',
+      body: payload,
+    });
+    return res.company;
+  },
+
+  async updateCompany(
+    companyId: string,
+    updates: Partial<Omit<Company, 'id' | 'ownerUserId' | 'createdAt'>>
+  ): Promise<Company> {
+    const res = await apiRequest<{ ok: boolean; company: Company }>(
+      `/companies/${encodeURIComponent(companyId)}`,
+      {
+        method: 'PATCH',
+        body: updates,
+      }
+    );
+    return res.company;
+  },
+
+  async getCompanyDeletionPreview(companyId: string): Promise<CompanyDeletionPreview> {
+    const res = await apiRequest<{ ok: boolean; preview: CompanyDeletionPreview }>(
+      `/companies/${encodeURIComponent(companyId)}/deletion-preview`,
+      { method: 'GET' }
+    );
+    return res.preview;
+  },
+
+  async deleteCompanyWithConfirmation(
+    companyId: string,
+    payload: DeleteCompanyConfirmPayload
+  ): Promise<{
+    ok: boolean;
+    alreadyDeleted: boolean;
+    companyId: string;
+    displayName?: string;
+    deletedAt?: string;
+    purgeAfter?: string;
+    message: string;
+  }> {
+    return apiRequest(`/companies/${encodeURIComponent(companyId)}`, {
+      method: 'DELETE',
+      body: payload,
+    });
+  },
+
+  async listAdminDeletedCompanies(): Promise<{
+    deletedCompanies: DeletedCompanyAdminRecord[];
+    autoPurgedCount: number;
+  }> {
+    const res = await apiRequest<{
+      ok: boolean;
+      deletedCompanies: DeletedCompanyAdminRecord[];
+      autoPurgedCount?: number;
+    }>('/admin/deleted-companies', { method: 'GET' });
+    return {
+      deletedCompanies: res.deletedCompanies || [],
+      autoPurgedCount: Number(res.autoPurgedCount ?? 0),
+    };
+  },
+
+  async restoreAdminDeletedCompany(companyId: string): Promise<{
+    alreadyActive: boolean;
+    company: Company;
+    message: string;
+  }> {
+    return apiRequest(`/admin/deleted-companies/${encodeURIComponent(companyId)}/restore`, {
+      method: 'POST',
+      body: {},
+    });
+  },
+
+  async purgeExpiredDeletedCompanies(): Promise<{
+    purgedCount: number;
+    purgedCompanyIds: string[];
+  }> {
+    return apiRequest('/admin/deleted-companies/purge', {
+      method: 'POST',
+      body: {},
     });
   },
 };

@@ -69,7 +69,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       `SELECT p.*, u.active_modules_json
        FROM proposals p
        JOIN users u ON u.id = p.owner_id
-       WHERE p.public_token = ? LIMIT 1`
+       JOIN companies c ON c.id = p.company_id
+       WHERE p.public_token = ? AND c.deleted_at IS NULL LIMIT 1`
     )
     .bind(token)
     .first<ProposalFullRow>();

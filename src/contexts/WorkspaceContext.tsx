@@ -13,6 +13,8 @@ import {
   type AppRouteId,
   type Client,
   type Company,
+  type CompanyDeletionPreview,
+  type DeleteCompanyConfirmPayload,
   type EventItem,
   type NotificationItem,
   type SubscriptionState,
@@ -82,7 +84,11 @@ interface WorkspaceContextValue {
     companyId: string,
     updates: Partial<Omit<Company, 'id' | 'ownerUserId' | 'createdAt'>>
   ) => Promise<Company>;
-  deleteCompany: (companyId: string) => Promise<void>;
+  getCompanyDeletionPreview: (companyId: string) => Promise<CompanyDeletionPreview>;
+  deleteCompany: (
+    companyId: string,
+    confirmation: DeleteCompanyConfirmPayload
+  ) => Promise<{ alreadyDeleted: boolean; displayName?: string; message: string }>;
   createClient: (
     payload: Omit<Client, 'id' | 'companyId' | 'createdAt' | 'updatedAt'>
   ) => Promise<Client>;
@@ -241,8 +247,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const needsOnboarding = useMemo(() => {
     if (!user || user.mustChangePassword) return false;
     if (isAdminRole(user.role, user.email)) return false;
+    if (currentRoute === 'empresas') return false;
     return !isLoadingWorkspace && companies.length === 0;
-  }, [user, isLoadingWorkspace, companies.length]);
+  }, [user, isLoadingWorkspace, companies.length, currentRoute]);
 
   // Keep URL aligned during login / onboarding transitions
   useEffect(() => {
@@ -338,23 +345,53 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [user, showToast]
   );
 
-  const deleteCompany = useCallback(
+  const getCompanyDeletionPreview = useCallback(
     async (companyId: string) => {
-      if (!user) return;
+      if (!user) throw new Error('Usuário não autenticado.');
+      return storageService.getCompanyDeletionPreview(user.id, companyId);
+    },
+    [user]
+  );
+
+  const deleteCompany = useCallback(
+    async (companyId: string, confirmation: DeleteCompanyConfirmPayload) => {
+      if (!user) throw new Error('Usuário não autenticado.');
       const target = companies.find((c) => c.id === companyId);
-      await storageService.deleteCompany(user.id, companyId);
+      const res = await storageService.deleteCompanyWithConfirmation(
+        user.id,
+        companyId,
+        confirmation
+      );
+
       const nextList = companies.filter((c) => c.id !== companyId);
       setCompanies(nextList);
-      if (activeCompanyId === companyId) {
-        const fallback = nextList.find((c) => c.active) || nextList[0];
-        setActiveCompanyId(fallback ? fallback.id : null);
+
+      const fallback = nextList.find((c) => c.active) || nextList[0] || null;
+      if (activeCompanyId === companyId || activeCompany?.id === companyId || !fallback) {
+        const nextActiveId = fallback ? fallback.id : null;
+        await storageService.setActiveCompanyId(user.id, nextActiveId);
+        setActiveCompanyId(nextActiveId);
+        if (!nextActiveId) {
+          setClients([]);
+          setEvents([]);
+        }
       }
-      showToast('Empresa removida', {
-        description: target ? getCompanyDisplayName(target) : undefined,
+
+      const displayName = res.displayName || (target ? getCompanyDisplayName(target) : 'Empresa');
+      showToast(res.alreadyDeleted ? 'Empresa já havia sido excluída' : 'Empresa excluída com sucesso', {
+        description: fallback
+          ? `${displayName} foi removida. Empresa ativa alterada para ${getCompanyDisplayName(fallback)}.`
+          : `${displayName} foi removida. Cadastre uma nova operação quando desejar.`,
         variant: 'info',
       });
+
+      return {
+        alreadyDeleted: res.alreadyDeleted,
+        displayName,
+        message: res.message,
+      };
     },
-    [user, companies, activeCompanyId, showToast]
+    [user, companies, activeCompanyId, activeCompany?.id, showToast]
   );
 
   const createClient = useCallback(
@@ -505,6 +542,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         selectActiveCompany,
         createCompany,
         updateCompany,
+        getCompanyDeletionPreview,
         deleteCompany,
         createClient,
         updateClient,

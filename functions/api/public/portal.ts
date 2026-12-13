@@ -116,7 +116,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
                 c.whatsapp AS company_whatsapp, c.city_state AS company_city_state
          FROM proposals p
          JOIN companies c ON c.id = p.company_id
-         WHERE p.public_token = ? LIMIT 1`
+         WHERE p.public_token = ? AND c.deleted_at IS NULL LIMIT 1`
       )
       .bind(token)
       .first<ProposalRow>();
@@ -198,7 +198,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
          JOIN companies c ON c.id = ct.company_id
          JOIN clients cl ON cl.id = ct.client_id
          LEFT JOIN events e ON e.id = ct.event_id
-         WHERE ct.sign_token = ? LIMIT 1`
+         WHERE ct.sign_token = ? AND c.deleted_at IS NULL LIMIT 1`
       )
       .bind(token)
       .first<ContractRow>();
@@ -268,7 +268,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
        FROM events e
        JOIN companies c ON c.id = e.company_id
        JOIN clients cl ON cl.id = e.client_id
-       WHERE e.portal_token = ? LIMIT 1`
+       WHERE e.portal_token = ? AND c.deleted_at IS NULL LIMIT 1`
     )
     .bind(token)
     .first<PortalEventRow>();

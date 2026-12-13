@@ -3,6 +3,7 @@ import {
   FOUNDER_EMAIL,
   isAdminRole,
   isFounderRole,
+  isTeamMemberRole,
   normalizeUserRole,
   type ActionPlanItem,
   type AddonModuleId,
@@ -12,6 +13,11 @@ import {
   type Client,
   type ClientAccount,
   type Company,
+  type CompanyDeletionBlocker,
+  type CompanyDeletionPreview,
+  type CompanyLinkCounts,
+  type DeleteCompanyConfirmPayload,
+  type DeletedCompanyAdminRecord,
   type EmailDeliveryEvent,
   type EmailDeliveryStatusSummary,
   type EventItem,
@@ -27,6 +33,7 @@ import {
   type User,
   type UserRole,
 } from '../types';
+import { getCompanyDisplayName } from '../utils/formatters';
 import {
   buildOtpAuthUriClient,
   generateRecoveryCodesClient,
@@ -530,6 +537,287 @@ function appendLocalAuditLog(
     },
     ...(db.auditLogs || []),
   ].slice(0, 100);
+}
+
+const COMPANY_RETENTION_DAYS = 30;
+const COMPANY_RETENTION_MS = COMPANY_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+
+function readLocalModuleStorage<T>(key: string): T | null {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalModuleStorage(key: string, payload: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function findCompanyEntryLocal(
+  db: PersistedDatabase,
+  companyId: string
+): { ownerUserId: string; company: Company; list: Company[]; index: number } | null {
+  for (const [ownerUserId, list] of Object.entries(db.companiesByUser || {})) {
+    const index = (list || []).findIndex((c) => c.id === companyId);
+    if (index !== -1) {
+      return { ownerUserId, company: list[index], list, index };
+    }
+  }
+  return null;
+}
+
+function computeLocalCompanyCountsAndBlockers(
+  db: PersistedDatabase,
+  companyId: string,
+  nowMs = Date.now()
+): { counts: CompanyLinkCounts; blockers: CompanyDeletionBlocker[] } {
+  const todayIso = new Date(nowMs).toISOString().slice(0, 10);
+  const companyEvents = (db.events || []).filter((e) => e.companyId === companyId);
+  const eventsById = new Map(companyEvents.map((e) => [e.id, e]));
+
+  const upcomingEvents = companyEvents.filter(
+    (e) => e.date >= todayIso && e.status !== 'CANCELADO'
+  ).length;
+  const confirmedUpcoming = companyEvents.filter(
+    (e) => e.date >= todayIso && (e.status === 'CONFIRMADO' || e.status === 'EM_PRODUCAO')
+  ).length;
+  const completedEvents = companyEvents.filter(
+    (e) => e.status === 'CONCLUIDO' || (e.date < todayIso && e.status !== 'CANCELADO')
+  ).length;
+  const clients = (db.finalClients || []).filter((c) => c.companyId === companyId).length;
+
+  const financeDb = readLocalModuleStorage<{
+    charges?: Array<{ companyId: string; status: string }>;
+  }>('buffetech_finance_state_v2');
+  const openCharges = (financeDb?.charges || []).filter(
+    (ch) => ch.companyId === companyId && (ch.status === 'PENDENTE' || ch.status === 'VENCIDO')
+  ).length;
+
+  const juridicoDb = readLocalModuleStorage<{
+    contracts?: Array<{ companyId: string; status: string; eventId?: string }>;
+  }>('buffetech_juridico_state_v2');
+  const companyContracts = (juridicoDb?.contracts || []).filter(
+    (ct) => ct.companyId === companyId
+  );
+  const contracts = companyContracts.filter((ct) => ct.status !== 'CANCELADO').length;
+  const activeContracts = companyContracts.filter((ct) => {
+    if (ct.status === 'AGUARDANDO_ASSINATURA') return true;
+    if (ct.status === 'ASSINADO') {
+      const linked = ct.eventId ? eventsById.get(ct.eventId) : undefined;
+      return !linked || (linked.status !== 'CONCLUIDO' && linked.status !== 'CANCELADO');
+    }
+    return false;
+  }).length;
+
+  const acervoDb = readLocalModuleStorage<{
+    assets?: Array<{ companyId: string }>;
+  }>('buffetech_acervo_v2');
+  const inventoryItems = (acervoDb?.assets || []).filter((a) => a.companyId === companyId).length;
+
+  const counts: CompanyLinkCounts = {
+    upcomingEvents,
+    completedEvents,
+    clients,
+    openCharges,
+    contracts,
+    inventoryItems,
+  };
+
+  const blockers: CompanyDeletionBlocker[] = [];
+  if (confirmedUpcoming > 0) {
+    blockers.push({
+      key: 'CONFIRMED_UPCOMING_EVENTS',
+      label: `${confirmedUpcoming} evento(s) futuro(s) confirmado(s) ou em produção`,
+      count: confirmedUpcoming,
+    });
+  }
+  if (openCharges > 0) {
+    blockers.push({
+      key: 'OPEN_CHARGES',
+      label: `${openCharges} cobrança(s) em aberto ou vencida(s)`,
+      count: openCharges,
+    });
+  }
+  if (activeContracts > 0) {
+    blockers.push({
+      key: 'ACTIVE_CONTRACTS',
+      label: `${activeContracts} contrato(s) vigente(s) ou aguardando assinatura`,
+      count: activeContracts,
+    });
+  }
+
+  return { counts, blockers };
+}
+
+function purgeExpiredLocalCompanies(
+  db: PersistedDatabase,
+  actor?: { id: string; email: string; role: string },
+  nowMs = Date.now()
+): { purgedCount: number; purgedCompanyIds: string[] } {
+  const nowIso = new Date(nowMs).toISOString();
+  const purgedCompanyIds: string[] = [];
+
+  for (const [ownerUserId, list] of Object.entries(db.companiesByUser || {})) {
+    db.companiesByUser[ownerUserId] = (list || []).map((comp) => {
+      if (!comp.deletedAt || comp.purgedAt) return comp;
+      const purgeAfterIso =
+        comp.purgeAfter || new Date(Date.parse(comp.deletedAt) + COMPANY_RETENTION_MS).toISOString();
+      if (Date.parse(purgeAfterIso) > nowMs) return comp;
+
+      purgedCompanyIds.push(comp.id);
+      const anonLabel = `Empresa Anonimizada (${comp.id.slice(-6)})`;
+      return {
+        ...comp,
+        fullName: comp.type === 'PF' ? anonLabel : undefined,
+        cpf: comp.type === 'PF' ? 'ANONIMIZADO' : undefined,
+        commercialName: undefined,
+        legalName: comp.type === 'PJ' ? anonLabel : undefined,
+        tradeName: undefined,
+        cnpj: comp.type === 'PJ' ? 'ANONIMIZADO' : undefined,
+        whatsapp: 'ANONIMIZADO',
+        cityState: 'ANONIMIZADO',
+        pixKey: '',
+        active: false,
+        purgedAt: nowIso,
+        updatedAt: nowIso,
+      };
+    });
+  }
+
+  if (purgedCompanyIds.length === 0) {
+    return { purgedCount: 0, purgedCompanyIds: [] };
+  }
+
+  const purgedSet = new Set(purgedCompanyIds);
+  db.finalClients = (db.finalClients || []).map((c) =>
+    purgedSet.has(c.companyId)
+      ? {
+          ...c,
+          name: 'Cliente Anonimizado',
+          whatsapp: 'ANONIMIZADO',
+          email: '',
+          document: undefined,
+          notes: undefined,
+          updatedAt: nowIso,
+        }
+      : c
+  );
+
+  db.events = (db.events || []).map((ev) =>
+    purgedSet.has(ev.companyId)
+      ? {
+          ...ev,
+          title: 'Evento Arquivado',
+          venue: 'ANONIMIZADO',
+          updatedAt: nowIso,
+        }
+      : ev
+  );
+
+  const financeDb = readLocalModuleStorage<{
+    charges?: Array<Record<string, unknown>>;
+    expenses?: Array<Record<string, unknown>>;
+    billingRulesByCompany?: Record<string, unknown>;
+    anticipationRequests?: Array<Record<string, unknown>>;
+  }>('buffetech_finance_state_v2');
+  if (financeDb) {
+    financeDb.charges = (financeDb.charges || []).map((ch) =>
+      purgedSet.has(String(ch.companyId || ''))
+        ? {
+            ...ch,
+            description: 'Registro fiscal preservado',
+            paymentLink: undefined,
+            pixCopyPaste: undefined,
+            boletoBarcode: undefined,
+          }
+        : ch
+    );
+    financeDb.expenses = (financeDb.expenses || []).filter(
+      (ex) => !purgedSet.has(String(ex.companyId || ''))
+    );
+    writeLocalModuleStorage('buffetech_finance_state_v2', financeDb);
+  }
+
+  const juridicoDb = readLocalModuleStorage<{
+    templates?: Array<Record<string, unknown>>;
+    contracts?: Array<Record<string, unknown>>;
+    addenda?: Array<Record<string, unknown>>;
+  }>('buffetech_juridico_state_v2');
+  if (juridicoDb) {
+    juridicoDb.contracts = (juridicoDb.contracts || []).map((ct) =>
+      purgedSet.has(String(ct.companyId || ''))
+        ? {
+            ...ct,
+            title: 'Contrato Arquivado',
+            body: '[Conteúdo anonimizado após 30 dias da exclusão da empresa]',
+            signatureToken: '',
+            signatureCertificate: undefined,
+          }
+        : ct
+    );
+    writeLocalModuleStorage('buffetech_juridico_state_v2', juridicoDb);
+  }
+
+  const comercialDb = readLocalModuleStorage<{
+    leads?: Array<Record<string, unknown>>;
+    proposals?: Array<Record<string, unknown>>;
+    portals?: Array<Record<string, unknown>>;
+  }>('buffetech_comercial_state_v2');
+  if (comercialDb) {
+    comercialDb.leads = (comercialDb.leads || []).filter(
+      (l) => !purgedSet.has(String(l.companyId || ''))
+    );
+    comercialDb.proposals = (comercialDb.proposals || []).filter(
+      (p) => !purgedSet.has(String(p.companyId || ''))
+    );
+    comercialDb.portals = (comercialDb.portals || []).filter(
+      (p) => !purgedSet.has(String(p.companyId || ''))
+    );
+    writeLocalModuleStorage('buffetech_comercial_state_v2', comercialDb);
+  }
+
+  const acervoDb = readLocalModuleStorage<{
+    assets?: Array<Record<string, unknown>>;
+    allocations?: Array<Record<string, unknown>>;
+  }>('buffetech_acervo_v2');
+  if (acervoDb) {
+    acervoDb.assets = (acervoDb.assets || []).filter(
+      (a) => !purgedSet.has(String(a.companyId || ''))
+    );
+    writeLocalModuleStorage('buffetech_acervo_v2', acervoDb);
+  }
+
+  const equipeDb = readLocalModuleStorage<{
+    freelancers?: Array<Record<string, unknown>>;
+    assignments?: Array<Record<string, unknown>>;
+  }>('buffetech_equipe_v2');
+  if (equipeDb) {
+    equipeDb.freelancers = (equipeDb.freelancers || []).filter(
+      (f) => !purgedSet.has(String(f.companyId || ''))
+    );
+    writeLocalModuleStorage('buffetech_equipe_v2', equipeDb);
+  }
+
+  for (const companyId of purgedCompanyIds) {
+    appendLocalAuditLog(db, {
+      actorUserId: actor?.id || 'system-retention-purge',
+      actorEmail: actor?.email || 'sistema@buffetech.com.br',
+      actorRole: actor?.role || 'system',
+      action: 'COMPANY_PURGED',
+      targetUserId: companyId,
+      targetEmail: null,
+      detail: `Expurgo automático/administrativo pós-30 dias executado para empresa ${companyId} em ${nowIso}. Dados pessoais removidos e registros fiscais mínimos preservados.`,
+    });
+  }
+
+  return { purgedCount: purgedCompanyIds.length, purgedCompanyIds };
 }
 
 function mapRemoteAdminUserToClientAccount(remote: RemoteAdminUser): ClientAccount {
@@ -1262,16 +1550,26 @@ export const storageService = {
   },
 
   async getCompanies(userId: string): Promise<Company[]> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.listCompanies();
+    }
     await delay(25);
     const db = readDatabase();
-    return [...(db.companiesByUser[userId] || [])];
+    const { purgedCount } = purgeExpiredLocalCompanies(db);
+    if (purgedCount > 0) writeDatabase(db);
+    return (db.companiesByUser[userId] || [])
+      .filter((c) => !c.deletedAt)
+      .map((c) => ({ ...c }));
   },
 
   async getActiveCompanyId(userId: string): Promise<string | null> {
     await delay(15);
     const db = readDatabase();
-    const companies = db.companiesByUser[userId] || [];
+    const companies = (db.companiesByUser[userId] || []).filter((c) => !c.deletedAt);
     const savedId = db.activeCompanyByUser[userId] || null;
+    if (isCloudflareApiConfigured()) {
+      return savedId;
+    }
     if (savedId && companies.some((c) => c.id === savedId && c.active)) {
       return savedId;
     }
@@ -1290,8 +1588,19 @@ export const storageService = {
     userId: string,
     payload: Omit<Company, 'id' | 'ownerUserId' | 'createdAt' | 'updatedAt' | 'active'>
   ): Promise<Company> {
+    if (isCloudflareApiConfigured()) {
+      const created = await apiClient.createCompany(payload);
+      const db = readDatabase();
+      db.activeCompanyByUser[userId] = created.id;
+      writeDatabase(db);
+      return created;
+    }
     await delay(80);
     const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === userId);
+    if (actor && isTeamMemberRole(actor.role, actor.email)) {
+      throw new Error('Usuários da equipe operacional não têm permissão para cadastrar empresas.');
+    }
     const now = new Date().toISOString();
     const newCompany: Company = {
       ...payload,
@@ -1314,10 +1623,17 @@ export const storageService = {
     companyId: string,
     updates: Partial<Omit<Company, 'id' | 'ownerUserId' | 'createdAt'>>
   ): Promise<Company> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.updateCompany(companyId, updates);
+    }
     await delay(60);
     const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === userId);
+    if (actor && isTeamMemberRole(actor.role, actor.email)) {
+      throw new Error('Usuários da equipe operacional não têm permissão para editar empresas.');
+    }
     const list = db.companiesByUser[userId] || [];
-    const index = list.findIndex((c) => c.id === companyId);
+    const index = list.findIndex((c) => c.id === companyId && !c.deletedAt);
     if (index === -1) throw new Error('Empresa não encontrada.');
 
     const updated: Company = {
@@ -1329,7 +1645,7 @@ export const storageService = {
     db.companiesByUser[userId] = list;
 
     if (db.activeCompanyByUser[userId] === companyId && !updated.active) {
-      const nextActive = list.find((c) => c.active && c.id !== companyId);
+      const nextActive = list.find((c) => !c.deletedAt && c.active && c.id !== companyId);
       db.activeCompanyByUser[userId] = nextActive ? nextActive.id : companyId;
     }
 
@@ -1337,18 +1653,364 @@ export const storageService = {
     return updated;
   },
 
-  async deleteCompany(userId: string, companyId: string): Promise<void> {
-    await delay(50);
+  async getCompanyDeletionPreview(
+    userId: string,
+    companyId: string
+  ): Promise<CompanyDeletionPreview> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getCompanyDeletionPreview(companyId);
+    }
+
+    await delay(40);
     const db = readDatabase();
-    const list = (db.companiesByUser[userId] || []).filter((c) => c.id !== companyId);
-    db.companiesByUser[userId] = list;
-    db.finalClients = db.finalClients.filter((c) => c.companyId !== companyId);
-    db.events = db.events.filter((e) => e.companyId !== companyId);
+    const actor = db.credentials.find((c) => c.id === userId);
+    if (!actor) throw new Error('Sessão inválida. Faça login novamente.');
+    if (isTeamMemberRole(actor.role, actor.email)) {
+      throw new Error('Usuários da equipe operacional não têm permissão para excluir empresas.');
+    }
+
+    const found = findCompanyEntryLocal(db, companyId);
+    if (!found) {
+      throw new Error('Empresa não encontrada.');
+    }
+    const ownerCred = db.credentials.find((c) => c.id === found.ownerUserId);
+    const ownerTenantId = ownerCred?.tenantId || '';
+    if (ownerTenantId && ownerTenantId !== actor.tenantId) {
+      throw new Error('Empresa não encontrada.');
+    }
+    if (!isAdminRole(actor.role, actor.email) && found.company.ownerUserId !== actor.id) {
+      throw new Error('Você não tem permissão para excluir esta empresa.');
+    }
+
+    const displayName = getCompanyDisplayName(found.company);
+    if (found.company.deletedAt) {
+      return {
+        companyId: found.company.id,
+        displayName,
+        alreadyDeleted: true,
+        canDelete: false,
+        counts: {
+          upcomingEvents: 0,
+          completedEvents: 0,
+          clients: 0,
+          openCharges: 0,
+          contracts: 0,
+          inventoryItems: 0,
+        },
+        blockers: [],
+      };
+    }
+
+    const { counts, blockers } = computeLocalCompanyCountsAndBlockers(db, found.company.id);
+    return {
+      companyId: found.company.id,
+      displayName,
+      alreadyDeleted: false,
+      canDelete: blockers.length === 0,
+      counts,
+      blockers,
+    };
+  },
+
+  async deleteCompanyWithConfirmation(
+    userId: string,
+    companyId: string,
+    confirmation: DeleteCompanyConfirmPayload
+  ): Promise<{
+    ok: boolean;
+    alreadyDeleted: boolean;
+    companyId: string;
+    displayName?: string;
+    deletedAt?: string;
+    purgeAfter?: string;
+    message: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.deleteCompanyWithConfirmation(companyId, confirmation);
+      const db = readDatabase();
+      if (db.activeCompanyByUser[userId] === companyId) {
+        db.activeCompanyByUser[userId] = null;
+        writeDatabase(db);
+      }
+      return res;
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === userId);
+    if (!actor) throw new Error('Sessão inválida. Faça login novamente.');
+    if (isTeamMemberRole(actor.role, actor.email)) {
+      throw new Error('Usuários da equipe operacional não têm permissão para excluir empresas.');
+    }
+
+    const found = findCompanyEntryLocal(db, companyId);
+    if (!found) {
+      throw new Error('Empresa não encontrada.');
+    }
+    const ownerCred = db.credentials.find((c) => c.id === found.ownerUserId);
+    const ownerTenantId = ownerCred?.tenantId || '';
+    if (ownerTenantId && ownerTenantId !== actor.tenantId) {
+      throw new Error('Empresa não encontrada.');
+    }
+    if (!isAdminRole(actor.role, actor.email) && found.company.ownerUserId !== actor.id) {
+      throw new Error('Você não tem permissão para excluir esta empresa.');
+    }
+
+    const displayName = getCompanyDisplayName(found.company);
+    if (found.company.deletedAt) {
+      return {
+        ok: true,
+        alreadyDeleted: true,
+        companyId: found.company.id,
+        displayName,
+        deletedAt: found.company.deletedAt,
+        purgeAfter: found.company.purgeAfter,
+        message: 'Esta empresa já foi excluída anteriormente.',
+      };
+    }
+
+    const { counts, blockers } = computeLocalCompanyCountsAndBlockers(db, found.company.id);
+    if (blockers.length > 0) {
+      throw new Error(
+        `Não é possível excluir "${displayName}" porque ainda existem pendências ativas: ${blockers.map((b) => b.label).join('; ')}.`
+      );
+    }
+
+    const typed = (confirmation.typedCompanyName || '').trim();
+    if (!typed || typed !== displayName.trim()) {
+      throw new Error(`Digite exatamente o nome "${displayName}" para confirmar a exclusão.`);
+    }
+
+    if (confirmation.acknowledged !== true) {
+      throw new Error('Marque a caixa de ciência antes de confirmar a exclusão da empresa.');
+    }
+
+    const totpCode = (confirmation.totpCode || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(totpCode)) {
+      throw new Error('Informe o código de 6 dígitos do Google Authenticator.');
+    }
+    if (!actor.totpEnabled || !actor.totpSecret) {
+      throw new Error('Ative o Google Authenticator na sua conta antes de excluir uma empresa.');
+    }
+
+    const totpCheck = await verifyTotpCodeClient(actor.totpSecret, totpCode, 1);
+    if (!totpCheck.valid || totpCheck.matchedStep === null) {
+      throw new Error('Código do Google Authenticator incorreto ou expirado.');
+    }
+    if (actor.totpLastStep !== undefined && totpCheck.matchedStep <= actor.totpLastStep) {
+      throw new Error(
+        'Este código do Google Authenticator já foi utilizado. Aguarde o próximo código de 30 segundos.'
+      );
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const purgeAfter = new Date(nowMs + COMPANY_RETENTION_MS).toISOString();
+
+    found.list[found.index] = {
+      ...found.company,
+      active: false,
+      deletedAt: nowIso,
+      deletedBy: actor.id,
+      purgeAfter,
+      updatedAt: nowIso,
+    };
+    db.companiesByUser[found.ownerUserId] = found.list;
+
+    actor.totpLastStep = totpCheck.matchedStep;
+    actor.updatedAt = nowIso;
+
     if (db.activeCompanyByUser[userId] === companyId) {
-      const nextActive = list.find((c) => c.active) || list[0];
+      const remaining = (db.companiesByUser[userId] || []).filter((c) => !c.deletedAt);
+      const nextActive = remaining.find((c) => c.active) || remaining[0];
       db.activeCompanyByUser[userId] = nextActive ? nextActive.id : null;
     }
+
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: normalizeUserRole(actor.role, actor.email),
+      action: 'COMPANY_SOFT_DELETED',
+      targetUserId: found.company.id,
+      targetEmail: null,
+      detail: `Empresa "${displayName}" (${found.company.id}) do tenant ${actor.tenantId} excluída (soft delete em ${nowIso}; expurgo após ${purgeAfter}). Vínculos: ${counts.upcomingEvents} ev.futuros, ${counts.completedEvents} ev.concluídos, ${counts.clients} clientes, ${counts.openCharges} cob.abertas, ${counts.contracts} contratos, ${counts.inventoryItems} itens acervo.`,
+    });
+
     writeDatabase(db);
+    return {
+      ok: true,
+      alreadyDeleted: false,
+      companyId: found.company.id,
+      displayName,
+      deletedAt: nowIso,
+      purgeAfter,
+      message: `Empresa "${displayName}" excluída com sucesso. Suporte administrativo pode restaurá-la em até 30 dias.`,
+    };
+  },
+
+  async listAdminDeletedCompanies(): Promise<{
+    deletedCompanies: DeletedCompanyAdminRecord[];
+    autoPurgedCount: number;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.listAdminDeletedCompanies();
+    }
+
+    await delay(40);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isAdminRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito a administradores da plataforma.');
+    }
+
+    const { purgedCount } = purgeExpiredLocalCompanies(db, {
+      id: actor.id,
+      email: actor.email,
+      role: normalizeUserRole(actor.role, actor.email),
+    });
+    if (purgedCount > 0) writeDatabase(db);
+
+    const nowMs = Date.now();
+    const deletedCompanies: DeletedCompanyAdminRecord[] = [];
+    for (const [ownerUserId, list] of Object.entries(db.companiesByUser || {})) {
+      const owner = db.credentials.find((c) => c.id === ownerUserId);
+      for (const comp of list || []) {
+        if (!comp.deletedAt) continue;
+        const purgeAfter =
+          comp.purgeAfter ||
+          new Date(Date.parse(comp.deletedAt) + COMPANY_RETENTION_MS).toISOString();
+        const msLeft = Date.parse(purgeAfter) - nowMs;
+        const isExpired = Boolean(comp.purgedAt) || msLeft <= 0;
+        const daysRemaining = isExpired ? 0 : Math.max(1, Math.ceil(msLeft / (24 * 60 * 60 * 1000)));
+        const { counts } = computeLocalCompanyCountsAndBlockers(db, comp.id, nowMs);
+        deletedCompanies.push({
+          id: comp.id,
+          tenantId: owner?.tenantId || '',
+          ownerId: comp.ownerUserId,
+          ownerName: owner?.name || 'Proprietário',
+          ownerEmail: owner?.email || '',
+          type: comp.type,
+          displayName: getCompanyDisplayName(comp),
+          cityState: comp.cityState,
+          deletedAt: comp.deletedAt,
+          deletedBy: comp.deletedBy || comp.ownerUserId,
+          purgeAfter,
+          purgedAt: comp.purgedAt,
+          daysRemaining,
+          isExpired,
+          counts,
+        });
+      }
+    }
+
+    deletedCompanies.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt));
+    return { deletedCompanies, autoPurgedCount: purgedCount };
+  },
+
+  async restoreDeletedCompany(companyId: string): Promise<{
+    alreadyActive: boolean;
+    company: Company;
+    message: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.restoreAdminDeletedCompany(companyId);
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isAdminRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito a administradores da plataforma.');
+    }
+
+    const found = findCompanyEntryLocal(db, companyId);
+    if (!found) {
+      throw new Error('Empresa não encontrada.');
+    }
+    if (found.company.purgedAt) {
+      throw new Error(
+        'Esta empresa já passou pelo expurgo definitivo após 30 dias e não pode ser restaurada.'
+      );
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    if (
+      found.company.deletedAt &&
+      found.company.purgeAfter &&
+      Date.parse(found.company.purgeAfter) <= nowMs
+    ) {
+      purgeExpiredLocalCompanies(
+        db,
+        { id: actor.id, email: actor.email, role: normalizeUserRole(actor.role, actor.email) },
+        nowMs
+      );
+      writeDatabase(db);
+      throw new Error(
+        'O prazo administrativo de 30 dias expirou; a empresa foi purgada e não pode mais ser restaurada.'
+      );
+    }
+
+    if (!found.company.deletedAt) {
+      return {
+        alreadyActive: true,
+        company: { ...found.company },
+        message: 'A empresa já estava ativa.',
+      };
+    }
+
+    const restored: Company = {
+      ...found.company,
+      deletedAt: undefined,
+      deletedBy: undefined,
+      purgeAfter: undefined,
+      active: true,
+      updatedAt: nowIso,
+    };
+    found.list[found.index] = restored;
+    db.companiesByUser[found.ownerUserId] = found.list;
+
+    const owner = db.credentials.find((c) => c.id === found.ownerUserId);
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: normalizeUserRole(actor.role, actor.email),
+      action: 'COMPANY_RESTORED',
+      targetUserId: restored.id,
+      targetEmail: null,
+      detail: `Empresa "${getCompanyDisplayName(restored)}" (${restored.id}) do tenant ${owner?.tenantId || ''} restaurada dentro da janela de 30 dias em ${nowIso}.`,
+    });
+
+    writeDatabase(db);
+    return {
+      alreadyActive: false,
+      company: restored,
+      message: 'Empresa restaurada com sucesso.',
+    };
+  },
+
+  async purgeExpiredDeletedCompanies(): Promise<{
+    purgedCount: number;
+    purgedCompanyIds: string[];
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.purgeExpiredDeletedCompanies();
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isAdminRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito a administradores da plataforma.');
+    }
+
+    const res = purgeExpiredLocalCompanies(db, {
+      id: actor.id,
+      email: actor.email,
+      role: normalizeUserRole(actor.role, actor.email),
+    });
+    if (res.purgedCount > 0) writeDatabase(db);
+    return res;
   },
 
   // --- Shared Base: Final Clients (scoped by companyId) ---
@@ -2341,10 +3003,18 @@ export const storageService = {
   },
 
   async getCompanyById(companyId: string): Promise<Company | null> {
+    if (isCloudflareApiConfigured()) {
+      try {
+        const list = await apiClient.listCompanies();
+        return list.find((c) => c.id === companyId && !c.deletedAt) || null;
+      } catch {
+        return null;
+      }
+    }
     await delay(15);
     const db = readDatabase();
     for (const list of Object.values(db.companiesByUser)) {
-      const found = list.find((c) => c.id === companyId);
+      const found = list.find((c) => c.id === companyId && !c.deletedAt);
       if (found) return { ...found };
     }
     return null;

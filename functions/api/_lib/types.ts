@@ -63,11 +63,15 @@ export type DbUserRole =
   | 'founder'
   | 'master_admin'
   | 'client'
+  | 'team_member'
+  | 'staff'
+  | 'operacional'
+  | 'equipe'
   | 'CLIENT'
   | 'MENTOR_ADMIN'
   | 'admin';
 
-export type AppUserRole = 'founder' | 'master_admin' | 'client';
+export type AppUserRole = 'founder' | 'master_admin' | 'client' | 'team_member';
 
 export const FOUNDER_EMAIL = 'willian.correia@buffetech.com.br';
 export const DEFAULT_MASTER_ADMIN_EMAIL = 'adm.mestre@buffetech.com.br';
@@ -82,6 +86,14 @@ export function normalizeUserRole(role: unknown, email?: unknown): AppUserRole {
   if (normalized === 'master_admin' || normalized === 'mentor_admin' || normalized === 'admin') {
     return 'master_admin';
   }
+  if (
+    normalized === 'team_member' ||
+    normalized === 'staff' ||
+    normalized === 'operacional' ||
+    normalized === 'equipe'
+  ) {
+    return 'team_member';
+  }
   return 'client';
 }
 
@@ -92,6 +104,10 @@ export function isFounderRole(role: unknown, email?: unknown): boolean {
 export function isAdminRole(role: unknown, email?: unknown): boolean {
   const resolved = normalizeUserRole(role, email);
   return resolved === 'founder' || resolved === 'master_admin';
+}
+
+export function isTeamMemberRole(role: unknown, email?: unknown): boolean {
+  return normalizeUserRole(role, email) === 'team_member';
 }
 
 /**

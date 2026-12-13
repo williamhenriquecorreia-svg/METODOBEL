@@ -1,4 +1,4 @@
-export type UserRole = 'founder' | 'master_admin' | 'client';
+export type UserRole = 'founder' | 'master_admin' | 'client' | 'team_member';
 
 export const FOUNDER_EMAIL = 'willian.correia@buffetech.com.br';
 
@@ -12,6 +12,14 @@ export function normalizeUserRole(role: unknown, email?: string): UserRole {
   if (normalized === 'master_admin' || normalized === 'mentor_admin' || normalized === 'admin') {
     return 'master_admin';
   }
+  if (
+    normalized === 'team_member' ||
+    normalized === 'staff' ||
+    normalized === 'operacional' ||
+    normalized === 'equipe'
+  ) {
+    return 'team_member';
+  }
   return 'client';
 }
 
@@ -24,10 +32,25 @@ export function isAdminRole(role: unknown, email?: string): boolean {
   return resolved === 'founder' || resolved === 'master_admin';
 }
 
+export function isTeamMemberRole(role: unknown, email?: string): boolean {
+  return normalizeUserRole(role, email) === 'team_member';
+}
+
+export function canUserDeleteCompany(
+  user: { id?: string; role?: unknown; email?: string } | null | undefined,
+  company: { ownerUserId?: string }
+): boolean {
+  if (!user) return false;
+  if (isTeamMemberRole(user.role, user.email)) return false;
+  if (isAdminRole(user.role, user.email)) return true;
+  return Boolean(user.id && company.ownerUserId && user.id === company.ownerUserId);
+}
+
 export function getUserRoleLabel(role: unknown, email?: string): string {
   const resolved = normalizeUserRole(role, email);
   if (resolved === 'founder') return 'Fundador';
   if (resolved === 'master_admin') return 'Admin Mestre';
+  if (resolved === 'team_member') return 'Equipe Operacional';
   return 'Dono de Buffet';
 }
 
@@ -233,8 +256,60 @@ export interface Company {
   cityState: string;
   pixKey: string;
   active: boolean;
+  deletedAt?: string;
+  deletedBy?: string;
+  purgeAfter?: string;
+  purgedAt?: string;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CompanyLinkCounts {
+  upcomingEvents: number;
+  completedEvents: number;
+  clients: number;
+  openCharges: number;
+  contracts: number;
+  inventoryItems: number;
+}
+
+export interface CompanyDeletionBlocker {
+  key: 'CONFIRMED_UPCOMING_EVENTS' | 'OPEN_CHARGES' | 'ACTIVE_CONTRACTS';
+  label: string;
+  count: number;
+}
+
+export interface CompanyDeletionPreview {
+  companyId: string;
+  displayName: string;
+  alreadyDeleted: boolean;
+  canDelete: boolean;
+  counts: CompanyLinkCounts;
+  blockers: CompanyDeletionBlocker[];
+}
+
+export interface DeleteCompanyConfirmPayload {
+  typedCompanyName: string;
+  acknowledged: boolean;
+  totpCode: string;
+}
+
+export interface DeletedCompanyAdminRecord {
+  id: string;
+  tenantId: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmail: string;
+  type: CompanyType;
+  displayName: string;
+  cityState: string;
+  deletedAt: string;
+  deletedBy: string;
+  purgeAfter: string;
+  purgedAt?: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  counts: CompanyLinkCounts;
 }
 
 export interface Client {

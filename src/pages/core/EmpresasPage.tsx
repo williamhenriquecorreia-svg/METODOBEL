@@ -1,19 +1,29 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Check,
   Edit3,
+  KeyRound,
+  Loader2,
   Plus,
   Power,
   Search,
+  ShieldAlert,
   Trash2,
   UserRound,
 } from 'lucide-react';
 import { CompanyFormFields } from '../../components/common/CompanyFormFields';
 import { EmptyState } from '../../components/common/EmptyState';
 import { Modal } from '../../components/common/Modal';
+import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
-import type { Company, CompanyType } from '../../types';
+import {
+  canUserDeleteCompany,
+  type Company,
+  type CompanyDeletionPreview,
+  type CompanyType,
+} from '../../types';
 import {
   getCompanyDisplayName,
   getCompanyDocument,
@@ -40,12 +50,14 @@ const EMPTY_FORM: CompanyFormInput = {
 };
 
 export function EmpresasPage() {
+  const { user } = useAuth();
   const {
     companies,
     activeCompany,
     selectActiveCompany,
     createCompany,
     updateCompany,
+    getCompanyDeletionPreview,
     deleteCompany,
   } = useWorkspace();
 
@@ -55,7 +67,19 @@ export function EmpresasPage() {
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
   const [form, setForm] = useState<CompanyFormInput>(EMPTY_FORM);
   const [errors, setErrors] = useState<ValidationErrors>({});
+  const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  // Reinforced 3-lock deletion modal state
+  const [deleteTarget, setDeleteTarget] = useState<Company | null>(null);
+  const [preview, setPreview] = useState<CompanyDeletionPreview | null>(null);
+  const [loadingPreview, setLoadingPreview] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [typedName, setTypedName] = useState('');
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [totpCode, setTotpCode] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const filteredCompanies = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
@@ -80,6 +104,7 @@ export function EmpresasPage() {
     setEditingCompany(null);
     setForm(EMPTY_FORM);
     setErrors({});
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -99,6 +124,7 @@ export function EmpresasPage() {
       pixKey: company.pixKey,
     });
     setErrors({});
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -118,6 +144,7 @@ export function EmpresasPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError(null);
     const validationErrors = validateCompanyForm(form);
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
@@ -159,8 +186,85 @@ export function EmpresasPage() {
         await createCompany(payload);
       }
       setModalOpen(false);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Não foi possível salvar a empresa.');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const openDeleteModal = async (company: Company) => {
+    setDeleteTarget(company);
+    setPreview(null);
+    setPreviewError(null);
+    setDeleteError(null);
+    setTypedName('');
+    setAcknowledged(false);
+    setTotpCode('');
+    setLoadingPreview(true);
+    try {
+      const loadedPreview = await getCompanyDeletionPreview(company.id);
+      setPreview(loadedPreview);
+    } catch (err) {
+      setPreviewError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível carregar os vínculos desta empresa.'
+      );
+    } finally {
+      setLoadingPreview(false);
+    }
+  };
+
+  const closeDeleteModal = () => {
+    if (deleting) return;
+    setDeleteTarget(null);
+    setPreview(null);
+    setPreviewError(null);
+    setDeleteError(null);
+    setTypedName('');
+    setAcknowledged(false);
+    setTotpCode('');
+  };
+
+  const deleteTargetName = deleteTarget
+    ? preview?.displayName || getCompanyDisplayName(deleteTarget)
+    : '';
+  const cleanTotp = totpCode.replace(/\s+/g, '');
+  const canSubmitDelete =
+    Boolean(deleteTarget) &&
+    !loadingPreview &&
+    Boolean(preview?.canDelete) &&
+    !preview?.alreadyDeleted &&
+    acknowledged &&
+    typedName.trim() === deleteTargetName.trim() &&
+    /^\d{6}$/.test(cleanTotp) &&
+    !deleting;
+
+  const handleConfirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget || !canSubmitDelete) return;
+    setDeleteError(null);
+    setDeleting(true);
+    try {
+      await deleteCompany(deleteTarget.id, {
+        typedCompanyName: typedName.trim(),
+        acknowledged,
+        totpCode: cleanTotp,
+      });
+      setDeleteTarget(null);
+      setPreview(null);
+      setTypedName('');
+      setAcknowledged(false);
+      setTotpCode('');
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível concluir a exclusão da empresa.'
+      );
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -263,6 +367,8 @@ export function EmpresasPage() {
           {filteredCompanies.map((company) => {
             const isSelected = activeCompany?.id === company.id;
             const displayName = getCompanyDisplayName(company);
+            const allowDelete = canUserDeleteCompany(user, company);
+
             return (
               <article
                 key={company.id}
@@ -340,7 +446,7 @@ export function EmpresasPage() {
                   </dl>
                 </div>
 
-                <div className="pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
                     {isSelected ? (
                       <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-700">
@@ -359,38 +465,43 @@ export function EmpresasPage() {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => openEditModal(company)}
-                      aria-label={`Editar ${displayName}`}
-                      className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                      Editar
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => updateCompany(company.id, { active: !company.active })}
-                      aria-label={
-                        company.active ? `Desativar ${displayName}` : `Reativar ${displayName}`
-                      }
-                      className="min-h-[36px] px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors"
-                    >
-                      <Power className="w-3.5 h-3.5" aria-hidden="true" />
-                      {company.active ? 'Desativar' : 'Ativar'}
-                    </button>
-
-                    {companies.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+                    <div className="flex items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => deleteCompany(company.id)}
-                        aria-label={`Excluir ${displayName}`}
-                        className="min-h-[36px] min-w-[36px] rounded-lg border border-slate-200 hover:border-red-200 hover:bg-red-50 text-slate-500 hover:text-red-600 flex items-center justify-center transition-colors"
+                        onClick={() => openEditModal(company)}
+                        aria-label={`Editar ${displayName}`}
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors"
                       >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Editar
                       </button>
+
+                      <button
+                        type="button"
+                        onClick={() => updateCompany(company.id, { active: !company.active })}
+                        aria-label={
+                          company.active ? `Desativar ${displayName}` : `Reativar ${displayName}`
+                        }
+                        className="min-h-[38px] px-3 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <Power className="w-3.5 h-3.5" aria-hidden="true" />
+                        {company.active ? 'Desativar' : 'Ativar'}
+                      </button>
+                    </div>
+
+                    {allowDelete && (
+                      <div className="sm:ml-1.5 sm:pl-3 sm:border-l sm:border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => openDeleteModal(company)}
+                          aria-label={`Excluir ${displayName}`}
+                          className="min-h-[38px] px-3 rounded-lg border border-red-200/80 hover:border-red-300 hover:bg-red-50 text-xs font-medium text-red-700 inline-flex items-center gap-1.5 transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          Excluir
+                        </button>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -454,6 +565,15 @@ export function EmpresasPage() {
             idPrefix="modal-company"
           />
 
+          {formError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+            >
+              {formError}
+            </div>
+          )}
+
           <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
             <button
               type="button"
@@ -476,6 +596,223 @@ export function EmpresasPage() {
           </div>
         </form>
       </Modal>
+
+      {/* Reinforced 3-Lock Deletion Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        title="Confirmar Exclusão de Empresa"
+        description="Esta ação remove a operação do seu workspace. Leia atentamente os vínculos antes de confirmar."
+        maxWidthClass="max-w-xl"
+        onClose={closeDeleteModal}
+      >
+        {deleteTarget && (
+          <form onSubmit={handleConfirmDelete} className="space-y-5" noValidate>
+            {/* Prominent Target Identity */}
+            <div className="p-4 rounded-xl border border-red-200 bg-red-50/70 flex items-start gap-3">
+              <div className="w-9 h-9 rounded-lg bg-red-100 text-red-700 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" aria-hidden="true" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-red-700">
+                  Empresa selecionada para exclusão
+                </p>
+                <p className="text-base font-semibold text-slate-900 break-words mt-0.5">
+                  {deleteTargetName}
+                </p>
+                <p className="text-xs font-mono tabular-nums text-slate-600 mt-0.5">
+                  {deleteTarget.type === 'PJ' ? 'CNPJ' : 'CPF'}: {getCompanyDocument(deleteTarget)} ·{' '}
+                  {deleteTarget.cityState}
+                </p>
+              </div>
+            </div>
+
+            {/* Real Backend Counts */}
+            {loadingPreview ? (
+              <div className="p-6 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center gap-2.5 text-xs text-slate-600">
+                <Loader2 className="w-4 h-4 animate-spin text-amber-600" aria-hidden="true" />
+                Consultando eventos, clientes, cobranças, contratos e acervo no servidor...
+              </div>
+            ) : previewError ? (
+              <div
+                role="alert"
+                className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-2"
+              >
+                <p className="font-semibold">Não foi possível verificar os vínculos da empresa</p>
+                <p>{previewError}</p>
+              </div>
+            ) : preview ? (
+              <>
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-slate-700">
+                    Resumo real vinculado a esta operação:
+                  </p>
+                  <dl className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                    {[
+                      { label: 'Eventos futuros', value: preview.counts.upcomingEvents },
+                      { label: 'Eventos concluídos', value: preview.counts.completedEvents },
+                      { label: 'Clientes vinculados', value: preview.counts.clients },
+                      { label: 'Cobranças em aberto', value: preview.counts.openCharges },
+                      { label: 'Contratos ativos/reg.', value: preview.counts.contracts },
+                      { label: 'Itens de acervo', value: preview.counts.inventoryItems },
+                    ].map((stat) => (
+                      <div
+                        key={stat.label}
+                        className="p-3 rounded-lg border border-slate-200 bg-slate-50/70"
+                      >
+                        <dt className="text-[11px] text-slate-500">{stat.label}</dt>
+                        <dd className="text-base font-mono tabular-nums font-semibold text-slate-900 mt-0.5">
+                          {stat.value}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+
+                {/* Clear Consequence Statement */}
+                <div className="p-3.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-700 leading-relaxed space-y-1">
+                  <p className="font-semibold text-slate-900">Consequências da exclusão:</p>
+                  <p>
+                    Ao confirmar, a empresa sai imediatamente da sua lista, da busca e do seletor do
+                    workspace, deixa de aparecer nos módulos e não poderá mais ser selecionada por
+                    você.
+                  </p>
+                  <p className="text-slate-500">
+                    Para proteção fiscal e contra exclusões acidentais, os registros ficam retidos por
+                    30 dias para eventual restauração pelo administrador mestre/fundador antes do
+                    expurgo definitivo dos dados pessoais.
+                  </p>
+                </div>
+
+                {/* Blocking Dependencies */}
+                {preview.blockers.length > 0 ? (
+                  <div
+                    role="alert"
+                    className="p-4 rounded-xl border border-red-300 bg-red-50 text-xs text-red-900 space-y-2"
+                  >
+                    <div className="flex items-center gap-2 font-semibold">
+                      <ShieldAlert className="w-4 h-4 text-red-700 shrink-0" aria-hidden="true" />
+                      Exclusão bloqueada por pendências ativas
+                    </div>
+                    <p className="text-red-800">
+                      Finalize, cancele ou quite os itens abaixo antes de excluir esta empresa:
+                    </p>
+                    <ul className="list-disc pl-5 space-y-1 font-medium">
+                      {preview.blockers.map((blocker) => (
+                        <li key={blocker.key}>{blocker.label}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : (
+                  <div className="space-y-4 pt-1">
+                    {/* Lock 1: Explicit Acknowledgment Checkbox */}
+                    <label className="flex items-start gap-2.5 p-3.5 rounded-xl border border-slate-200 bg-slate-50/80 cursor-pointer text-xs text-slate-800 leading-relaxed">
+                      <input
+                        type="checkbox"
+                        checked={acknowledged}
+                        onChange={(e) => setAcknowledged(e.target.checked)}
+                        className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
+                      />
+                      <span>
+                        Estou ciente de que esta empresa será excluída, sairá da lista e dos módulos
+                        do meu workspace e de que esta ação não poderá ser desfeita por mim.
+                      </span>
+                    </label>
+
+                    {/* Lock 2: Exact Company Name Confirmation */}
+                    <div>
+                      <label
+                        htmlFor="confirm-delete-company-name"
+                        className="block text-xs font-medium text-slate-700 mb-1.5"
+                      >
+                        Digite exatamente{' '}
+                        <span className="font-semibold text-slate-900 select-all">
+                          {deleteTargetName}
+                        </span>{' '}
+                        para liberar a exclusão:
+                      </label>
+                      <input
+                        id="confirm-delete-company-name"
+                        type="text"
+                        value={typedName}
+                        onChange={(e) => {
+                          setTypedName(e.target.value);
+                          if (deleteError) setDeleteError(null);
+                        }}
+                        placeholder={deleteTargetName}
+                        autoComplete="off"
+                        className="w-full h-10 px-3.5 rounded-lg border border-slate-300 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
+                      />
+                    </div>
+
+                    {/* Lock 3: Current 6-digit TOTP Code */}
+                    <div>
+                      <label
+                        htmlFor="confirm-delete-company-totp"
+                        className="flex items-center gap-1.5 text-xs font-medium text-slate-700 mb-1.5"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-amber-600" aria-hidden="true" />
+                        Código atual de 6 dígitos do Google Authenticator
+                      </label>
+                      <input
+                        id="confirm-delete-company-totp"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={totpCode}
+                        onChange={(e) => {
+                          setTotpCode(e.target.value.replace(/\D+/g, '').slice(0, 6));
+                          if (deleteError) setDeleteError(null);
+                        }}
+                        placeholder="000000"
+                        className="w-full h-11 px-3.5 rounded-lg border border-slate-300 bg-white font-mono tabular-nums tracking-[0.25em] text-base text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500"
+                      />
+                    </div>
+                  </div>
+                )}
+              </>
+            ) : null}
+
+            {deleteError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+              >
+                {deleteError}
+              </div>
+            )}
+
+            <div className="pt-4 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deleting}
+                className="h-10 px-4 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-medium transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!canSubmitDelete}
+                className="h-10 px-5 rounded-lg bg-red-600 hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors"
+              >
+                {deleting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                    Excluindo...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-4 h-4" aria-hidden="true" />
+                    Excluir empresa
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
     </div>
   );
 }
+

@@ -141,7 +141,7 @@ export interface JwtClaims {
   tenant_id?: string;
   challenge_id?: string;
   email: string;
-  role: 'founder' | 'master_admin' | 'client';
+  role: 'founder' | 'master_admin' | 'client' | 'team_member';
   name: string;
   token_version?: number;
   iat: number;

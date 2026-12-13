@@ -126,9 +126,11 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  // Strict tenant isolation: company MUST belong to the authenticated JWT's tenant_id
+  // Strict tenant isolation: company MUST belong to the authenticated JWT's tenant_id and not be deleted
   const ownedCompany = await dbCheck.db
-    .prepare(`SELECT id, tenant_id FROM companies WHERE id = ? AND tenant_id = ? LIMIT 1`)
+    .prepare(
+      `SELECT id, tenant_id FROM companies WHERE id = ? AND tenant_id = ? AND deleted_at IS NULL LIMIT 1`
+    )
     .bind(companyId, authoritativeTenantId)
     .first<{ id: string; tenant_id: string }>();
 

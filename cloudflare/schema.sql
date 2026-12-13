@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   email TEXT NOT NULL UNIQUE COLLATE NOCASE,
   password_hash TEXT NOT NULL,
-  role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
+  role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'team_member', 'staff', 'operacional', 'equipe', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
   phone TEXT,
   company_name TEXT,
   company_type TEXT DEFAULT 'PJ',
@@ -59,6 +59,10 @@ CREATE TABLE IF NOT EXISTS companies (
   city_state TEXT NOT NULL,
   pix_key TEXT,
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  deleted_at TEXT,
+  deleted_by TEXT,
+  purge_after TEXT,
+  purged_at TEXT,
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
   FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
@@ -67,6 +71,8 @@ CREATE TABLE IF NOT EXISTS companies (
 CREATE INDEX IF NOT EXISTS idx_companies_tenant ON companies (tenant_id);
 CREATE INDEX IF NOT EXISTS idx_companies_owner ON companies (owner_id);
 CREATE INDEX IF NOT EXISTS idx_companies_owner_active ON companies (owner_id, active);
+CREATE INDEX IF NOT EXISTS idx_companies_deleted_at ON companies (deleted_at);
+CREATE INDEX IF NOT EXISTS idx_companies_tenant_deleted ON companies (tenant_id, deleted_at);
 
 -- -----------------------------------------------------------------------------
 -- 3. Clients (Final Buffet Customers isolated by tenant_id + company_id)

@@ -72,7 +72,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     name TEXT NOT NULL,
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
+    role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'team_member', 'staff', 'operacional', 'equipe', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
     phone TEXT,
     company_name TEXT,
     company_type TEXT DEFAULT 'PJ',
@@ -112,6 +112,10 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     city_state TEXT NOT NULL,
     pix_key TEXT,
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    deleted_at TEXT,
+    deleted_by TEXT,
+    purge_after TEXT,
+    purged_at TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
@@ -119,6 +123,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_companies_tenant ON companies (tenant_id)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_owner ON companies (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_owner_active ON companies (owner_id, active)`,
+  `CREATE INDEX IF NOT EXISTS idx_companies_deleted_at ON companies (deleted_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_companies_tenant_deleted ON companies (tenant_id, deleted_at)`,
 
   `CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY,
@@ -470,6 +476,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
       existingSql &&
       (!existingSql.includes("'founder'") ||
         !existingSql.includes("'master_admin'") ||
+        !existingSql.includes("'team_member'") ||
         !userCols.has('tenant_id'))
     ) {
       const hasTenant = userCols.has('tenant_id');
@@ -497,7 +504,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
           name TEXT NOT NULL,
           email TEXT NOT NULL UNIQUE COLLATE NOCASE,
           password_hash TEXT NOT NULL,
-          role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
+          role TEXT NOT NULL DEFAULT 'client' CHECK (role IN ('founder', 'master_admin', 'client', 'team_member', 'staff', 'operacional', 'equipe', 'CLIENT', 'MENTOR_ADMIN', 'admin')),
           phone TEXT,
           company_name TEXT,
           company_type TEXT DEFAULT 'PJ',
@@ -539,6 +546,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
              CASE
                WHEN LOWER(email) = '${FOUNDER_EMAIL}' THEN 'founder'
                WHEN LOWER(role) IN ('admin', 'mentor_admin', 'master_admin') THEN 'master_admin'
+               WHEN LOWER(role) IN ('team_member', 'staff', 'operacional', 'equipe') THEN 'team_member'
                ELSE 'client'
              END,
              phone,
@@ -635,6 +643,27 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
         err instanceof Error ? err.message : err
       );
     }
+  }
+
+  // 3. Ensure `companies` soft-delete & 30-day purge lifecycle columns exist on legacy D1 databases
+  try {
+    const companyCols = await getTableColumns(db, 'companies');
+    const companyAlters: Array<[string, string]> = [
+      ['deleted_at', 'TEXT'],
+      ['deleted_by', 'TEXT'],
+      ['purge_after', 'TEXT'],
+      ['purged_at', 'TEXT'],
+    ];
+    for (const [col, def] of companyAlters) {
+      if (companyCols.size > 0 && !companyCols.has(col)) {
+        await db.prepare(`ALTER TABLE companies ADD COLUMN ${col} ${def}`).run();
+      }
+    }
+  } catch (err) {
+    console.error(
+      '[BuffeTech D1 Companies Lifecycle Migration Warning]',
+      err instanceof Error ? err.message : err
+    );
   }
 }
 
