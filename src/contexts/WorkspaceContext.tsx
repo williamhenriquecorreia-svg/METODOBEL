@@ -108,7 +108,7 @@ interface WorkspaceContextValue {
 const WorkspaceContext = createContext<WorkspaceContextValue | undefined>(undefined);
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
-  const { user, isLoading: isAuthLoading } = useAuth();
+  const { user, authStage, isLoading: isAuthLoading } = useAuth();
   const { showToast } = useToast();
 
   const [companies, setCompanies] = useState<Company[]>([]);
@@ -132,19 +132,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
-  // Load workspace data when authenticated user changes
+  // Load workspace data strictly when session is fully authenticated (after password + 2FA)
   useEffect(() => {
     let active = true;
 
     async function loadUserWorkspace() {
-      if (!user) {
+      if (!user || authStage !== 'AUTHENTICATED') {
         setCompanies([]);
         setActiveCompanyId(null);
         setClients([]);
         setEvents([]);
         setActionPlan([]);
         setNotifications([]);
-        if (!isAuthLoading) {
+        if (!isAuthLoading && authStage === 'UNAUTHENTICATED') {
           setCurrentRoute('dashboard');
         }
         setIsLoadingWorkspace(false);
@@ -183,7 +183,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [user]);
+  }, [user, authStage, isAuthLoading]);
 
   const activeCompany = useMemo(() => {
     if (!companies.length) return null;

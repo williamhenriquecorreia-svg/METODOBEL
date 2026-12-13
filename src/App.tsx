@@ -21,6 +21,9 @@ import { JuridicoModule } from './modules/juridico/JuridicoModule';
 import { OperacionalModule } from './modules/operacional/OperacionalModule';
 import { FirstAccessPasswordPage } from './pages/auth/FirstAccessPasswordPage';
 import { LoginPage } from './pages/auth/LoginPage';
+import { ResetPasswordPage } from './pages/auth/ResetPasswordPage';
+import { TotpChallengePage } from './pages/auth/TotpChallengePage';
+import { TotpSetupPage } from './pages/auth/TotpSetupPage';
 import { ClientesEventosPage } from './pages/core/ClientesEventosPage';
 import { ConfiguracoesPage } from './pages/core/ConfiguracoesPage';
 import { DashboardPage } from './pages/core/DashboardPage';
@@ -47,11 +50,25 @@ function extractPublicPortalToken(pathname: string): string | null {
   return match ? decodeURIComponent(match[1]) : null;
 }
 
-function WorkspaceRouter() {
-  const { user, isLoading } = useAuth();
-  const { currentRoute, isLoadingWorkspace, needsOnboarding } = useWorkspace();
+function extractPasswordResetToken(pathname: string, search: string): string | null {
+  if (!/^\/redefinir-senha\/?$/.test(pathname)) return null;
+  const params = new URLSearchParams(search);
+  const token = params.get('token')?.trim();
+  return token && token.length > 0 ? token : null;
+}
 
-  if (isLoading || (user && isLoadingWorkspace)) {
+function WorkspaceRouter() {
+  const {
+    user,
+    authStage,
+    pendingSteps,
+    recoveryWarning,
+    dismissRecoveryWarning,
+    isLoading,
+  } = useAuth();
+  const { currentRoute, isLoadingWorkspace, needsOnboarding, navigate } = useWorkspace();
+
+  if (isLoading || (authStage === 'AUTHENTICATED' && user && isLoadingWorkspace)) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="text-center space-y-3">
@@ -64,12 +81,35 @@ function WorkspaceRouter() {
     );
   }
 
+  if (authStage === 'UNAUTHENTICATED') {
+    return <LoginPage />;
+  }
+
+  if (authStage === 'TOTP_CHALLENGE') {
+    return <TotpChallengePage />;
+  }
+
+  if (authStage === 'ONBOARDING') {
+    if (pendingSteps.mustChangePassword || user?.mustChangePassword) {
+      return <FirstAccessPasswordPage />;
+    }
+    return <TotpSetupPage mode="onboarding" />;
+  }
+
+  if (authStage === 'RECOVERY_CODES') {
+    return <TotpSetupPage mode="recovery_only" />;
+  }
+
   if (!user) {
     return <LoginPage />;
   }
 
   if (user.mustChangePassword) {
     return <FirstAccessPasswordPage />;
+  }
+
+  if (user.totpEnabled === false) {
+    return <TotpSetupPage mode="onboarding" />;
   }
 
   if (needsOnboarding) {
@@ -109,7 +149,35 @@ function WorkspaceRouter() {
     }
   };
 
-  return <AppShell>{renderPage()}</AppShell>;
+  return (
+    <AppShell>
+      {recoveryWarning && (
+        <div
+          role="alert"
+          className="mb-6 p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <p className="text-xs text-amber-950 font-medium leading-relaxed">{recoveryWarning}</p>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => navigate('configuracoes')}
+              className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold"
+            >
+              Gerar novos códigos
+            </button>
+            <button
+              type="button"
+              onClick={dismissRecoveryWarning}
+              className="h-8 px-2.5 rounded-lg border border-amber-300 text-amber-900 text-xs font-medium hover:bg-amber-100"
+            >
+              Dispensar
+            </button>
+          </div>
+        </div>
+      )}
+      {renderPage()}
+    </AppShell>
+  );
 }
 
 export default function App() {
@@ -122,16 +190,31 @@ export default function App() {
   const [publicPortalToken, setPublicPortalToken] = useState<string | null>(() =>
     extractPublicPortalToken(window.location.pathname)
   );
+  const [passwordResetToken, setPasswordResetToken] = useState<string | null>(() =>
+    extractPasswordResetToken(window.location.pathname, window.location.search)
+  );
 
   useEffect(() => {
     const syncPublicRoute = () => {
       setPublicSignToken(extractPublicSignToken(window.location.pathname));
       setPublicProposalToken(extractPublicProposalToken(window.location.pathname));
       setPublicPortalToken(extractPublicPortalToken(window.location.pathname));
+      setPasswordResetToken(
+        extractPasswordResetToken(window.location.pathname, window.location.search)
+      );
     };
     window.addEventListener('popstate', syncPublicRoute);
     return () => window.removeEventListener('popstate', syncPublicRoute);
   }, []);
+
+  if (passwordResetToken) {
+    return (
+      <ToastProvider>
+        <ResetPasswordPage token={passwordResetToken} />
+        <ToastContainer />
+      </ToastProvider>
+    );
+  }
 
   if (publicSignToken) {
     return (

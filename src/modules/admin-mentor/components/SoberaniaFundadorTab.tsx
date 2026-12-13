@@ -4,12 +4,15 @@ import {
   Check,
   Copy,
   KeyRound,
+  Link2,
   Lock,
+  MailWarning,
   Plus,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Trash2,
   Unlock,
   UserCog,
@@ -80,6 +83,36 @@ function getAuditActionMeta(action: string): {
       return { label: 'Admin Reativado', tone: 'success' };
     case 'UPDATE_USER':
       return { label: 'Alteração de Conta', tone: 'neutral' };
+    case 'LOGIN_FAILED':
+      return { label: 'Senha Incorreta', tone: 'warning' };
+    case 'LOGIN_LOCKED_ATTEMPTS':
+      return { label: 'Bloqueio 3 Tentativas', tone: 'danger' };
+    case 'PASSWORD_RESET_EMAIL_SENT':
+      return { label: 'E-mail Redefinição Enviado', tone: 'neutral' };
+    case 'PASSWORD_RESET_EMAIL_PENDING_CONFIG':
+      return { label: 'E-mail Pendente Config.', tone: 'warning' };
+    case 'PASSWORD_RESET_EMAIL_FAILED':
+      return { label: 'Falha Envio E-mail', tone: 'danger' };
+    case 'PASSWORD_CHANGED':
+      return { label: 'Senha Alterada', tone: 'success' };
+    case 'PASSWORD_RESET_COMPLETED':
+      return { label: 'Senha Redefinida (Link)', tone: 'success' };
+    case 'TOTP_ACTIVATED':
+      return { label: '2FA Ativado', tone: 'success' };
+    case 'TOTP_RECONFIGURED':
+      return { label: '2FA Reconfigurado', tone: 'warning' };
+    case 'ADMIN_RESET_2FA':
+      return { label: 'Reset de 2FA (Admin)', tone: 'warning' };
+    case 'REGENERATE_TEMP_PASSWORD':
+      return { label: 'Nova Senha Temp (72h)', tone: 'warning' };
+    case 'ADMIN_GENERATED_RESET_LINK':
+      return { label: 'Link Manual Redefinição', tone: 'neutral' };
+    case 'RECOVERY_CODE_USED':
+      return { label: 'Código Recuperação Usado', tone: 'warning' };
+    case 'RECOVERY_CODES_REGENERATED':
+      return { label: 'Códigos Regenerados', tone: 'neutral' };
+    case 'WEBHOOK_PROVISION_USER':
+      return { label: 'Provisionamento Webhook', tone: 'success' };
     default:
       return { label: action, tone: 'neutral' };
   }
@@ -101,21 +134,23 @@ export function SoberaniaFundadorTab() {
   const [masterName, setMasterName] = useState('');
   const [masterEmail, setMasterEmail] = useState('');
   const [masterPhone, setMasterPhone] = useState('');
+  const [masterIsTest, setMasterIsTest] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creatingMaster, setCreatingMaster] = useState(false);
 
-  // Generated credentials / recovery credentials modal
+  // Generated credentials / recovery credentials / one-time reset link modal
   const [credentialsModal, setCredentialsModal] = useState<{
     title: string;
     subtitle: string;
     email: string;
+    secretLabel: string;
     password: string;
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
   // Inline confirmation modal (no window.confirm)
   const [confirmModal, setConfirmModal] = useState<{
-    type: 'DELETE_MASTER' | 'EMERGENCY_LOCK' | 'EMERGENCY_RECOVER';
+    type: 'DELETE_MASTER' | 'EMERGENCY_LOCK' | 'EMERGENCY_RECOVER' | 'RESET_2FA';
     account: AdminAccountSummary;
     reason: string;
   } | null>(null);
@@ -196,17 +231,20 @@ export function SoberaniaFundadorTab() {
         name: masterName.trim(),
         email: submittedEmail,
         phone: masterPhone.trim() || undefined,
+        isTest: masterIsTest,
       });
       setCreateModalOpen(false);
       setMasterName('');
       setMasterEmail('');
       setMasterPhone('');
+      setMasterIsTest(false);
       setCopiedCreds(false);
       setCredentialsModal({
         title: 'Novo Admin Mestre Provisionado',
         subtitle:
-          'Envie esta senha provisória por canal seguro. O sistema exigirá troca imediata no primeiro acesso.',
+          'Envie esta senha temporária (válida por 72h, uso único) por canal seguro. O primeiro acesso exigirá troca de senha e ativação do Google Authenticator.',
         email: submittedEmail,
+        secretLabel: 'Senha temporária (72h)',
         password: result.provisionalPassword,
       });
       showToast('Admin Mestre criado com sucesso', { variant: 'success' });
@@ -242,6 +280,44 @@ export function SoberaniaFundadorTab() {
     }
   };
 
+  const handleSecurityQuickAction = async (
+    account: AdminAccountSummary,
+    action: 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+  ) => {
+    setBusyActionId(account.id);
+    setCopiedCreds(false);
+    try {
+      const res = await storageService.sovereigntySecurityAction(account.id, action);
+      if (action === 'REGENERATE_TEMP_PASSWORD' && res.provisionalPassword) {
+        setCredentialsModal({
+          title: 'Nova Senha Temporária Gerada (72h)',
+          subtitle:
+            'A senha anterior foi invalidada e todas as sessões foram revogadas. Exibição única.',
+          email: account.email,
+          secretLabel: 'Senha temporária (uso único)',
+          password: res.provisionalPassword,
+        });
+      } else if (action === 'GENERATE_RESET_LINK' && res.resetUrl) {
+        setCredentialsModal({
+          title: 'Link Manual de Redefinição de Senha (30 min)',
+          subtitle:
+            'Envie este link de uso único ao usuário. O Google Authenticator continuará obrigatório no login.',
+          email: account.email,
+          secretLabel: 'Link de redefinição',
+          password: res.resetUrl,
+        });
+      }
+      await loadSnapshot();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível concluir a ação de segurança.',
+        { variant: 'error' }
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
   const handleConfirmAction = async () => {
     if (!confirmModal) return;
     const { type, account } = confirmModal;
@@ -253,14 +329,18 @@ export function SoberaniaFundadorTab() {
       } else if (type === 'EMERGENCY_LOCK') {
         await storageService.emergencyLockAccount(account.id);
         showToast(`Conta ${account.email} bloqueada e tokens revogados`, { variant: 'warning' });
+      } else if (type === 'RESET_2FA') {
+        await storageService.sovereigntySecurityAction(account.id, 'RESET_2FA');
+        showToast(`2FA de ${account.email} resetado e sessões revogadas`, { variant: 'warning' });
       } else if (type === 'EMERGENCY_RECOVER') {
         const result = await storageService.emergencyRecoverAccount(account.id);
         setCopiedCreds(false);
         setCredentialsModal({
           title: 'Conta Recuperada em Modo Emergencial',
           subtitle:
-            'A conta foi reativada, todas as sessões anteriores foram invalidadas e uma nova senha temporária foi emitida.',
+            'A conta foi reativada, todas as sessões anteriores foram invalidadas e uma nova senha temporária (72h) foi emitida.',
           email: account.email,
+          secretLabel: 'Senha temporária (72h)',
           password: result.recoveryPassword,
         });
         showToast(`Conta ${account.email} recuperada com nova senha temporária`, {
@@ -281,13 +361,13 @@ export function SoberaniaFundadorTab() {
 
   const handleCopyCredentials = async () => {
     if (!credentialsModal) return;
-    const text = `Acesso Administrativo ${BRAND_CONFIG.name}\nE-mail: ${credentialsModal.email}\nSenha temporária: ${credentialsModal.password}`;
+    const text = `${credentialsModal.title} — ${BRAND_CONFIG.name}\nE-mail: ${credentialsModal.email}\n${credentialsModal.secretLabel}: ${credentialsModal.password}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
       showToast('Credenciais copiadas para a área de transferência', { variant: 'info' });
     } catch {
-      showToast('Copie as credenciais exibidas na tela', { variant: 'info' });
+      showToast('Copie as informações exibidas na tela', { variant: 'info' });
     }
   };
 
@@ -368,6 +448,29 @@ export function SoberaniaFundadorTab() {
         </div>
       )}
 
+      {snapshot?.emailDeliveryStatus &&
+        (!snapshot.emailDeliveryStatus.emailConfigured ||
+          snapshot.emailDeliveryStatus.pendingCount > 0) && (
+          <div
+            role="status"
+            className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3 text-xs text-amber-950"
+          >
+            <MailWarning className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="font-semibold">
+                Envio automático de e-mails de redefinição pendente de configuração (EMAIL_API_KEY /
+                EMAIL_FROM)
+              </p>
+              <p className="text-amber-900/90 leading-relaxed">
+                Enquanto o serviço transacional do domínio buffetech.com.br não estiver configurado,
+                solicitações de troca por e-mail ficam registradas como pendentes (
+                {snapshot.emailDeliveryStatus.pendingCount} pendente(s)) e você pode gerar um link
+                manual de 30 minutos na tabela abaixo.
+              </p>
+            </div>
+          </div>
+        )}
+
       {loading && !snapshot ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 space-y-3">
           {[1, 2, 3].map((i) => (
@@ -419,6 +522,20 @@ export function SoberaniaFundadorTab() {
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="text-sm font-semibold text-slate-900">{admin.name}</p>
                           <StatusBadge label={st.label} tone={st.tone} />
+                          <span
+                            className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                              admin.totpEnabled
+                                ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                : 'bg-amber-50 border-amber-200 text-amber-800'
+                            }`}
+                          >
+                            {admin.totpEnabled ? '2FA Ativo' : '2FA Pendente'}
+                          </span>
+                          {admin.isTest && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-100 border-slate-300 text-slate-700">
+                              Conta de Teste
+                            </span>
+                          )}
                         </div>
                         <p className="text-xs font-mono text-slate-500 break-all">
                           {admin.email} · tenant: {admin.tenantId}
@@ -426,6 +543,21 @@ export function SoberaniaFundadorTab() {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() =>
+                            setConfirmModal({
+                              type: 'RESET_2FA',
+                              account: admin,
+                              reason: '',
+                            })
+                          }
+                          className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
+                          Resetar 2FA
+                        </button>
                         <button
                           type="button"
                           disabled={isBusy}
@@ -481,7 +613,7 @@ export function SoberaniaFundadorTab() {
                     Bloqueio &amp; Recuperação de Emergência
                   </h3>
                   <p className="text-xs text-slate-500">
-                    Revogue sessões JWT imediatamente ou emita nova senha temporária de recuperação para qualquer conta não-fundadora.
+                    Revogue sessões JWT imediatamente, resete 2FA, reemita senha temporária (72h) ou gere link manual de redefinição (30m) para qualquer conta não-fundadora.
                   </p>
                 </div>
               </div>
@@ -513,7 +645,7 @@ export function SoberaniaFundadorTab() {
                     <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
                       <th className="py-3 px-6">Conta &amp; Tenant</th>
                       <th className="py-3 px-4">Perfil</th>
-                      <th className="py-3 px-4">Status</th>
+                      <th className="py-3 px-4">Status &amp; 2FA</th>
                       <th className="py-3 px-6 text-right">Ações de Emergência</th>
                     </tr>
                   </thead>
@@ -524,7 +656,14 @@ export function SoberaniaFundadorTab() {
                       return (
                         <tr key={acc.id} className="hover:bg-slate-50/70">
                           <td className="py-3.5 px-6">
-                            <p className="font-semibold text-slate-900 text-sm">{acc.name}</p>
+                            <div className="flex items-center gap-2">
+                              <p className="font-semibold text-slate-900 text-sm">{acc.name}</p>
+                              {acc.isTest && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-100 border-slate-300 text-slate-700">
+                                  Teste
+                                </span>
+                              )}
+                            </div>
                             <p className="font-mono text-[11px] text-slate-500 mt-0.5">
                               {acc.email} · {acc.tenantId}
                             </p>
@@ -533,10 +672,47 @@ export function SoberaniaFundadorTab() {
                             {getUserRoleLabel(acc.role, acc.email)}
                           </td>
                           <td className="py-3.5 px-4 whitespace-nowrap">
-                            <StatusBadge label={st.label} tone={st.tone} />
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge label={st.label} tone={st.tone} />
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                  acc.totpEnabled
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                {acc.totpEnabled ? '2FA Ativo' : '2FA Pendente'}
+                              </span>
+                            </div>
                           </td>
                           <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setConfirmModal({
+                                    type: 'RESET_2FA',
+                                    account: acc,
+                                    reason: '',
+                                  })
+                                }
+                                className="h-8 px-2.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-40 text-amber-900 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
+                                Resetar 2FA
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  handleSecurityQuickAction(acc, 'GENERATE_RESET_LINK')
+                                }
+                                className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40 text-slate-700 text-xs font-semibold inline-flex items-center gap-1"
+                              >
+                                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                Link 30m
+                              </button>
                               <button
                                 type="button"
                                 disabled={isBusy || acc.subscriptionStatus === 'SUSPENSA'}
@@ -550,7 +726,7 @@ export function SoberaniaFundadorTab() {
                                 className="h-8 px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-40 text-red-700 text-xs font-semibold inline-flex items-center gap-1"
                               >
                                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                                Bloquear Agora
+                                Bloquear
                               </button>
                               <button
                                 type="button"
@@ -565,7 +741,7 @@ export function SoberaniaFundadorTab() {
                                 className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-800 text-xs font-semibold inline-flex items-center gap-1"
                               >
                                 <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                                Recuperar Acesso
+                                Recuperar
                               </button>
                             </div>
                           </td>
@@ -701,6 +877,18 @@ export function SoberaniaFundadorTab() {
             />
           </div>
 
+          <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer text-xs text-slate-700">
+            <input
+              type="checkbox"
+              checked={masterIsTest}
+              onChange={(e) => setMasterIsTest(e.target.checked)}
+              className="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+            />
+            <span>
+              Marcar como conta de teste individual (<span className="font-mono">is_test</span>).
+            </span>
+          </label>
+
           {createError && (
             <div
               role="alert"
@@ -741,16 +929,16 @@ export function SoberaniaFundadorTab() {
             <div className="p-5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
               <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
                 <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Credencial temporária gerada com segurança
+                Informação gerada com segurança (exibição única)
               </div>
               <dl className="bg-white border border-emerald-200/80 rounded-lg p-4 space-y-2 text-xs">
                 <div className="flex justify-between gap-2">
                   <dt className="text-slate-500">E-mail:</dt>
                   <dd className="font-mono text-slate-900">{credentialsModal.email}</dd>
                 </div>
-                <div className="flex justify-between gap-2">
-                  <dt className="text-slate-500">Senha temporária:</dt>
-                  <dd className="font-mono font-semibold text-amber-700">
+                <div className="space-y-1">
+                  <dt className="text-slate-500">{credentialsModal.secretLabel}:</dt>
+                  <dd className="font-mono font-semibold text-amber-700 break-all">
                     {credentialsModal.password}
                   </dd>
                 </div>
@@ -768,7 +956,7 @@ export function SoberaniaFundadorTab() {
                 ) : (
                   <Copy className="w-4 h-4" aria-hidden="true" />
                 )}
-                {copiedCreds ? 'Copiado' : 'Copiar Credenciais'}
+                {copiedCreds ? 'Copiado' : 'Copiar'}
               </button>
               <button
                 type="button"
@@ -782,7 +970,7 @@ export function SoberaniaFundadorTab() {
         )}
       </Modal>
 
-      {/* Emergency / Deletion Confirmation Modal */}
+      {/* Emergency / Deletion / 2FA Reset Confirmation Modal */}
       <Modal
         open={Boolean(confirmModal)}
         title={
@@ -790,7 +978,9 @@ export function SoberaniaFundadorTab() {
             ? 'Confirmar Exclusão de Admin Mestre'
             : confirmModal?.type === 'EMERGENCY_LOCK'
               ? 'Confirmar Bloqueio de Emergência'
-              : 'Confirmar Recuperação de Emergência'
+              : confirmModal?.type === 'RESET_2FA'
+                ? 'Confirmar Reset de 2FA (Google Authenticator)'
+                : 'Confirmar Recuperação de Emergência'
         }
         description={
           confirmModal
@@ -806,7 +996,9 @@ export function SoberaniaFundadorTab() {
                 ? 'Esta ação remove permanentemente o acesso deste Administrador Mestre e registra o evento no log de auditoria.'
                 : confirmModal.type === 'EMERGENCY_LOCK'
                   ? 'A conta será suspensa imediatamente e todas as sessões JWT ativas serão revogadas pelo servidor.'
-                  : 'A conta será reativada, todas as sessões antigas serão encerradas e uma nova senha temporária será gerada com troca obrigatória.'}
+                  : confirmModal.type === 'RESET_2FA'
+                    ? 'O segredo TOTP e os códigos de recuperação atuais serão removidos e todas as sessões ativas serão encerradas. No próximo login, o usuário deverá configurar um novo Google Authenticator.'
+                    : 'A conta será reativada, todas as sessões antigas serão encerradas e uma nova senha temporária (72h) será gerada com troca obrigatória.'}
             </p>
 
             {confirmModal.type === 'EMERGENCY_LOCK' && (
@@ -845,14 +1037,18 @@ export function SoberaniaFundadorTab() {
                 className={`h-10 px-5 rounded-lg text-xs font-semibold text-white disabled:opacity-60 ${
                   confirmModal.type === 'EMERGENCY_RECOVER'
                     ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : 'bg-red-600 hover:bg-red-700'
+                    : confirmModal.type === 'RESET_2FA'
+                      ? 'bg-amber-600 hover:bg-amber-700'
+                      : 'bg-red-600 hover:bg-red-700'
                 }`}
               >
                 {confirmModal.type === 'DELETE_MASTER'
                   ? 'Excluir Permanentemente'
                   : confirmModal.type === 'EMERGENCY_LOCK'
                     ? 'Confirmar Bloqueio'
-                    : 'Gerar Senha de Recuperação'}
+                    : confirmModal.type === 'RESET_2FA'
+                      ? 'Confirmar Reset de 2FA'
+                      : 'Gerar Senha de Recuperação'}
               </button>
             </div>
           </div>

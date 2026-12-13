@@ -4,7 +4,9 @@ import {
   generateSecureToken,
   hashPassword,
   requireAuth,
+  sha256Hex,
 } from '../_lib/crypto';
+import { resolvePublicAppOrigin } from '../_lib/totp';
 import {
   errorJsonResponse,
   guardFounderImmutability,
@@ -20,6 +22,9 @@ import {
   type PagesFunction,
 } from '../_lib/types';
 
+const TEMP_PASSWORD_TTL_MS = 72 * 60 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+
 interface AccountRow {
   id: string;
   tenant_id: string;
@@ -29,6 +34,9 @@ interface AccountRow {
   phone: string | null;
   company_name: string | null;
   must_change_password: number;
+  temp_password_expires_at: string | null;
+  is_test: number;
+  totp_enabled: number;
   active_modules_json: string;
   subscription_status: string;
   plan_name: string;
@@ -109,6 +117,9 @@ function serializeAccount(row: AccountRow) {
     phone: row.phone || '',
     companyName: row.company_name || '',
     mustChangePassword: Boolean(row.must_change_password),
+    tempPasswordExpiresAt: row.temp_password_expires_at || undefined,
+    isTest: Boolean(row.is_test),
+    totpEnabled: Boolean(row.totp_enabled),
     subscriptionStatus: row.subscription_status,
     planName: row.plan_name,
     tokenVersion: Number(row.token_version ?? 1),
@@ -120,8 +131,6 @@ function serializeAccount(row: AccountRow) {
 /**
  * GET /api/admin/sovereignty
  * Strictly restricted to `role === 'founder'`.
- * Returns founder status, list of `master_admin` users, all non-founder accounts for emergency control,
- * and immutable `admin_audit_logs`.
  */
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const check = await requireFounderActor(request, env);
@@ -132,6 +141,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
   const accountsRes = await db
     .prepare(
       `SELECT id, tenant_id, name, email, role, phone, company_name, must_change_password,
+              temp_password_expires_at, is_test, totp_enabled,
               active_modules_json, subscription_status, plan_name, token_version, created_at, updated_at
        FROM users
        ORDER BY created_at DESC`
@@ -147,6 +157,28 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
        LIMIT 100`
     )
     .all<AuditLogRow>();
+
+  const emailQueueRes = await db
+    .prepare(
+      `SELECT id, recipient_email, email_type, status, detail, created_at
+       FROM email_delivery_queue
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .all<{
+      id: string;
+      recipient_email: string;
+      email_type: string;
+      status: string;
+      detail: string;
+      created_at: string;
+    }>();
+
+  const pendingRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM email_delivery_queue WHERE status IN ('PENDING_CONFIG', 'FAILED')`
+    )
+    .first<{ cnt: number }>();
 
   const serialized = (accountsRes.results || []).map(serializeAccount);
   const masterAdmins = serialized.filter((a) => a.role === 'master_admin');
@@ -176,6 +208,18 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
         detail: log.detail,
         createdAt: log.created_at,
       })),
+      emailDeliveryStatus: {
+        emailConfigured: Boolean(typeof env?.EMAIL_API_KEY === 'string' && env.EMAIL_API_KEY.trim()),
+        pendingCount: Number(pendingRow?.cnt ?? 0),
+        recentEvents: (emailQueueRes.results || []).map((ev) => ({
+          id: ev.id,
+          recipientEmail: ev.recipient_email,
+          emailType: ev.email_type,
+          status: ev.status,
+          detail: ev.detail,
+          createdAt: ev.created_at,
+        })),
+      },
     },
     200,
     request,
@@ -186,12 +230,6 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 /**
  * POST /api/admin/sovereignty
  * Strictly restricted to `role === 'founder'`.
- * Actions:
- *  - CREATE_MASTER_ADMIN
- *  - TOGGLE_MASTER_STATUS
- *  - DELETE_MASTER_ADMIN
- *  - EMERGENCY_LOCK (suspends + increments token_version to revoke active JWTs immediately)
- *  - EMERGENCY_RECOVER (reactivates + rotates provisional recovery password + increments token_version)
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const check = await requireFounderActor(request, env);
@@ -205,6 +243,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     email?: unknown;
     phone?: unknown;
     targetUserId?: unknown;
+    isTest?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -218,6 +257,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : null;
+    const isTest = body.isTest === true ? 1 : 0;
 
     if (name.length < 2 || name.length > 120) {
       return errorJsonResponse('Nome do Admin Mestre inválido.', 'INVALID_NAME', 400, request, env);
@@ -245,16 +285,28 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     const tenantId = generateSecureToken('tenant', 9);
     const provisionalPassword = generateProvisionalPassword();
     const passwordHash = await hashPassword(provisionalPassword);
+    const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
     const fullModules = parseActiveModulesToAddonMap(null, true);
 
     await db
       .prepare(
         `INSERT INTO users (
            id, tenant_id, name, email, password_hash, role, phone,
-           must_change_password, active_modules_json, subscription_status, plan_name, token_version
-         ) VALUES (?, ?, ?, ?, ?, 'master_admin', ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', 'Admin Mestre BuffeTech', 1)`
+           must_change_password, temp_password_expires_at, temp_password_used, is_test, totp_enabled,
+           active_modules_json, subscription_status, plan_name, token_version
+         ) VALUES (?, ?, ?, ?, ?, 'master_admin', ?, 1, ?, 0, ?, 0, ?, 'PENDENTE_PRIMEIRO_ACESSO', 'Admin Mestre BuffeTech', 1)`
       )
-      .bind(userId, tenantId, name, email, passwordHash, phone, JSON.stringify(fullModules))
+      .bind(
+        userId,
+        tenantId,
+        name,
+        email,
+        passwordHash,
+        phone,
+        tempExpiresAt,
+        isTest,
+        JSON.stringify(fullModules)
+      )
       .run();
 
     await recordAdminAuditLog(db, {
@@ -264,7 +316,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       action: 'CREATE_MASTER_ADMIN',
       targetUserId: userId,
       targetEmail: email,
-      detail: `Novo Admin Mestre (${name}) criado pelo Fundador com tenant ${tenantId}.`,
+      detail: `Novo Admin Mestre (${name}) criado pelo Fundador com senha temporária de 72h e tenant ${tenantId}.`,
     });
 
     return jsonResponse(
@@ -276,7 +328,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         name,
         email,
         role: 'master_admin',
+        isTest: Boolean(isTest),
         provisionalPassword,
+        tempPasswordExpiresAt: tempExpiresAt,
       },
       201,
       request,
@@ -399,32 +453,37 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  if (action === 'EMERGENCY_RECOVER') {
+  if (action === 'EMERGENCY_RECOVER' || action === 'REGENERATE_TEMP_PASSWORD') {
     const recoveryPassword = generateProvisionalPassword();
     const recoveryHash = await hashPassword(recoveryPassword);
+    const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
     const nextTokenVersion = Number(target.token_version ?? 1) + 1;
 
     await db
       .prepare(
         `UPDATE users
-         SET subscription_status = 'ATIVA',
+         SET subscription_status = CASE WHEN subscription_status = 'SUSPENSA' THEN 'ATIVA' ELSE subscription_status END,
              password_hash = ?,
              must_change_password = 1,
+             temp_password_expires_at = ?,
+             temp_password_used = 0,
+             failed_login_attempts = 0,
+             login_locked_until = NULL,
              token_version = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
          WHERE id = ?`
       )
-      .bind(recoveryHash, nextTokenVersion, target.id)
+      .bind(recoveryHash, tempExpiresAt, nextTokenVersion, target.id)
       .run();
 
     await recordAdminAuditLog(db, {
       actorUserId: founder.id,
       actorEmail: founder.email,
       actorRole: 'founder',
-      action: 'EMERGENCY_RECOVER',
+      action: action === 'EMERGENCY_RECOVER' ? 'EMERGENCY_RECOVER' : 'REGENERATE_TEMP_PASSWORD',
       targetUserId: target.id,
       targetEmail: target.email,
-      detail: `Recuperação de emergência acionada: conta reativada com senha temporária obrigatória e tokens revogados (v${nextTokenVersion}).`,
+      detail: `Nova senha temporária (72h) emitida pelo Fundador; sessões revogadas (v${nextTokenVersion}).`,
     });
 
     return jsonResponse(
@@ -434,8 +493,87 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         targetUserId: target.id,
         subscriptionStatus: 'ATIVA',
         recoveryPassword,
+        provisionalPassword: recoveryPassword,
+        tempPasswordExpiresAt: tempExpiresAt,
         tokenVersion: nextTokenVersion,
       },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (action === 'RESET_2FA') {
+    const nextTokenVersion = Number(target.token_version ?? 1) + 1;
+    const nowIso = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE users
+           SET totp_secret_enc = NULL,
+               totp_pending_enc = NULL,
+               totp_enabled = 0,
+               totp_last_step = NULL,
+               token_version = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`
+        )
+        .bind(nextTokenVersion, target.id),
+      db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(target.id),
+      db
+        .prepare(
+          `UPDATE totp_challenges SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`
+        )
+        .bind(nowIso, target.id),
+    ]);
+
+    await recordAdminAuditLog(db, {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      action: 'ADMIN_RESET_2FA',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: `2FA (Google Authenticator) resetado pelo Fundador e sessões encerradas (v${nextTokenVersion}).`,
+    });
+
+    return jsonResponse(
+      { ok: true, action, targetUserId: target.id, tokenVersion: nextTokenVersion },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (action === 'GENERATE_RESET_LINK') {
+    const rawResetToken = generateSecureToken('rst', 24);
+    const tokenHash = await sha256Hex(rawResetToken);
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_by_admin_id)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .bind(generateSecureToken('prt', 9), target.id, tokenHash, expiresAt, founder.id)
+      .run();
+
+    const origin = resolvePublicAppOrigin(request, env);
+    const resetUrl = `${origin}/redefinir-senha?token=${encodeURIComponent(rawResetToken)}`;
+
+    await recordAdminAuditLog(db, {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      action: 'ADMIN_GENERATED_RESET_LINK',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: 'Link manual de redefinição (30 min, uso único) emitido pelo Fundador.',
+    });
+
+    return jsonResponse(
+      { ok: true, action, targetUserId: target.id, resetUrl, expiresAt },
       200,
       request,
       env

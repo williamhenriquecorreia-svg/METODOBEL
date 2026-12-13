@@ -57,6 +57,40 @@ export type AdminRouteId = 'torre-mentor';
 
 export type AppRouteId = CoreRouteId | AddonModuleId | AdminRouteId;
 
+export type AuthStage =
+  | 'UNAUTHENTICATED'
+  | 'ONBOARDING'
+  | 'TOTP_CHALLENGE'
+  | 'RECOVERY_CODES'
+  | 'AUTHENTICATED';
+
+export interface PendingAuthSteps {
+  mustChangePassword: boolean;
+  mustSetupTotp: boolean;
+}
+
+export interface TotpSetupPayload {
+  issuer: string;
+  account: string;
+  manualSecret: string;
+  otpauthUri: string;
+}
+
+export interface EmailDeliveryEvent {
+  id: string;
+  recipientEmail: string;
+  emailType: string;
+  status: 'SENT' | 'PENDING_CONFIG' | 'FAILED';
+  detail: string;
+  createdAt: string;
+}
+
+export interface EmailDeliveryStatusSummary {
+  emailConfigured: boolean;
+  pendingCount: number;
+  recentEvents: EmailDeliveryEvent[];
+}
+
 export interface User {
   id: string;
   tenantId?: string;
@@ -64,6 +98,8 @@ export interface User {
   email: string;
   role: UserRole;
   mustChangePassword: boolean;
+  totpEnabled?: boolean;
+  isTest?: boolean;
   avatarUrl?: string;
   createdAt: string;
 }
@@ -77,6 +113,9 @@ export interface AdminAccountSummary {
   phone?: string;
   companyName?: string;
   mustChangePassword: boolean;
+  tempPasswordExpiresAt?: string;
+  totpEnabled?: boolean;
+  isTest?: boolean;
   subscriptionStatus: string;
   planName: string;
   tokenVersion?: number;
@@ -108,6 +147,7 @@ export interface SoberaniaSnapshot {
   masterAdmins: AdminAccountSummary[];
   allAccounts: AdminAccountSummary[];
   auditLogs: AdminAuditLogEntry[];
+  emailDeliveryStatus?: EmailDeliveryStatusSummary;
 }
 
 export interface Company {
@@ -218,7 +258,10 @@ export interface ClientAccount {
   mrr: number;
   mentorshipProgress: number;
   enabledAddons: AddonModuleId[];
-  provisionalPassword?: string;
+  totpEnabled?: boolean;
+  mustChangePassword?: boolean;
+  tempPasswordExpiresAt?: string;
+  isTest?: boolean;
   createdAt: string;
 }
 

@@ -1,4 +1,12 @@
-import type { AddonModuleId, SoberaniaSnapshot, User, UserRole } from '../types';
+import type {
+  AddonModuleId,
+  EmailDeliveryStatusSummary,
+  PendingAuthSteps,
+  SoberaniaSnapshot,
+  TotpSetupPayload,
+  User,
+  UserRole,
+} from '../types';
 import type {
   CommercialProposal,
   GuestKind,
@@ -33,6 +41,16 @@ function readViteApiBaseUrl(): string {
 }
 
 export const API_BASE_URL = readViteApiBaseUrl();
+
+export function readTurnstileSiteKey(): string {
+  try {
+    const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env;
+    const raw = env?.VITE_TURNSTILE_SITE_KEY;
+    return typeof raw === 'string' ? raw.trim() : '';
+  } catch {
+    return '';
+  }
+}
 
 export function isCloudflareApiConfigured(overrideBaseUrl?: string): boolean {
   const value = overrideBaseUrl !== undefined ? overrideBaseUrl.trim() : API_BASE_URL;
@@ -72,11 +90,13 @@ export function buildApiEndpointUrl(path: string, baseUrl: string = API_BASE_URL
 
 export class ApiClientError extends Error {
   readonly status: number;
+  readonly code?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = 'ApiClientError';
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -141,20 +161,44 @@ export async function apiRequest<T>(
       typeof (parsed as { error?: unknown }).error === 'string'
         ? (parsed as { error: string }).error
         : `Erro na API (${response.status}).`;
-    throw new ApiClientError(serverMessage, response.status);
+    const serverCode =
+      parsed &&
+      typeof parsed === 'object' &&
+      'code' in parsed &&
+      typeof (parsed as { code?: unknown }).code === 'string'
+        ? (parsed as { code: string }).code
+        : undefined;
+    throw new ApiClientError(serverMessage, response.status, serverCode);
   }
 
   return parsed as T;
 }
 
+export interface CloudflareSubscriptionDto {
+  planName: string;
+  status: string;
+  enabledAddons: Record<AddonModuleId, boolean>;
+}
+
 export interface CloudflareLoginResponse {
+  ok: boolean;
+  authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+  token: string;
+  expiresInSeconds?: number;
+  pendingSteps?: PendingAuthSteps;
+  user?: User;
+}
+
+export interface CloudflareAuthenticatedResponse {
+  ok: boolean;
+  authStage: 'AUTHENTICATED';
   token: string;
   user: User;
-  subscription?: {
-    planName: string;
-    status: string;
-    enabledAddons: Record<AddonModuleId, boolean>;
-  };
+  subscription?: CloudflareSubscriptionDto;
+  recoveryCodes?: string[];
+  usedRecoveryCode?: boolean;
+  remainingRecoveryCodes?: number;
+  recoveryWarning?: string;
 }
 
 export interface CloudflareSplitChargeResponse {
@@ -181,6 +225,9 @@ export interface RemoteAdminUser {
   companyType: 'PF' | 'PJ';
   cityState: string;
   mustChangePassword: boolean;
+  tempPasswordExpiresAt?: string;
+  totpEnabled?: boolean;
+  isTest?: boolean;
   subscriptionStatus: string;
   planName: string;
   enabledAddons: Record<AddonModuleId, boolean>;
@@ -197,10 +244,14 @@ export const apiClient = {
   clearToken: clearAuthToken,
   request: apiRequest,
 
-  async login(email: string, password: string): Promise<CloudflareLoginResponse> {
+  async login(
+    email: string,
+    password: string,
+    turnstileToken: string
+  ): Promise<CloudflareLoginResponse> {
     const res = await apiRequest<CloudflareLoginResponse>('/auth/login', {
       method: 'POST',
-      body: { email, password },
+      body: { email, password, turnstileToken },
       skipAuth: true,
     });
     if (res.token) {
@@ -210,17 +261,26 @@ export const apiClient = {
   },
 
   async getCurrentSessionDetails(): Promise<{
+    authStage: 'ONBOARDING' | 'AUTHENTICATED';
+    pendingSteps?: PendingAuthSteps;
     user: User;
-    subscription?: CloudflareLoginResponse['subscription'];
+    subscription?: CloudflareSubscriptionDto;
   } | null> {
     if (!inMemoryAuthToken) return null;
     try {
       const res = await apiRequest<{
+        authStage?: 'ONBOARDING' | 'AUTHENTICATED';
+        pendingSteps?: PendingAuthSteps;
         user: User;
-        subscription?: CloudflareLoginResponse['subscription'];
+        subscription?: CloudflareSubscriptionDto;
       }>('/auth/login', { method: 'GET' });
       if (!res.user) return null;
-      return { user: res.user, subscription: res.subscription };
+      return {
+        authStage: res.authStage || 'AUTHENTICATED',
+        pendingSteps: res.pendingSteps,
+        user: res.user,
+        subscription: res.subscription,
+      };
     } catch {
       return null;
     }
@@ -231,22 +291,114 @@ export const apiClient = {
     return details?.user || null;
   },
 
-  async changePassword(newPassword: string, currentPassword?: string): Promise<User> {
-    const res = await apiRequest<{ token?: string; user: User }>('/auth/change-password', {
+  async changePassword(
+    newPassword: string,
+    currentPassword?: string
+  ): Promise<{
+    authStage: 'ONBOARDING' | 'AUTHENTICATED';
+    pendingSteps?: PendingAuthSteps;
+    user: User;
+  }> {
+    const res = await apiRequest<{
+      token?: string;
+      authStage?: 'ONBOARDING' | 'AUTHENTICATED';
+      pendingSteps?: PendingAuthSteps;
+      user: User;
+    }>('/auth/change-password', {
       method: 'POST',
       body: { newPassword, currentPassword },
     });
     if (res.token) {
       setAuthToken(res.token);
     }
-    return res.user;
+    return {
+      authStage: res.authStage || (res.user.totpEnabled ? 'AUTHENTICATED' : 'ONBOARDING'),
+      pendingSteps: res.pendingSteps,
+      user: res.user,
+    };
+  },
+
+  async setupTotp(payload?: {
+    currentPassword?: string;
+    currentTotpCode?: string;
+  }): Promise<TotpSetupPayload> {
+    return apiRequest<TotpSetupPayload>('/auth/totp-setup', {
+      method: 'POST',
+      body: payload ?? {},
+    });
+  },
+
+  async activateTotp(code: string): Promise<CloudflareAuthenticatedResponse> {
+    const res = await apiRequest<CloudflareAuthenticatedResponse>('/auth/totp-activate', {
+      method: 'POST',
+      body: { code },
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
+  },
+
+  async verifyTotp(payload: {
+    code?: string;
+    recoveryCode?: string;
+  }): Promise<CloudflareAuthenticatedResponse> {
+    const res = await apiRequest<CloudflareAuthenticatedResponse>('/auth/totp-verify', {
+      method: 'POST',
+      body: payload,
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
+  },
+
+  async regenerateRecoveryCodes(
+    currentPassword: string,
+    totpCode: string
+  ): Promise<{ recoveryCodes: string[] }> {
+    return apiRequest<{ recoveryCodes: string[] }>('/auth/totp-regenerate-recovery', {
+      method: 'POST',
+      body: { currentPassword, totpCode },
+    });
+  },
+
+  async forgotPassword(email: string, turnstileToken: string): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/auth/forgot-password', {
+      method: 'POST',
+      body: { email, turnstileToken },
+      skipAuth: true,
+    });
+  },
+
+  async resetPassword(token: string, newPassword: string): Promise<{ message: string }> {
+    return apiRequest<{ message: string }>('/auth/reset-password', {
+      method: 'POST',
+      body: { token, newPassword },
+      skipAuth: true,
+    });
+  },
+
+  async listAdminUsersWithStatus(): Promise<{
+    users: RemoteAdminUser[];
+    emailDeliveryStatus?: EmailDeliveryStatusSummary;
+  }> {
+    const res = await apiRequest<{
+      ok: boolean;
+      users: RemoteAdminUser[];
+      emailDeliveryStatus?: EmailDeliveryStatusSummary;
+    }>('/admin/users', {
+      method: 'GET',
+    });
+    return {
+      users: res.users || [],
+      emailDeliveryStatus: res.emailDeliveryStatus,
+    };
   },
 
   async listAdminUsers(): Promise<RemoteAdminUser[]> {
-    const res = await apiRequest<{ ok: boolean; users: RemoteAdminUser[] }>('/admin/users', {
-      method: 'GET',
-    });
-    return res.users || [];
+    const res = await this.listAdminUsersWithStatus();
+    return res.users;
   },
 
   async createAdminUser(payload: {
@@ -259,8 +411,13 @@ export const apiClient = {
     planName?: string;
     planModules?: AddonModuleId[];
     role?: 'client' | 'master_admin';
-  }): Promise<{ user: RemoteAdminUser; provisionalPassword: string }> {
-    return apiRequest<{ user: RemoteAdminUser; provisionalPassword: string }>('/admin/users', {
+    isTest?: boolean;
+  }): Promise<{
+    user: RemoteAdminUser;
+    provisionalPassword: string;
+    tempPasswordExpiresAt?: string;
+  }> {
+    return apiRequest('/admin/users', {
       method: 'POST',
       body: payload,
     });
@@ -276,6 +433,23 @@ export const apiClient = {
     return apiRequest<{ user: RemoteAdminUser }>('/admin/users', {
       method: 'PATCH',
       body: payload,
+    });
+  },
+
+  async adminSecurityAction(
+    userId: string,
+    securityAction: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+  ): Promise<{
+    ok: boolean;
+    provisionalPassword?: string;
+    tempPasswordExpiresAt?: string;
+    resetUrl?: string;
+    expiresAt?: string;
+    user?: RemoteAdminUser;
+  }> {
+    return apiRequest('/admin/users', {
+      method: 'PATCH',
+      body: { userId, securityAction },
     });
   },
 
@@ -296,11 +470,15 @@ export const apiClient = {
       | 'TOGGLE_MASTER_STATUS'
       | 'DELETE_MASTER_ADMIN'
       | 'EMERGENCY_LOCK'
-      | 'EMERGENCY_RECOVER';
+      | 'EMERGENCY_RECOVER'
+      | 'RESET_2FA'
+      | 'REGENERATE_TEMP_PASSWORD'
+      | 'GENERATE_RESET_LINK';
     name?: string;
     email?: string;
     phone?: string;
     targetUserId?: string;
+    isTest?: boolean;
   }): Promise<{
     ok: boolean;
     action: string;
@@ -308,6 +486,9 @@ export const apiClient = {
     targetUserId?: string;
     provisionalPassword?: string;
     recoveryPassword?: string;
+    tempPasswordExpiresAt?: string;
+    resetUrl?: string;
+    expiresAt?: string;
     subscriptionStatus?: string;
     deleted?: boolean;
   }> {

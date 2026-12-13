@@ -169,7 +169,6 @@ export function EmpresasPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">Núcleo Base · Gestão Multi-Empresa</p>
           <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
             Minhas Empresas (PF / PJ)
           </h1>
@@ -256,7 +255,7 @@ export function EmpresasPage() {
               ? 'Cadastre sua primeira operação PF ou CNPJ para gerenciar eventos, cobranças e mentoria.'
               : 'Limpe os termos de busca ou cadastre uma nova operação PF/PJ.'
           }
-          actionLabel={companies.length === 0 ? 'Cadastrar Primeira Empresa' : 'Adicionar Nova Empresa'}
+          actionLabel={companies.length === 0 ? 'Cadastrar Primeira Operação' : 'Adicionar Nova Empresa'}
           onAction={openCreateModal}
         />
       ) : (

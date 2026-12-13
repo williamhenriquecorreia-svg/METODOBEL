@@ -42,6 +42,7 @@ export interface PasswordStrengthResult {
   score: number;
   hasMinLength: boolean;
   hasUppercase: boolean;
+  hasLowercase: boolean;
   hasNumber: boolean;
   hasSpecial: boolean;
   isStrong: boolean;
@@ -52,33 +53,52 @@ export function validateEmail(email: string): boolean {
 }
 
 export function evaluatePasswordStrength(password: string): PasswordStrengthResult {
-  const hasMinLength = password.length >= 8;
+  const hasMinLength = password.length >= 12;
   const hasUppercase = /[A-Z]/.test(password);
+  const hasLowercase = /[a-z]/.test(password);
   const hasNumber = /\d/.test(password);
   const hasSpecial = /[^A-Za-z0-9]/.test(password);
-  const score = [hasMinLength, hasUppercase, hasNumber, hasSpecial].filter(Boolean).length;
+  const score = [hasMinLength, hasUppercase, hasLowercase, hasNumber, hasSpecial].filter(Boolean)
+    .length;
 
   return {
     score,
     hasMinLength,
     hasUppercase,
+    hasLowercase,
     hasNumber,
     hasSpecial,
-    isStrong: hasMinLength && hasUppercase && hasNumber,
+    isStrong: hasMinLength && hasUppercase && hasLowercase && hasNumber,
   };
 }
 
 export function validateNewPassword(
   password: string,
-  confirmPassword: string
+  confirmPassword: string,
+  options?: { email?: string; currentOrTempPassword?: string }
 ): ValidationErrors {
   const errors: ValidationErrors = {};
   const strength = evaluatePasswordStrength(password);
 
   if (!strength.hasMinLength) {
-    errors.password = 'A senha deve ter pelo menos 8 caracteres.';
-  } else if (!strength.hasUppercase || !strength.hasNumber) {
-    errors.password = 'Inclua pelo menos 1 letra maiúscula e 1 número.';
+    errors.password = 'A senha deve ter no mínimo 12 caracteres.';
+  } else if (!strength.hasUppercase || !strength.hasLowercase || !strength.hasNumber) {
+    errors.password = 'Inclua letras maiúsculas, minúsculas e ao menos 1 número.';
+  } else if (options?.email) {
+    const cleanPass = password.trim().toLowerCase();
+    const cleanEmail = options.email.trim().toLowerCase();
+    const localPart = cleanEmail.split('@')[0] || '';
+    if (cleanPass === cleanEmail || (localPart.length >= 4 && cleanPass.includes(localPart))) {
+      errors.password = 'A nova senha não pode ser igual nem conter o seu e-mail.';
+    }
+  }
+
+  if (
+    !errors.password &&
+    options?.currentOrTempPassword &&
+    password === options.currentOrTempPassword
+  ) {
+    errors.password = 'A nova senha deve ser diferente da senha temporária ou atual.';
   }
 
   if (!confirmPassword) {

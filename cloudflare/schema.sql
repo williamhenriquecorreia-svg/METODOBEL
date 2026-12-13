@@ -21,6 +21,16 @@ CREATE TABLE IF NOT EXISTS users (
   company_type TEXT DEFAULT 'PJ',
   city_state TEXT,
   must_change_password INTEGER NOT NULL DEFAULT 1 CHECK (must_change_password IN (0, 1)),
+  temp_password_expires_at TEXT,
+  temp_password_used INTEGER NOT NULL DEFAULT 0 CHECK (temp_password_used IN (0, 1)),
+  is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1)),
+  totp_secret_enc TEXT,
+  totp_pending_enc TEXT,
+  totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+  totp_last_step INTEGER,
+  failed_login_attempts INTEGER NOT NULL DEFAULT 0,
+  login_locked_until TEXT,
+  last_reset_email_sent_at TEXT,
   active_modules_json TEXT NOT NULL DEFAULT '{"financeiro":false,"juridico":false,"comercial":false,"operacional":false,"equipe":false,"acervo":false}',
   subscription_status TEXT NOT NULL DEFAULT 'ATIVA' CHECK (subscription_status IN ('ATIVA', 'TRIAL', 'ATRASADA', 'SUSPENSA', 'PENDENTE_PRIMEIRO_ACESSO', 'CANCELADA')),
   plan_name TEXT NOT NULL DEFAULT 'Plano Aceleração BuffeTech',
@@ -347,3 +357,80 @@ CREATE TABLE IF NOT EXISTS admin_audit_logs (
 CREATE INDEX IF NOT EXISTS idx_admin_audit_created ON admin_audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_actor ON admin_audit_logs (actor_user_id);
 CREATE INDEX IF NOT EXISTS idx_admin_audit_target ON admin_audit_logs (target_user_id);
+
+-- -----------------------------------------------------------------------------
+-- 13. 2FA Recovery Codes (Single-use, hashed only, deleted on redemption)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS recovery_codes (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  code_hash TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_recovery_codes_user ON recovery_codes (user_id);
+
+-- -----------------------------------------------------------------------------
+-- 14. Password Reset Tokens (30-min TTL, single-use, SHA-256 hash only)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS password_reset_tokens (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  created_by_admin_id TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_user ON password_reset_tokens (user_id);
+CREATE INDEX IF NOT EXISTS idx_reset_tokens_hash ON password_reset_tokens (token_hash);
+
+-- -----------------------------------------------------------------------------
+-- 15. TOTP Login Challenges (5-min TTL, max 5 failed attempts)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS totp_challenges (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_totp_challenges_user ON totp_challenges (user_id);
+
+-- -----------------------------------------------------------------------------
+-- 16. Rate Limiting & Single-Use Turnstile Guard
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS auth_rate_limits (
+  bucket_key TEXT PRIMARY KEY,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  window_started_at TEXT NOT NULL,
+  locked_until TEXT,
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE TABLE IF NOT EXISTS used_turnstile_tokens (
+  token_hash TEXT PRIMARY KEY,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+-- -----------------------------------------------------------------------------
+-- 17. Email Delivery Status Log (Never stores raw secrets/tokens/passwords)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS email_delivery_queue (
+  id TEXT PRIMARY KEY,
+  user_id TEXT,
+  recipient_email TEXT NOT NULL,
+  email_type TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('SENT', 'PENDING_CONFIG', 'FAILED')),
+  detail TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_email_delivery_created ON email_delivery_queue (created_at DESC);

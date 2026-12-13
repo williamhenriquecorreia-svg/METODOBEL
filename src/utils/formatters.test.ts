@@ -51,15 +51,42 @@ test('formats BRL currency with pt-BR conventions', () => {
   assert.equal(formatted, 'R$ 42.800,50');
 });
 
-test('enforces secure password rules for first-access setup', () => {
-  assert.equal(evaluatePasswordStrength('abc').isStrong, false);
-  assert.equal(evaluatePasswordStrength('Buffet@2026').isStrong, true);
+test('enforces secure 12+ character password rules and local QR code generation', async () => {
+  const { generateQrSvgString } = await import('./qrCode.ts');
 
-  const mismatch = validateNewPassword('Buffet@2026', 'Outra@2026');
+  assert.equal(evaluatePasswordStrength('abc').isStrong, false);
+  // 11 characters must fail under the 12-char policy
+  assert.equal(evaluatePasswordStrength('Buffet@2026').isStrong, false);
+  assert.equal(evaluatePasswordStrength('BuffeTech@2026').isStrong, true);
+
+  const tooShort = validateNewPassword('Buffet@2026', 'Buffet@2026');
+  assert.ok(tooShort.password);
+
+  const mismatch = validateNewPassword('BuffeTech@2026', 'OutraSenha@2026');
   assert.ok(mismatch.confirmPassword);
 
-  const valid = validateNewPassword('Buffet@2026', 'Buffet@2026');
+  const containsEmail = validateNewPassword('willian.correia2026', 'willian.correia2026', {
+    email: 'willian.correia@buffetech.com.br',
+  });
+  assert.ok(containsEmail.password);
+
+  const sameAsTemp = validateNewPassword('TempPass#2026X', 'TempPass#2026X', {
+    currentOrTempPassword: 'TempPass#2026X',
+  });
+  assert.ok(sameAsTemp.password);
+
+  const valid = validateNewPassword('BuffeTech@2026', 'BuffeTech@2026', {
+    email: 'gestor@buffetech.com.br',
+    currentOrTempPassword: 'OldTempPass#99',
+  });
   assert.deepEqual(valid, {});
+
+  const uri =
+    'otpauth://totp/BuffeTech:gestor%40buffetech.com.br?secret=JBSWY3DPEHPK3PXP&issuer=BuffeTech&algorithm=SHA1&digits=6&period=30';
+  const svg = generateQrSvgString(uri);
+  assert.ok(svg.startsWith('<svg '));
+  assert.ok(svg.includes('<path d="M'));
+  assert.ok(svg.endsWith('</svg>'));
 });
 
 test('validates PF/PJ company, client, and event forms completely', () => {

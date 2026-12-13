@@ -1,0 +1,111 @@
+import {
+  isAdminRole,
+  normalizeUserRole,
+  parseActiveModulesToAddonMap,
+  type DbUserRole,
+} from './types';
+
+export interface AuthUserRow {
+  id: string;
+  tenant_id: string;
+  name: string;
+  email: string;
+  password_hash: string;
+  role: DbUserRole;
+  must_change_password: number;
+  temp_password_expires_at: string | null;
+  temp_password_used: number;
+  is_test: number;
+  totp_secret_enc: string | null;
+  totp_pending_enc: string | null;
+  totp_enabled: number;
+  totp_last_step: number | null;
+  failed_login_attempts: number;
+  login_locked_until: string | null;
+  last_reset_email_sent_at: string | null;
+  active_modules_json: string;
+  subscription_status: string;
+  plan_name: string;
+  token_version: number;
+  created_at: string;
+}
+
+export const DUMMY_PBKDF2_HASH =
+  'pbkdf2_sha256$100000$s7tXJU2Q2AtWBrXgktDLEg$YO76OS5NJEdV85W8uCgRA_q36EiwNDciuD-tZThzFQA';
+
+export const USER_AUTH_SELECT_COLUMNS = `
+  id, tenant_id, name, email, password_hash, role, must_change_password,
+  temp_password_expires_at, temp_password_used, is_test,
+  totp_secret_enc, totp_pending_enc, totp_enabled, totp_last_step,
+  failed_login_attempts, login_locked_until, last_reset_email_sent_at,
+  active_modules_json, subscription_status, plan_name, token_version, created_at
+`;
+
+export function validateNewPasswordPolicy(
+  newPassword: string,
+  email: string
+): { ok: true } | { ok: false; code: string; error: string } {
+  if (typeof newPassword !== 'string' || newPassword.length < 12 || newPassword.length > 128) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD_LENGTH',
+      error: 'A nova senha deve ter no mínimo 12 caracteres (máximo 128).',
+    };
+  }
+
+  if (!/[A-Z]/.test(newPassword) || !/[a-z]/.test(newPassword) || !/\d/.test(newPassword)) {
+    return {
+      ok: false,
+      code: 'WEAK_PASSWORD_COMPLEXITY',
+      error: 'A nova senha deve incluir letras maiúsculas, minúsculas e números.',
+    };
+  }
+
+  const normalizedPass = newPassword.trim().toLowerCase();
+  const normalizedEmail = email.trim().toLowerCase();
+  if (normalizedPass === normalizedEmail) {
+    return {
+      ok: false,
+      code: 'PASSWORD_MATCHES_EMAIL',
+      error: 'A nova senha não pode ser igual ao seu e-mail de acesso.',
+    };
+  }
+
+  const emailLocal = normalizedEmail.split('@')[0] || '';
+  if (emailLocal.length >= 4 && normalizedPass.includes(emailLocal)) {
+    return {
+      ok: false,
+      code: 'PASSWORD_CONTAINS_EMAIL',
+      error: 'A nova senha não pode conter seu identificador de e-mail.',
+    };
+  }
+
+  return { ok: true };
+}
+
+export function buildPublicUserDto(user: AuthUserRow, maskTenantId = false) {
+  const appRole = normalizeUserRole(user.role, user.email);
+  return {
+    id: user.id,
+    tenantId: maskTenantId ? '' : user.tenant_id,
+    name: user.name,
+    email: user.email,
+    role: appRole,
+    mustChangePassword: Boolean(user.must_change_password),
+    totpEnabled: Boolean(user.totp_enabled),
+    isTest: Boolean(user.is_test),
+    createdAt: user.created_at,
+  };
+}
+
+export function buildSubscriptionDto(user: AuthUserRow) {
+  const enabledAddons = parseActiveModulesToAddonMap(
+    user.active_modules_json,
+    isAdminRole(user.role, user.email)
+  );
+  return {
+    planName: user.plan_name,
+    status: user.subscription_status,
+    enabledAddons,
+  };
+}

@@ -1,4 +1,4 @@
-import { bootstrapDatabase } from '../_lib/bootstrap';
+import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import {
   generateProvisionalPassword,
   generateSecureToken,
@@ -16,15 +16,16 @@ import {
   type PagesFunction,
 } from '../_lib/types';
 
+const TEMP_PASSWORD_TTL_MS = 72 * 60 * 60 * 1000;
+
 export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
   optionsResponse(request, env);
 
 /**
  * POST /api/webhook/provision-user
  * Protected by `env.WEBHOOK_API_KEY`.
- * Auto-bootstraps D1 if needed, generates a unique `tenant_id` and a 100% clean workspace
- * with zero pre-populated business data, stores a PBKDF2-SHA-256 hash with `must_change_password = 1`,
- * and returns onboarding credentials for automated delivery.
+ * Auto-bootstraps D1 if needed, generates a unique `tenant_id` and 72h single-use temp password,
+ * requires first-access password change + Google Authenticator activation.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -46,6 +47,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     cityState?: unknown;
     planModules?: unknown;
     planName?: unknown;
+    isTest?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -69,6 +71,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     typeof body.planName === 'string' && body.planName.trim().length > 0
       ? body.planName.trim().slice(0, 100)
       : 'Plano Aceleração BuffeTech';
+  const isTest = body.isTest === true ? 1 : 0;
 
   if (name.length < 2 || name.length > 120) {
     return errorJsonResponse('Nome do assinante inválido.', 'INVALID_NAME', 400, request, env);
@@ -100,6 +103,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const tenantId = generateSecureToken('tenant', 9);
   const provisionalPassword = generateProvisionalPassword();
   const passwordHash = await hashPassword(provisionalPassword);
+  const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
   const activeModules = parseActiveModulesToAddonMap(body.planModules, false);
 
   await dbCheck.db
@@ -107,8 +111,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       `INSERT INTO users (
          id, tenant_id, name, email, password_hash, role, phone,
          company_name, company_type, city_state,
-         must_change_password, active_modules_json, subscription_status, plan_name, token_version
-       ) VALUES (?, ?, ?, ?, ?, 'client', ?, ?, ?, ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
+         must_change_password, temp_password_expires_at, temp_password_used, is_test, totp_enabled,
+         active_modules_json, subscription_status, plan_name, token_version
+       ) VALUES (?, ?, ?, ?, ?, 'client', ?, ?, ?, ?, 1, ?, 0, ?, 0, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
     )
     .bind(
       userId,
@@ -120,10 +125,22 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       companyName,
       companyType,
       cityState,
+      tempExpiresAt,
+      isTest,
       JSON.stringify(activeModules),
       planName
     )
     .run();
+
+  await recordAdminAuditLog(dbCheck.db, {
+    actorUserId: 'system-webhook',
+    actorEmail: 'webhook@buffetech.com.br',
+    actorRole: 'system',
+    action: 'WEBHOOK_PROVISION_USER',
+    targetUserId: userId,
+    targetEmail: email,
+    detail: `Assinante provisionado via webhook com senha temporária de 72h${isTest ? ' (teste)' : ''}.`,
+  });
 
   const appUrl = (env.APP_URL || 'https://app.buffetech.com.br').replace(/\/+$/, '');
 
@@ -136,7 +153,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       name,
       email,
       phone,
+      isTest: Boolean(isTest),
       provisionalPassword,
+      tempPasswordExpiresAt: tempExpiresAt,
       mustChangePassword: true,
       activeModules,
       planName,

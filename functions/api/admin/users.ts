@@ -4,7 +4,9 @@ import {
   generateSecureToken,
   hashPassword,
   requireAuth,
+  sha256Hex,
 } from '../_lib/crypto';
+import { resolvePublicAppOrigin } from '../_lib/totp';
 import {
   errorJsonResponse,
   guardFounderImmutability,
@@ -21,6 +23,9 @@ import {
   type PagesFunction,
 } from '../_lib/types';
 
+const TEMP_PASSWORD_TTL_MS = 72 * 60 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+
 interface AdminUserRow {
   id: string;
   tenant_id: string;
@@ -32,12 +37,23 @@ interface AdminUserRow {
   company_type: string | null;
   city_state: string | null;
   must_change_password: number;
+  temp_password_expires_at: string | null;
+  temp_password_used: number;
+  is_test: number;
+  totp_enabled: number;
   active_modules_json: string;
   subscription_status: string;
   plan_name: string;
+  token_version: number;
   created_at: string;
   updated_at: string;
 }
+
+const ADMIN_USER_SELECT = `
+  id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
+  must_change_password, temp_password_expires_at, temp_password_used, is_test, totp_enabled,
+  active_modules_json, subscription_status, plan_name, token_version, created_at, updated_at
+`;
 
 const ALLOWED_STATUSES = [
   'ATIVA',
@@ -100,6 +116,10 @@ function serializeAccount(row: AdminUserRow) {
     companyType: row.company_type === 'PF' ? 'PF' : 'PJ',
     cityState: row.city_state || '',
     mustChangePassword: Boolean(row.must_change_password),
+    tempPasswordExpiresAt: row.temp_password_expires_at || undefined,
+    tempPasswordUsed: Boolean(row.temp_password_used),
+    isTest: Boolean(row.is_test),
+    totpEnabled: Boolean(row.totp_enabled),
     subscriptionStatus: row.subscription_status,
     planName: row.plan_name,
     enabledAddons: parseActiveModulesToAddonMap(
@@ -113,7 +133,8 @@ function serializeAccount(row: AdminUserRow) {
 
 /**
  * GET /api/admin/users
- * Lists managed client accounts (and admin accounts when caller is `founder`).
+ * Lists managed client accounts (and admin accounts when caller is `founder`),
+ * along with transactional email delivery status.
  */
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const resolved = await resolveAdminActor(request, env);
@@ -121,25 +142,62 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 
   const { db, actorRole } = resolved;
   const rows = await db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
-              must_change_password, active_modules_json, subscription_status, plan_name,
-              created_at, updated_at
-       FROM users
-       ORDER BY created_at DESC`
-    )
+    .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users ORDER BY created_at DESC`)
     .all<AdminUserRow>();
+
+  const emailQueueRes = await db
+    .prepare(
+      `SELECT id, recipient_email, email_type, status, detail, created_at
+       FROM email_delivery_queue
+       ORDER BY created_at DESC
+       LIMIT 10`
+    )
+    .all<{
+      id: string;
+      recipient_email: string;
+      email_type: string;
+      status: string;
+      detail: string;
+      created_at: string;
+    }>();
+
+  const pendingRow = await db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM email_delivery_queue WHERE status IN ('PENDING_CONFIG', 'FAILED')`
+    )
+    .first<{ cnt: number }>();
 
   const all = (rows.results || []).map(serializeAccount);
   const visible =
     actorRole === 'founder' ? all : all.filter((account) => account.role === 'client');
 
-  return jsonResponse({ ok: true, users: visible }, 200, request, env);
+  return jsonResponse(
+    {
+      ok: true,
+      users: visible,
+      emailDeliveryStatus: {
+        emailConfigured: Boolean(typeof env?.EMAIL_API_KEY === 'string' && env.EMAIL_API_KEY.trim()),
+        pendingCount: Number(pendingRow?.cnt ?? 0),
+        recentEvents: (emailQueueRes.results || []).map((ev) => ({
+          id: ev.id,
+          recipientEmail: ev.recipient_email,
+          emailType: ev.email_type,
+          status: ev.status,
+          detail: ev.detail,
+          createdAt: ev.created_at,
+        })),
+      },
+    },
+    200,
+    request,
+    env
+  );
 });
 
 /**
  * POST /api/admin/users
- * Provisions a new `client` account with a unique `tenant_id` and zero pre-populated data.
+ * Provisions a new `client` account with a unique `tenant_id`, 72h single-use temp password,
+ * mandatory 2FA onboarding, and optional `isTest` flag.
  * Only `founder` can create a `master_admin` account.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
@@ -158,6 +216,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     planName?: unknown;
     planModules?: unknown;
     role?: unknown;
+    isTest?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -177,6 +236,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     typeof body.cityState === 'string' && body.cityState.trim()
       ? body.cityState.trim().slice(0, 80)
       : null;
+  const isTest = body.isTest === true ? 1 : 0;
 
   const requestedRole = typeof body.role === 'string' ? body.role.trim().toLowerCase() : 'client';
   if (requestedRole === 'founder') {
@@ -226,6 +286,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const tenantId = generateSecureToken('tenant', 9);
   const provisionalPassword = generateProvisionalPassword();
   const passwordHash = await hashPassword(provisionalPassword);
+  const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
   const activeModules = parseActiveModulesToAddonMap(
     body.planModules,
     targetRole === 'master_admin'
@@ -242,8 +303,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       `INSERT INTO users (
          id, tenant_id, name, email, password_hash, role, phone,
          company_name, company_type, city_state,
-         must_change_password, active_modules_json, subscription_status, plan_name, token_version
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
+         must_change_password, temp_password_expires_at, temp_password_used, is_test, totp_enabled,
+         active_modules_json, subscription_status, plan_name, token_version
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 0, ?, 0, ?, 'PENDENTE_PRIMEIRO_ACESSO', ?, 1)`
     )
     .bind(
       userId,
@@ -256,6 +318,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       companyName,
       companyType,
       cityState,
+      tempExpiresAt,
+      isTest,
       JSON.stringify(activeModules),
       planName
     )
@@ -268,16 +332,11 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     action: targetRole === 'master_admin' ? 'CREATE_MASTER_ADMIN' : 'CREATE_CLIENT',
     targetUserId: userId,
     targetEmail: email,
-    detail: `Conta ${targetRole} provisionada com tenant isolado (${tenantId}).`,
+    detail: `Conta ${targetRole}${isTest ? ' (conta de teste individual)' : ''} provisionada com senha temporária de 72h e tenant (${tenantId}).`,
   });
 
   const created = await db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
-              must_change_password, active_modules_json, subscription_status, plan_name,
-              created_at, updated_at
-       FROM users WHERE id = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users WHERE id = ? LIMIT 1`)
     .bind(userId)
     .first<AdminUserRow>();
 
@@ -286,6 +345,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ok: true,
       user: created ? serializeAccount(created) : null,
       provisionalPassword,
+      tempPasswordExpiresAt: tempExpiresAt,
     },
     201,
     request,
@@ -295,7 +355,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
 /**
  * PATCH /api/admin/users
- * Updates client modules or subscription status.
+ * Updates client modules/status OR executes admin security actions:
+ *  - RESET_2FA
+ *  - REGENERATE_TEMP_PASSWORD
+ *  - GENERATE_RESET_LINK
  * Double-locks `founder` immutability (HTTP 403) and blocks `master_admin` from editing other admins.
  */
 export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
@@ -309,9 +372,8 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
     subscriptionStatus?: unknown;
     enabledAddons?: unknown;
     role?: unknown;
-    email?: unknown;
-    password?: unknown;
     name?: unknown;
+    securityAction?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -325,12 +387,7 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   }
 
   const target = await db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
-              must_change_password, active_modules_json, subscription_status, plan_name,
-              created_at, updated_at
-       FROM users WHERE id = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users WHERE id = ? LIMIT 1`)
     .bind(userId)
     .first<AdminUserRow>();
 
@@ -338,16 +395,157 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
     return errorJsonResponse('Conta não encontrada.', 'USER_NOT_FOUND', 404, request, env);
   }
 
-  // Garantia do Criador: ANY attempt to modify/suspend/demote/change credentials of a founder returns HTTP 403
+  // Garantia do Criador: ANY attempt to modify/suspend/demote/reset credentials of a founder returns HTTP 403
   const founderBlocked = guardFounderImmutability(target, request, env);
   if (founderBlocked) return founderBlocked;
 
   const targetRole = normalizeUserRole(target.role, target.email);
   if (targetRole === 'master_admin' && actorRole !== 'founder') {
     return errorJsonResponse(
-      'Apenas o Fundador pode editar, suspender ou alterar contas de Admin Mestre.',
+      'Apenas o Fundador pode editar, suspender ou redefinir credenciais de Admin Mestre.',
       'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
       403,
+      request,
+      env
+    );
+  }
+
+  const securityAction =
+    typeof body.securityAction === 'string' ? body.securityAction.trim().toUpperCase() : '';
+
+  if (securityAction === 'RESET_2FA') {
+    const nextTokenVersion = Number(target.token_version ?? 1) + 1;
+    const nowIso = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE users
+           SET totp_secret_enc = NULL,
+               totp_pending_enc = NULL,
+               totp_enabled = 0,
+               totp_last_step = NULL,
+               token_version = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`
+        )
+        .bind(nextTokenVersion, target.id),
+      db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(target.id),
+      db
+        .prepare(
+          `UPDATE totp_challenges SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`
+        )
+        .bind(nowIso, target.id),
+    ]);
+
+    await recordAdminAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole,
+      action: 'ADMIN_RESET_2FA',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: `2FA (Google Authenticator) resetado e sessões anteriores encerradas (v${nextTokenVersion}). Usuário precisará reativar no próximo login.`,
+    });
+
+    const updated = await db
+      .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users WHERE id = ? LIMIT 1`)
+      .bind(target.id)
+      .first<AdminUserRow>();
+
+    return jsonResponse(
+      { ok: true, securityAction, user: updated ? serializeAccount(updated) : null },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (securityAction === 'REGENERATE_TEMP_PASSWORD') {
+    const provisionalPassword = generateProvisionalPassword();
+    const passwordHash = await hashPassword(provisionalPassword);
+    const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
+    const nextTokenVersion = Number(target.token_version ?? 1) + 1;
+
+    await db
+      .prepare(
+        `UPDATE users
+         SET password_hash = ?,
+             must_change_password = 1,
+             temp_password_expires_at = ?,
+             temp_password_used = 0,
+             failed_login_attempts = 0,
+             login_locked_until = NULL,
+             token_version = ?,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?`
+      )
+      .bind(passwordHash, tempExpiresAt, nextTokenVersion, target.id)
+      .run();
+
+    await recordAdminAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole,
+      action: 'REGENERATE_TEMP_PASSWORD',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: `Nova senha temporária (validade 72h) gerada; senha anterior invalidada e sessões revogadas (v${nextTokenVersion}).`,
+    });
+
+    const updated = await db
+      .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users WHERE id = ? LIMIT 1`)
+      .bind(target.id)
+      .first<AdminUserRow>();
+
+    return jsonResponse(
+      {
+        ok: true,
+        securityAction,
+        provisionalPassword,
+        tempPasswordExpiresAt: tempExpiresAt,
+        user: updated ? serializeAccount(updated) : null,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (securityAction === 'GENERATE_RESET_LINK') {
+    const rawResetToken = generateSecureToken('rst', 24);
+    const tokenHash = await sha256Hex(rawResetToken);
+    const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS).toISOString();
+
+    await db
+      .prepare(
+        `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at, created_by_admin_id)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .bind(generateSecureToken('prt', 9), target.id, tokenHash, expiresAt, actor.id)
+      .run();
+
+    const origin = resolvePublicAppOrigin(request, env);
+    const resetUrl = `${origin}/redefinir-senha?token=${encodeURIComponent(rawResetToken)}`;
+
+    await recordAdminAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole,
+      action: 'ADMIN_GENERATED_RESET_LINK',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: 'Link manual de redefinição de senha (30 min, uso único) emitido para o usuário.',
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        securityAction,
+        resetUrl,
+        expiresAt,
+      },
+      200,
       request,
       env
     );
@@ -434,12 +632,7 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   });
 
   const updated = await db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, phone, company_name, company_type, city_state,
-              must_change_password, active_modules_json, subscription_status, plan_name,
-              created_at, updated_at
-       FROM users WHERE id = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${ADMIN_USER_SELECT} FROM users WHERE id = ? LIMIT 1`)
     .bind(target.id)
     .first<AdminUserRow>();
 

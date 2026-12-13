@@ -1,39 +1,52 @@
-import { bootstrapDatabase } from '../_lib/bootstrap';
-import { requireAuth, signJwt, verifyPassword } from '../_lib/crypto';
+import {
+  buildPublicUserDto,
+  buildSubscriptionDto,
+  DUMMY_PBKDF2_HASH,
+  USER_AUTH_SELECT_COLUMNS,
+  type AuthUserRow,
+} from '../_lib/auth-helpers';
+import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
+import {
+  generateSecureToken,
+  getClientIp,
+  requireAuth,
+  sha256Hex,
+  signJwt,
+  verifyPassword,
+} from '../_lib/crypto';
+import {
+  checkRateLimitStatus,
+  clearRateLimit,
+  recordRateLimitAttempt,
+  resolvePublicAppOrigin,
+  sendTransactionalResetEmail,
+  verifyTurnstileToken,
+} from '../_lib/totp';
 import {
   errorJsonResponse,
-  isAdminRole,
   jsonResponse,
   normalizeUserRole,
   optionsResponse,
-  parseActiveModulesToAddonMap,
   requireDatabase,
   safeHandler,
-  type DbUserRole,
   type Env,
   type PagesFunction,
 } from '../_lib/types';
 
-interface UserRow {
-  id: string;
-  tenant_id: string;
-  name: string;
-  email: string;
-  password_hash: string;
-  role: DbUserRole;
-  must_change_password: number;
-  active_modules_json: string;
-  subscription_status: string;
-  plan_name: string;
-  token_version: number;
-  created_at: string;
-}
+const LOCKOUT_DURATION_MS = 15 * 60 * 1000;
+const RESET_EMAIL_COOLDOWN_MS = 15 * 60 * 1000;
+const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
+const IP_RATE_WINDOW_MS = 15 * 60 * 1000;
+const IP_RATE_MAX_ATTEMPTS = 15;
+const ONBOARDING_TTL_SECONDS = 15 * 60;
+const TOTP_CHALLENGE_TTL_SECONDS = 5 * 60;
 
 export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
   optionsResponse(request, env);
 
 /**
- * GET /api/auth/login — Validates the current Bearer JWT and returns the active user profile.
+ * GET /api/auth/login — Validates active `full` or `onboarding` Bearer JWT.
+ * Returns zero tenant/subscription data for `onboarding` tokens.
  */
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -41,19 +54,15 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 
   await bootstrapDatabase(dbCheck.db, env);
 
-  const auth = await requireAuth(request, env);
+  const auth = await requireAuth(request, env, { allowedScopes: ['full', 'onboarding'] });
   if (!auth.ok) {
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
   const user = await dbCheck.db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, must_change_password, active_modules_json,
-              subscription_status, plan_name, token_version, created_at
-       FROM users WHERE id = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE id = ? LIMIT 1`)
     .bind(auth.claims.sub)
-    .first<Omit<UserRow, 'password_hash'>>();
+    .first<AuthUserRow>();
 
   if (!user) {
     return errorJsonResponse('Usuário não encontrado.', 'USER_NOT_FOUND', 404, request, env);
@@ -69,29 +78,33 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     );
   }
 
-  const appRole = normalizeUserRole(user.role, user.email);
-  const enabledAddons = parseActiveModulesToAddonMap(
-    user.active_modules_json,
-    isAdminRole(user.role, user.email)
-  );
+  if (
+    auth.claims.scope === 'onboarding' ||
+    Number(user.must_change_password) === 1 ||
+    Number(user.totp_enabled) !== 1
+  ) {
+    return jsonResponse(
+      {
+        ok: true,
+        authStage: 'ONBOARDING',
+        pendingSteps: {
+          mustChangePassword: Boolean(user.must_change_password),
+          mustSetupTotp: Number(user.totp_enabled) !== 1,
+        },
+        user: buildPublicUserDto(user, true),
+      },
+      200,
+      request,
+      env
+    );
+  }
 
   return jsonResponse(
     {
       ok: true,
-      user: {
-        id: user.id,
-        tenantId: user.tenant_id,
-        name: user.name,
-        email: user.email,
-        role: appRole,
-        mustChangePassword: Boolean(user.must_change_password),
-        createdAt: user.created_at,
-      },
-      subscription: {
-        planName: user.plan_name,
-        status: user.subscription_status,
-        enabledAddons,
-      },
+      authStage: 'AUTHENTICATED',
+      user: buildPublicUserDto(user, false),
+      subscription: buildSubscriptionDto(user),
     },
     200,
     request,
@@ -100,8 +113,12 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 });
 
 /**
- * POST /api/auth/login — Auto-bootstraps D1 if needed, authenticates user using PBKDF2,
- * and issues HS256 JWT containing authoritative `tenant_id`, `role`, and `token_version`.
+ * POST /api/auth/login
+ * 1. Rate limit by IP.
+ * 2. Mandatory Cloudflare Turnstile anti-bot verification BEFORE checking password.
+ * 3. PBKDF2 password verification with constant-time dummy hash for unknown accounts.
+ * 4. Account lockout (15m) + single-use 30m email reset link after 3 consecutive failures.
+ * 5. Never returns `full` session here: returns either `onboarding` (15m) or `totp_challenge` (5m).
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -120,40 +137,89 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   await bootstrapDatabase(dbCheck.db, env);
 
-  let body: { email?: unknown; password?: unknown };
+  const clientIp = getClientIp(request);
+  const ipBucket = `login_ip:${clientIp}`;
+  const ipLimit = await checkRateLimitStatus(dbCheck.db, ipBucket, IP_RATE_WINDOW_MS);
+  if (ipLimit.blocked) {
+    const minutes = Math.max(1, Math.ceil(ipLimit.retryAfterSeconds / 60));
+    return errorJsonResponse(
+      `Muitas tentativas de login a partir deste endereço. Aguarde ${minutes} minuto(s) e tente novamente.`,
+      'RATE_LIMIT_EXCEEDED',
+      429,
+      request,
+      env
+    );
+  }
+
+  let body: { email?: unknown; password?: unknown; turnstileToken?: unknown };
   try {
-    body = (await request.json()) as { email?: unknown; password?: unknown };
+    body = (await request.json()) as {
+      email?: unknown;
+      password?: unknown;
+      turnstileToken?: unknown;
+    };
   } catch {
     return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
+  }
+
+  const turnstileToken = typeof body.turnstileToken === 'string' ? body.turnstileToken : '';
+  const turnstileCheck = await verifyTurnstileToken(
+    request,
+    env,
+    dbCheck.db,
+    turnstileToken,
+    'login',
+    clientIp
+  );
+  if (!turnstileCheck.ok) {
+    return errorJsonResponse(
+      turnstileCheck.error,
+      turnstileCheck.code,
+      turnstileCheck.status,
+      request,
+      env
+    );
   }
 
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
   const password = typeof body.password === 'string' ? body.password : '';
 
   if (!email || !password || email.length > 254 || password.length > 256) {
-    return errorJsonResponse(
-      'Informe e-mail e senha válidos.',
-      'INVALID_CREDENTIALS_INPUT',
-      400,
-      request,
-      env
-    );
+    return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
   }
 
   const user = await dbCheck.db
-    .prepare(
-      `SELECT id, tenant_id, name, email, password_hash, role, must_change_password,
-              active_modules_json, subscription_status, plan_name, token_version, created_at
-       FROM users WHERE email = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE email = ? LIMIT 1`)
     .bind(email)
-    .first<UserRow>();
+    .first<AuthUserRow>();
 
   if (!user) {
+    await verifyPassword(password, DUMMY_PBKDF2_HASH);
+    await recordRateLimitAttempt(
+      dbCheck.db,
+      ipBucket,
+      IP_RATE_MAX_ATTEMPTS,
+      IP_RATE_WINDOW_MS,
+      LOCKOUT_DURATION_MS
+    );
+    return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
+  }
+
+  const nowMs = Date.now();
+  const lockedUntilMs = user.login_locked_until ? Date.parse(user.login_locked_until) : 0;
+  if (Number.isFinite(lockedUntilMs) && lockedUntilMs > nowMs) {
+    const minutesLeft = Math.max(1, Math.ceil((lockedUntilMs - nowMs) / 60000));
+    await recordRateLimitAttempt(
+      dbCheck.db,
+      ipBucket,
+      IP_RATE_MAX_ATTEMPTS,
+      IP_RATE_WINDOW_MS,
+      LOCKOUT_DURATION_MS
+    );
     return errorJsonResponse(
-      'E-mail ou senha inválidos. Verifique as credenciais e tente novamente.',
-      'INVALID_CREDENTIALS',
-      401,
+      `Login por senha pausado temporariamente após tentativas incorretas. Aguarde ${minutesLeft} minuto(s) ou utilize a recuperação por e-mail.`,
+      'LOGIN_TEMPORARILY_PAUSED',
+      429,
       request,
       env
     );
@@ -161,13 +227,151 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const passwordValid = await verifyPassword(password, user.password_hash);
   if (!passwordValid) {
-    return errorJsonResponse(
-      'E-mail ou senha inválidos. Verifique as credenciais e tente novamente.',
-      'INVALID_CREDENTIALS',
-      401,
-      request,
-      env
+    await recordRateLimitAttempt(
+      dbCheck.db,
+      ipBucket,
+      IP_RATE_MAX_ATTEMPTS,
+      IP_RATE_WINDOW_MS,
+      LOCKOUT_DURATION_MS
     );
+
+    const prevFails =
+      user.login_locked_until && lockedUntilMs <= nowMs
+        ? 0
+        : Number(user.failed_login_attempts ?? 0);
+    const nextFails = prevFails + 1;
+    const appRole = normalizeUserRole(user.role, user.email);
+
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'LOGIN_FAILED',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: `Tentativa de login com senha incorreta (${nextFails}/3).`,
+    });
+
+    if (nextFails >= 3) {
+      const lockUntilIso = new Date(nowMs + LOCKOUT_DURATION_MS).toISOString();
+      await dbCheck.db
+        .prepare(
+          `UPDATE users
+           SET failed_login_attempts = ?, login_locked_until = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`
+        )
+        .bind(nextFails, lockUntilIso, user.id)
+        .run();
+
+      await recordAdminAuditLog(dbCheck.db, {
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorRole: appRole,
+        action: 'LOGIN_LOCKED_ATTEMPTS',
+        targetUserId: user.id,
+        targetEmail: user.email,
+        detail: 'Login por senha pausado por 15 minutos após 3 tentativas incorretas seguidas.',
+      });
+
+      const lastSentMs = user.last_reset_email_sent_at
+        ? Date.parse(user.last_reset_email_sent_at)
+        : 0;
+      const canSendResetEmail =
+        !Number.isFinite(lastSentMs) || lastSentMs === 0 || nowMs - lastSentMs >= RESET_EMAIL_COOLDOWN_MS;
+
+      if (canSendResetEmail) {
+        const rawResetToken = generateSecureToken('rst', 24);
+        const tokenHash = await sha256Hex(rawResetToken);
+        const expiresAtIso = new Date(nowMs + RESET_TOKEN_TTL_MS).toISOString();
+        const sentAtIso = new Date(nowMs).toISOString();
+
+        await dbCheck.db
+          .prepare(
+            `INSERT INTO password_reset_tokens (id, user_id, token_hash, expires_at)
+             VALUES (?, ?, ?, ?)`
+          )
+          .bind(generateSecureToken('prt', 9), user.id, tokenHash, expiresAtIso)
+          .run();
+
+        await dbCheck.db
+          .prepare(`UPDATE users SET last_reset_email_sent_at = ? WHERE id = ?`)
+          .bind(sentAtIso, user.id)
+          .run();
+
+        const origin = resolvePublicAppOrigin(request, env);
+        const resetUrl = `${origin}/redefinir-senha?token=${encodeURIComponent(rawResetToken)}`;
+        const delivery = await sendTransactionalResetEmail(dbCheck.db, env, {
+          userId: user.id,
+          email: user.email,
+          name: user.name,
+          resetUrl,
+          reason: 'LOCKOUT_3_FAILS',
+        });
+
+        await recordAdminAuditLog(dbCheck.db, {
+          actorUserId: user.id,
+          actorEmail: user.email,
+          actorRole: appRole,
+          action:
+            delivery.status === 'SENT'
+              ? 'PASSWORD_RESET_EMAIL_SENT'
+              : delivery.status === 'PENDING_CONFIG'
+                ? 'PASSWORD_RESET_EMAIL_PENDING_CONFIG'
+                : 'PASSWORD_RESET_EMAIL_FAILED',
+          targetUserId: user.id,
+          targetEmail: user.email,
+          detail:
+            delivery.status === 'SENT'
+              ? 'E-mail de alerta e redefinição de senha enviado após 3 falhas consecutivas.'
+              : `Envio de redefinição após 3 falhas registrado com status ${delivery.status}.`,
+        });
+      }
+
+      return errorJsonResponse(
+        'Login por senha pausado temporariamente após tentativas incorretas. Aguarde 15 minuto(s) antes de tentar novamente.',
+        'LOGIN_TEMPORARILY_PAUSED',
+        429,
+        request,
+        env
+      );
+    }
+
+    await dbCheck.db
+      .prepare(
+        `UPDATE users
+         SET failed_login_attempts = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?`
+      )
+      .bind(nextFails, user.id)
+      .run();
+
+    return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
+  }
+
+  // Password matched: validate temporary password status (single-use + 72h expiration)
+  if (Number(user.must_change_password) === 1) {
+    if (Number(user.temp_password_used) === 1) {
+      return errorJsonResponse(
+        'Senha temporária já utilizada ou invalidada. Solicite uma nova senha temporária ao administrador.',
+        'TEMP_PASSWORD_ALREADY_USED',
+        401,
+        request,
+        env
+      );
+    }
+    if (user.temp_password_expires_at) {
+      const expiresMs = Date.parse(user.temp_password_expires_at);
+      if (Number.isFinite(expiresMs) && nowMs > expiresMs) {
+        return errorJsonResponse(
+          'Senha temporária expirada (validade de 72 horas). Solicite uma nova ao administrador.',
+          'TEMP_PASSWORD_EXPIRED',
+          401,
+          request,
+          env
+        );
+      }
+    }
   }
 
   if (user.subscription_status === 'SUSPENSA' || user.subscription_status === 'CANCELADA') {
@@ -180,42 +384,89 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  const appRole = normalizeUserRole(user.role, user.email);
-  const enabledAddons = parseActiveModulesToAddonMap(
-    user.active_modules_json,
-    isAdminRole(user.role, user.email)
-  );
+  // Reset lockout counters upon valid password verification
+  if (Number(user.failed_login_attempts) > 0 || user.login_locked_until) {
+    await dbCheck.db
+      .prepare(
+        `UPDATE users
+         SET failed_login_attempts = 0, login_locked_until = NULL,
+             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?`
+      )
+      .bind(user.id)
+      .run();
+  }
+  await clearRateLimit(dbCheck.db, ipBucket);
 
-  const token = await signJwt(
+  const appRole = normalizeUserRole(user.role, user.email);
+  const mustChangePassword = Number(user.must_change_password) === 1;
+  const mustSetupTotp = Number(user.totp_enabled) !== 1;
+
+  // Step 2: Mandatory first-access / 2FA activation restricted session (15 minutes, NO tenant_id)
+  if (mustChangePassword || mustSetupTotp) {
+    const onboardingToken = await signJwt(
+      {
+        sub: user.id,
+        scope: 'onboarding',
+        email: user.email,
+        role: appRole,
+        name: user.name,
+        token_version: Number(user.token_version ?? 1),
+      },
+      jwtSecret,
+      ONBOARDING_TTL_SECONDS
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        authStage: 'ONBOARDING',
+        token: onboardingToken,
+        expiresInSeconds: ONBOARDING_TTL_SECONDS,
+        pendingSteps: {
+          mustChangePassword,
+          mustSetupTotp,
+        },
+        user: buildPublicUserDto(user, true),
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // Step 3: Normal login issues 5-minute TOTP challenge restricted session (NO tenant_id)
+  const challengeId = generateSecureToken('chl', 16);
+  const challengeExpiresIso = new Date(nowMs + TOTP_CHALLENGE_TTL_SECONDS * 1000).toISOString();
+
+  await dbCheck.db
+    .prepare(
+      `INSERT INTO totp_challenges (id, user_id, attempts, expires_at)
+       VALUES (?, ?, 0, ?)`
+    )
+    .bind(challengeId, user.id, challengeExpiresIso)
+    .run();
+
+  const challengeToken = await signJwt(
     {
       sub: user.id,
-      tenant_id: user.tenant_id,
+      scope: 'totp_challenge',
+      challenge_id: challengeId,
       email: user.email,
       role: appRole,
       name: user.name,
       token_version: Number(user.token_version ?? 1),
     },
-    jwtSecret
+    jwtSecret,
+    TOTP_CHALLENGE_TTL_SECONDS
   );
 
   return jsonResponse(
     {
       ok: true,
-      token,
-      user: {
-        id: user.id,
-        tenantId: user.tenant_id,
-        name: user.name,
-        email: user.email,
-        role: appRole,
-        mustChangePassword: Boolean(user.must_change_password),
-        createdAt: user.created_at,
-      },
-      subscription: {
-        planName: user.plan_name,
-        status: user.subscription_status,
-        enabledAddons,
-      },
+      authStage: 'TOTP_CHALLENGE',
+      token: challengeToken,
+      expiresInSeconds: TOTP_CHALLENGE_TTL_SECONDS,
     },
     200,
     request,

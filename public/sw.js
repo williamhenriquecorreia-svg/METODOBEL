@@ -36,6 +36,7 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
 
   // Network-first for HTML navigations so SPA routes work offline even in remote venues
   if (req.mode === 'navigate') {

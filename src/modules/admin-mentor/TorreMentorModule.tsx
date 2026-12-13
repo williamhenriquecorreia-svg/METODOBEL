@@ -10,9 +10,13 @@ import {
   Eye,
   FileText,
   KeyRound,
+  Link2,
+  MailWarning,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
+  ShieldOff,
   Users,
 } from 'lucide-react';
 import { EmptyState } from '../../components/common/EmptyState';
@@ -32,6 +36,7 @@ import {
   type AddonModuleId,
   type ClientAccount,
   type CompanyType,
+  type EmailDeliveryStatusSummary,
   type MentorshipCatalog,
   type MentorshipPlaybook,
   type MentorshipTrackModule,
@@ -96,25 +101,42 @@ export function TorreMentorModule() {
   const [cityState, setCityState] = useState('');
   const [planName, setPlanName] = useState(`Aceleração ${BRAND_CONFIG.name}`);
   const [selectedAddons, setSelectedAddons] = useState<AddonModuleId[]>(['financeiro', 'comercial']);
+  const [isTestAccount, setIsTestAccount] = useState(false);
   const [formErrors, setFormErrors] = useState<ValidationErrors>({});
   const [submitting, setSubmitting] = useState(false);
+
+  const [emailDeliveryStatus, setEmailDeliveryStatus] = useState<EmailDeliveryStatusSummary | null>(
+    null
+  );
+  const [securityBusy, setSecurityBusy] = useState(false);
+  const [confirmReset2faClient, setConfirmReset2faClient] = useState<ClientAccount | null>(null);
+  const [securityResultModal, setSecurityResultModal] = useState<{
+    title: string;
+    subtitle: string;
+    email: string;
+    secretValue: string;
+    label: string;
+  } | null>(null);
+  const [copiedSecurityValue, setCopiedSecurityValue] = useState(false);
 
   const [generatedAccess, setGeneratedAccess] = useState<{
     email: string;
     password: string;
     companyName: string;
+    expiresAt?: string;
   } | null>(null);
   const [copiedCreds, setCopiedCreds] = useState(false);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [clientsData, finData, catData] = await Promise.all([
-        storageService.getMentorClients(),
+      const [clientsStatus, finData, catData] = await Promise.all([
+        storageService.getMentorClientsWithStatus(),
         financeService.getPlatformFinanceMetrics(),
         storageService.getMentorshipCatalog(),
       ]);
-      setClients(clientsData);
+      setClients(clientsStatus.clients);
+      setEmailDeliveryStatus(clientsStatus.emailDeliveryStatus || null);
       setFinanceMetrics(finData);
       setCatalog(catData);
     } finally {
@@ -184,6 +206,7 @@ export function TorreMentorModule() {
     setCityState('');
     setPlanName(`Aceleração ${BRAND_CONFIG.name}`);
     setSelectedAddons(['financeiro', 'comercial']);
+    setIsTestAccount(false);
     setFormErrors({});
     setGeneratedAccess(null);
     setCopiedCreds(false);
@@ -198,24 +221,27 @@ export function TorreMentorModule() {
 
     setSubmitting(true);
     try {
-      const { client, provisionalPassword } = await storageService.generateClientAccess({
-        ownerName,
-        email,
-        companyName,
-        companyType,
-        cityState,
-        planName,
-        enabledAddons: selectedAddons,
-      });
+      const { client, provisionalPassword, tempPasswordExpiresAt } =
+        await storageService.generateClientAccess({
+          ownerName,
+          email,
+          companyName,
+          companyType,
+          cityState,
+          planName,
+          enabledAddons: selectedAddons,
+          isTest: isTestAccount,
+        });
 
       setClients((prev) => [client, ...prev]);
       setGeneratedAccess({
         email: client.email,
         password: provisionalPassword,
         companyName: client.companyName,
+        expiresAt: tempPasswordExpiresAt,
       });
       showToast('Acesso inicial gerado com sucesso', {
-        description: `Credenciais provisórias prontas para ${client.ownerName}.`,
+        description: `Senha temporária de uso único (72h) pronta para ${client.ownerName}.`,
         variant: 'success',
       });
     } catch (err) {
@@ -227,9 +253,64 @@ export function TorreMentorModule() {
     }
   };
 
+  const handleClientSecurityAction = async (
+    client: ClientAccount,
+    action: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+  ) => {
+    setSecurityBusy(true);
+    setCopiedSecurityValue(false);
+    try {
+      const res = await storageService.adminSecurityAction(client.id, action);
+      if (action === 'RESET_2FA') {
+        setConfirmReset2faClient(null);
+        showToast(`2FA de ${client.ownerName} resetado`, {
+          description: 'Sessões anteriores encerradas; próximo login exigirá novo QR Code.',
+          variant: 'warning',
+        });
+      } else if (action === 'REGENERATE_TEMP_PASSWORD' && res.provisionalPassword) {
+        setSecurityResultModal({
+          title: 'Nova Senha Temporária Gerada (72h)',
+          subtitle:
+            'A senha anterior foi invalidada e exibida uma única vez. O usuário deverá trocá-la e validar o 2FA.',
+          email: client.email,
+          secretValue: res.provisionalPassword,
+          label: 'Senha temporária (uso único)',
+        });
+      } else if (action === 'GENERATE_RESET_LINK' && res.resetUrl) {
+        setSecurityResultModal({
+          title: 'Link Manual de Redefinição (30 min)',
+          subtitle:
+            'Link de uso único válido por 30 minutos. O Google Authenticator continuará exigido no login.',
+          email: client.email,
+          secretValue: res.resetUrl,
+          label: 'Link seguro de redefinição',
+        });
+      }
+      await loadAll();
+      if (inspectClient?.id === client.id) {
+        setInspectClient((prev) =>
+          prev
+            ? {
+                ...prev,
+                totpEnabled: action === 'RESET_2FA' ? false : prev.totpEnabled,
+                mustChangePassword:
+                  action === 'REGENERATE_TEMP_PASSWORD' ? true : prev.mustChangePassword,
+              }
+            : null
+        );
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Falha na ação de segurança.', {
+        variant: 'error',
+      });
+    } finally {
+      setSecurityBusy(false);
+    }
+  };
+
   const handleCopyCredentials = async () => {
     if (!generatedAccess) return;
-    const text = `Acesso ${BRAND_CONFIG.name} (${generatedAccess.companyName})\nE-mail: ${generatedAccess.email}\nSenha provisória: ${generatedAccess.password}`;
+    const text = `Acesso ${BRAND_CONFIG.name} (${generatedAccess.companyName})\nE-mail: ${generatedAccess.email}\nSenha temporária (válida por 72h, uso único): ${generatedAccess.password}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
@@ -415,6 +496,23 @@ export function TorreMentorModule() {
         />
       ) : (
         <div className="space-y-5">
+          {emailDeliveryStatus && (!emailDeliveryStatus.emailConfigured || emailDeliveryStatus.pendingCount > 0) && (
+            <div
+              role="status"
+              className="p-4 rounded-xl bg-amber-50 border border-amber-300 flex items-start gap-3 text-xs text-amber-950"
+            >
+              <MailWarning className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-semibold">
+                  Envio automático de e-mail pendente de configuração (EMAIL_API_KEY / EMAIL_FROM)
+                </p>
+                <p className="text-amber-900/90 leading-relaxed">
+                  Quando houver bloqueio por 3 senhas incorretas ou pedido em &ldquo;Esqueci minha senha&rdquo;, o evento fica registrado como pendente ({emailDeliveryStatus.pendingCount} pendente(s)). Use &ldquo;Inspecionar&rdquo; no assinante para gerar um link manual de redefinição (30 min) se necessário.
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Search & Filters */}
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="relative flex-1 max-w-md">
@@ -492,6 +590,22 @@ export function TorreMentorModule() {
                           <p className="text-[11px] font-mono text-slate-400 truncate mt-0.5">
                             {client.email}
                           </p>
+                          <div className="flex flex-wrap gap-1.5 mt-1.5">
+                            <span
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                client.totpEnabled
+                                  ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                  : 'bg-amber-50 border-amber-200 text-amber-800'
+                              }`}
+                            >
+                              {client.totpEnabled ? '2FA Ativo' : '2FA Pendente'}
+                            </span>
+                            {client.isTest && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-100 border-slate-300 text-slate-700">
+                                Conta de Teste
+                              </span>
+                            )}
+                          </div>
                         </div>
                         <StatusBadge label={st.label} tone={st.tone} />
                       </div>
@@ -587,12 +701,23 @@ export function TorreMentorModule() {
                             </p>
                             <p className="text-[11px] font-mono text-slate-400 mt-0.5">
                               {client.email}
-                              {client.provisionalPassword && (
-                                <span className="text-amber-700 ml-2">
-                                  Senha temp: {client.provisionalPassword}
+                            </p>
+                            <div className="flex flex-wrap gap-1.5 mt-1.5">
+                              <span
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                                  client.totpEnabled
+                                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800'
+                                }`}
+                              >
+                                {client.totpEnabled ? '2FA Ativo' : '2FA Pendente'}
+                              </span>
+                              {client.isTest && (
+                                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded border bg-slate-100 border-slate-300 text-slate-700">
+                                  Conta de Teste
                                 </span>
                               )}
-                            </p>
+                            </div>
                           </td>
 
                           <td className="py-4 px-4 whitespace-nowrap">
@@ -782,6 +907,43 @@ export function TorreMentorModule() {
               </div>
             </div>
 
+            <div className="pt-3 border-t border-slate-200 space-y-3">
+              <p className="text-xs font-medium text-slate-700">
+                Ações de Segurança e Recuperação (auditadas):
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={() => setConfirmReset2faClient(inspectClient)}
+                  className="h-9 px-3 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  Resetar 2FA (Perda de Celular)
+                </button>
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={() =>
+                    handleClientSecurityAction(inspectClient, 'REGENERATE_TEMP_PASSWORD')
+                  }
+                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Nova Senha Temp (72h)
+                </button>
+                <button
+                  type="button"
+                  disabled={securityBusy}
+                  onClick={() => handleClientSecurityAction(inspectClient, 'GENERATE_RESET_LINK')}
+                  className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-800 text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Gerar Link Redefinição (30m)
+                </button>
+              </div>
+            </div>
+
             <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2.5">
               <button
                 type="button"
@@ -831,11 +993,11 @@ export function TorreMentorModule() {
             <div className="p-5 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3">
               <div className="flex items-center gap-2 text-emerald-800 font-semibold text-sm">
                 <KeyRound className="w-4 h-4 shrink-0" aria-hidden="true" />
-                Credenciais provisórias geradas e ativas!
+                Senha temporária gerada (exibição única · válida por 72h)
               </div>
               <p className="text-xs text-emerald-900/80 leading-relaxed">
-                Esta conta já pode fazer login na tela inicial. No primeiro acesso, o sistema
-                exigirá definição de nova senha segura e cadastro PF/PJ.
+                Entregue esta senha fora da plataforma. Ela expira em 72 horas, vale apenas uma vez
+                e exigirá criação de nova senha (12+ caracteres) + ativação do Google Authenticator.
               </p>
 
               <dl className="bg-white border border-emerald-200/80 rounded-lg p-4 space-y-2 text-xs">
@@ -1041,6 +1203,19 @@ export function TorreMentorModule() {
               </div>
             </div>
 
+            <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={isTestAccount}
+                onChange={(e) => setIsTestAccount(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              />
+              <span>
+                Marcar como conta de teste individual (<span className="font-mono">is_test</span>).
+                Contas não devem ser compartilhadas entre pessoas.
+              </span>
+            </label>
+
             <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
               <button
                 type="button"
@@ -1054,10 +1229,103 @@ export function TorreMentorModule() {
                 disabled={submitting}
                 className="h-10 px-5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold"
               >
-                {submitting ? 'Provisionando...' : 'Gerar Acesso e Senha Provisória'}
+                {submitting ? 'Provisionando...' : 'Gerar Acesso e Senha Temporária'}
               </button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      {/* Confirm 2FA Reset Modal */}
+      <Modal
+        open={Boolean(confirmReset2faClient)}
+        title="Confirmar Reset do Google Authenticator (2FA)"
+        description={
+          confirmReset2faClient
+            ? `Conta alvo: ${confirmReset2faClient.ownerName} (${confirmReset2faClient.email})`
+            : ''
+        }
+        onClose={() => setConfirmReset2faClient(null)}
+      >
+        {confirmReset2faClient && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              O segredo TOTP atual e todos os códigos de recuperação desta conta serão removidos, e
+              todas as sessões abertas serão encerradas imediatamente. No próximo login, o usuário
+              será obrigado a configurar um novo Google Authenticator.
+            </p>
+            <div className="flex justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setConfirmReset2faClient(null)}
+                className="h-10 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={securityBusy}
+                onClick={() => handleClientSecurityAction(confirmReset2faClient, 'RESET_2FA')}
+                className="h-10 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-xs font-semibold"
+              >
+                {securityBusy ? 'Resetando...' : 'Confirmar Reset de 2FA'}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* One-time Security Secret / Reset Link Modal */}
+      <Modal
+        open={Boolean(securityResultModal)}
+        title={securityResultModal?.title || ''}
+        description={securityResultModal?.subtitle || ''}
+        onClose={() => setSecurityResultModal(null)}
+      >
+        {securityResultModal && (
+          <div className="space-y-4">
+            <dl className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <dt className="text-slate-500">Conta:</dt>
+                <dd className="font-mono text-slate-900">{securityResultModal.email}</dd>
+              </div>
+              <div className="space-y-1 pt-1">
+                <dt className="text-slate-500">{securityResultModal.label}:</dt>
+                <dd className="font-mono font-semibold text-amber-800 bg-white border border-slate-200 rounded-lg p-2.5 break-all">
+                  {securityResultModal.secretValue}
+                </dd>
+              </div>
+            </dl>
+            <div className="flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(securityResultModal.secretValue);
+                    setCopiedSecurityValue(true);
+                    showToast('Copiado para a área de transferência', { variant: 'info' });
+                  } catch {
+                    showToast('Copie manualmente o valor exibido acima', { variant: 'info' });
+                  }
+                }}
+                className="h-10 px-4 rounded-lg border border-slate-300 text-xs font-semibold text-slate-800 inline-flex items-center gap-1.5"
+              >
+                {copiedSecurityValue ? (
+                  <Check className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Copy className="w-4 h-4" aria-hidden="true" />
+                )}
+                {copiedSecurityValue ? 'Copiado' : 'Copiar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setSecurityResultModal(null)}
+                className="h-10 px-4 rounded-lg bg-zinc-900 text-white text-xs font-semibold"
+              >
+                Concluir
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
 

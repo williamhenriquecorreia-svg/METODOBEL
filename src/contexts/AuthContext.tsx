@@ -1,13 +1,43 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import type { User } from '../types';
+import type {
+  AuthStage,
+  PendingAuthSteps,
+  TotpSetupPayload,
+  User,
+} from '../types';
 import { storageService } from '../services/storageService';
 import { useToast } from './ToastContext';
 
 interface AuthContextValue {
   user: User | null;
+  authStage: AuthStage;
+  pendingSteps: PendingAuthSteps;
+  pendingRecoveryCodes: string[];
+  recoveryWarning: string | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<User>;
+  login: (
+    email: string,
+    password: string,
+    turnstileToken: string
+  ) => Promise<{
+    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+    pendingSteps?: PendingAuthSteps;
+    user?: User;
+  }>;
   completeFirstAccessPassword: (newPassword: string) => Promise<void>;
+  updateAccountPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  setupTotp: (payload?: {
+    currentPassword?: string;
+    currentTotpCode?: string;
+  }) => Promise<TotpSetupPayload>;
+  activateTotp: (
+    code: string,
+    options?: { stayAuthenticated?: boolean }
+  ) => Promise<{ user: User; recoveryCodes: string[] }>;
+  acknowledgeRecoveryCodes: () => void;
+  verifyTotp: (payload: { code?: string; recoveryCode?: string }) => Promise<User>;
+  regenerateRecoveryCodes: (currentPassword: string, totpCode: string) => Promise<string[]>;
+  dismissRecoveryWarning: () => void;
   logout: () => Promise<void>;
 }
 
@@ -15,6 +45,13 @@ const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
+  const [authStage, setAuthStage] = useState<AuthStage>('UNAUTHENTICATED');
+  const [pendingSteps, setPendingSteps] = useState<PendingAuthSteps>({
+    mustChangePassword: false,
+    mustSetupTotp: false,
+  });
+  const [pendingRecoveryCodes, setPendingRecoveryCodes] = useState<string[]>([]);
+  const [recoveryWarning, setRecoveryWarning] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const { showToast } = useToast();
 
@@ -22,8 +59,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let active = true;
     async function bootstrap() {
       try {
-        const session = await storageService.getCurrentSession();
-        if (active) setUser(session);
+        const session = await storageService.getCurrentSessionState();
+        if (!active) return;
+        if (session) {
+          setAuthStage(session.authStage);
+          setPendingSteps(
+            session.pendingSteps || {
+              mustChangePassword: Boolean(session.user?.mustChangePassword),
+              mustSetupTotp: session.user ? session.user.totpEnabled === false : false,
+            }
+          );
+          setUser(session.user);
+        } else {
+          setAuthStage('UNAUTHENTICATED');
+          setUser(null);
+        }
       } finally {
         if (active) setIsLoading(false);
       }
@@ -34,28 +84,148 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  const login = useCallback(async (email: string, password: string) => {
-    const authenticated = await storageService.authenticate(email, password);
-    setUser(authenticated);
-    return authenticated;
-  }, []);
+  const login = useCallback(
+    async (email: string, password: string, turnstileToken: string) => {
+      const result = await storageService.authenticate(email, password, turnstileToken);
+      setPendingRecoveryCodes([]);
+      setRecoveryWarning(null);
+      setAuthStage(result.authStage);
+      setPendingSteps(
+        result.pendingSteps || {
+          mustChangePassword: false,
+          mustSetupTotp: false,
+        }
+      );
+      setUser(result.user || null);
+      return result;
+    },
+    []
+  );
 
   const completeFirstAccessPassword = useCallback(
     async (newPassword: string) => {
       if (!user) return;
-      const updated = await storageService.updatePassword(user.id, newPassword);
-      setUser(updated);
+      const result = await storageService.updatePassword(user.id, newPassword);
+      setUser(result.user);
+      setPendingSteps(
+        result.pendingSteps || {
+          mustChangePassword: false,
+          mustSetupTotp: result.user.totpEnabled === false,
+        }
+      );
+      setAuthStage(result.authStage);
       showToast('Nova senha definida com sucesso', {
-        description: 'Seu acesso agora está protegido com sua senha pessoal.',
+        description:
+          result.authStage === 'ONBOARDING'
+            ? 'Agora ative o Google Authenticator para concluir seu primeiro acesso.'
+            : 'Seu acesso agora está protegido com sua senha pessoal.',
         variant: 'success',
       });
     },
     [user, showToast]
   );
 
+  const updateAccountPassword = useCallback(
+    async (currentPassword: string, newPassword: string) => {
+      if (!user) return;
+      const result = await storageService.updatePassword(user.id, newPassword, currentPassword);
+      setUser(result.user);
+      showToast('Senha atualizada com sucesso', {
+        description: 'Suas próximas autenticações exigirão a nova senha.',
+        variant: 'success',
+      });
+    },
+    [user, showToast]
+  );
+
+  const setupTotp = useCallback(
+    async (payload?: { currentPassword?: string; currentTotpCode?: string }) => {
+      return storageService.setupTotp(payload);
+    },
+    []
+  );
+
+  const activateTotp = useCallback(
+    async (code: string, options?: { stayAuthenticated?: boolean }) => {
+      const result = await storageService.activateTotp(code);
+      setUser(result.user);
+      setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
+      setRecoveryWarning(null);
+
+      if (options?.stayAuthenticated) {
+        setAuthStage('AUTHENTICATED');
+        setPendingRecoveryCodes([]);
+        showToast('Google Authenticator reconfigurado', {
+          description: 'Novos códigos de recuperação foram gerados.',
+          variant: 'success',
+        });
+      } else {
+        setPendingRecoveryCodes(result.recoveryCodes);
+        setAuthStage('RECOVERY_CODES');
+        showToast('Google Authenticator ativado', {
+          description: 'Salve seus 10 códigos de recuperação antes de continuar.',
+          variant: 'success',
+        });
+      }
+      return result;
+    },
+    [showToast]
+  );
+
+  const acknowledgeRecoveryCodes = useCallback(() => {
+    setPendingRecoveryCodes([]);
+    setAuthStage('AUTHENTICATED');
+    if (user) {
+      showToast(`Bem-vindo(a), ${user.name.split(' ')[0]}`, {
+        description: 'Autenticação em dois fatores concluída.',
+        variant: 'success',
+      });
+    }
+  }, [user, showToast]);
+
+  const verifyTotp = useCallback(
+    async (payload: { code?: string; recoveryCode?: string }) => {
+      const result = await storageService.verifyTotp(payload);
+      setUser(result.user);
+      setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
+      setPendingRecoveryCodes([]);
+      setRecoveryWarning(result.recoveryWarning || null);
+      setAuthStage('AUTHENTICATED');
+      showToast(`Bem-vindo(a), ${result.user.name.split(' ')[0]}`, {
+        description: result.usedRecoveryCode
+          ? 'Código de recuperação validado. Gere novos códigos em Configurações.'
+          : undefined,
+        variant: result.usedRecoveryCode ? 'warning' : 'success',
+      });
+      return result.user;
+    },
+    [showToast]
+  );
+
+  const regenerateRecoveryCodes = useCallback(
+    async (currentPassword: string, totpCode: string) => {
+      const codes = await storageService.regenerateRecoveryCodes(currentPassword, totpCode);
+      setRecoveryWarning(null);
+      showToast('Novos códigos de recuperação gerados', {
+        description: 'Os códigos anteriores foram invalidados.',
+        variant: 'success',
+      });
+      return codes;
+    },
+    [showToast]
+  );
+
+  const dismissRecoveryWarning = useCallback(() => {
+    setRecoveryWarning(null);
+  }, []);
+
   const logout = useCallback(async () => {
     await storageService.logout();
     setUser(null);
+    setAuthStage('UNAUTHENTICATED');
+    setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
+    setPendingRecoveryCodes([]);
+    setRecoveryWarning(null);
     window.history.replaceState({}, '', '/login');
     showToast('Sessão encerrada', { variant: 'info' });
   }, [showToast]);
@@ -64,9 +234,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        authStage,
+        pendingSteps,
+        pendingRecoveryCodes,
+        recoveryWarning,
         isLoading,
         login,
         completeFirstAccessPassword,
+        updateAccountPassword,
+        setupTotp,
+        activateTotp,
+        acknowledgeRecoveryCodes,
+        verifyTotp,
+        regenerateRecoveryCodes,
+        dismissRecoveryWarning,
         logout,
       }}
     >

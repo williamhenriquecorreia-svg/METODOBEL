@@ -10,20 +10,33 @@ export function FirstAccessPasswordPage() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
-  const [errors, setErrors] = useState<{ password?: string; confirmPassword?: string }>({});
+  const [errors, setErrors] = useState<{
+    password?: string;
+    confirmPassword?: string;
+    api?: string;
+  }>({});
   const [submitting, setSubmitting] = useState(false);
 
   const strength = evaluatePasswordStrength(password);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const validationErrors = validateNewPassword(password, confirmPassword);
+    const validationErrors = validateNewPassword(password, confirmPassword, {
+      email: user?.email,
+    });
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
 
     setSubmitting(true);
     try {
       await completeFirstAccessPassword(password);
+    } catch (err) {
+      setErrors({
+        api:
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível salvar sua nova senha. Tente novamente.',
+      });
     } finally {
       setSubmitting(false);
     }
@@ -55,8 +68,8 @@ export function FirstAccessPasswordPage() {
           </h1>
           <p className="text-sm text-slate-600 mt-2 leading-relaxed">
             Olá, <span className="font-medium text-slate-900">{user?.name}</span>. Você entrou com
-            uma senha provisória enviada pelo site. Crie uma senha pessoal antes de configurar seu
-            buffet.
+            uma senha temporária. Crie uma senha pessoal forte (diferente do e-mail e da senha
+            temporária) e em seguida ative o Google Authenticator.
           </p>
 
           <form onSubmit={handleSubmit} className="mt-6 space-y-4" noValidate>
@@ -73,7 +86,7 @@ export function FirstAccessPasswordPage() {
                   type={showPassword ? 'text' : 'password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo 8 caracteres"
+                  placeholder="Mínimo 12 caracteres"
                   className={`w-full h-11 pl-3.5 pr-11 rounded-lg border text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600 transition-colors ${
                     errors.password ? 'border-red-400' : 'border-slate-300'
                   }`}
@@ -120,13 +133,13 @@ export function FirstAccessPasswordPage() {
 
             {/* Strength criteria */}
             <div className="pt-2 space-y-2">
-              <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
-                {[1, 2, 3, 4].map((level) => (
+              <div className="grid grid-cols-5 gap-1.5" aria-hidden="true">
+                {[1, 2, 3, 4, 5].map((level) => (
                   <div
                     key={level}
                     className={`h-1.5 rounded-full transition-colors ${
                       strength.score >= level
-                        ? strength.score >= 3
+                        ? strength.score >= 4
                           ? 'bg-emerald-600'
                           : 'bg-amber-500'
                         : 'bg-slate-200'
@@ -141,15 +154,17 @@ export function FirstAccessPasswordPage() {
                   }`}
                 >
                   <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  Mínimo de 8 caracteres
+                  Mínimo de 12 caracteres
                 </li>
                 <li
                   className={`flex items-center gap-1.5 ${
-                    strength.hasUppercase ? 'text-emerald-700 font-medium' : ''
+                    strength.hasUppercase && strength.hasLowercase
+                      ? 'text-emerald-700 font-medium'
+                      : ''
                   }`}
                 >
                   <Check className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  Pelo menos 1 letra maiúscula
+                  Maiúsculas e minúsculas
                 </li>
                 <li
                   className={`flex items-center gap-1.5 ${
@@ -170,12 +185,21 @@ export function FirstAccessPasswordPage() {
               </ul>
             </div>
 
+            {errors.api && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+              >
+                {errors.api}
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
               className="w-full h-11 mt-2 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-60 text-white text-sm font-semibold flex items-center justify-center gap-2 transition-colors"
             >
-              {submitting ? 'Salvando nova senha...' : 'Salvar Senha e Continuar'}
+              {submitting ? 'Salvando nova senha...' : 'Salvar Senha e Ativar 2FA'}
               {!submitting && <ArrowRight className="w-4 h-4" aria-hidden="true" />}
             </button>
           </form>

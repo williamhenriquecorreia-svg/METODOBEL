@@ -133,15 +133,32 @@ export async function verifyPassword(password: string, storedHash: string): Prom
   }
 }
 
+export type AuthScope = 'full' | 'onboarding' | 'totp_challenge';
+
 export interface JwtClaims {
   sub: string;
-  tenant_id: string;
+  scope: AuthScope;
+  tenant_id?: string;
+  challenge_id?: string;
   email: string;
   role: 'founder' | 'master_admin' | 'client';
   name: string;
   token_version?: number;
   iat: number;
   exp: number;
+}
+
+export interface AuthenticatedDbUser {
+  id: string;
+  tenant_id: string;
+  email: string;
+  name: string;
+  role: string;
+  subscription_status: string;
+  token_version: number;
+  must_change_password: number;
+  totp_enabled: number;
+  totp_last_step: number | null;
 }
 
 async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<CryptoKey> {
@@ -156,12 +173,12 @@ async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<Crypto
 
 /**
  * Signs an HS256 JWT using native Web Crypto HMAC-SHA256.
- * Always embeds the user's authoritative `tenant_id`, `role`, and `token_version`.
+ * Restricted tokens (`onboarding` / `totp_challenge`) do NOT carry `tenant_id`.
  */
 export async function signJwt(
   claims: Omit<JwtClaims, 'iat' | 'exp'>,
   secret: string,
-  expiresInSeconds = 60 * 60 * 24 * 7
+  expiresInSeconds = 60 * 60 * 8
 ): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const headerB64 = bytesToBase64Url(encoder.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
@@ -204,7 +221,23 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
 
     const payload = JSON.parse(decoder.decode(base64UrlToBytes(parts[1]))) as JwtClaims;
     const now = Math.floor(Date.now() / 1000);
-    if (!payload.sub || !payload.tenant_id || !payload.exp || payload.exp <= now) {
+    if (!payload.sub || !payload.exp || payload.exp <= now) {
+      return null;
+    }
+
+    if (
+      payload.scope !== 'full' &&
+      payload.scope !== 'onboarding' &&
+      payload.scope !== 'totp_challenge'
+    ) {
+      return null;
+    }
+
+    if (payload.scope === 'full' && !payload.tenant_id) {
+      return null;
+    }
+
+    if (payload.scope === 'totp_challenge' && !payload.challenge_id) {
       return null;
     }
 
@@ -216,10 +249,13 @@ export async function verifyJwt(token: string, secret: string): Promise<JwtClaim
 
 export async function requireAuth(
   request: Request,
-  env: Env
+  env: Env,
+  options?: { allowedScopes?: AuthScope[] }
 ): Promise<
-  { ok: true; claims: JwtClaims } | { ok: false; status: number; code: string; error: string }
+  | { ok: true; claims: JwtClaims; dbUser?: AuthenticatedDbUser }
+  | { ok: false; status: number; code: string; error: string }
 > {
+  const allowedScopes = options?.allowedScopes ?? ['full'];
   const secret = typeof env?.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
   if (!secret) {
     return {
@@ -260,22 +296,27 @@ export async function requireAuth(
     };
   }
 
-  // Enforce live D1 status, token_version revocation, and authoritative tenant_id/role
+  if (!allowedScopes.includes(claims.scope)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FORBIDDEN_SESSION_SCOPE',
+      error: 'Sessão restrita: conclua a troca de senha e o Google Authenticator antes de acessar a plataforma.',
+    };
+  }
+
+  let resolvedDbUser: AuthenticatedDbUser | undefined;
+
+  // Enforce live D1 status, token_version revocation, 2FA state, and authoritative tenant_id/role
   if (env?.DB && typeof env.DB.prepare === 'function') {
     const dbUser = await env.DB
       .prepare(
-        `SELECT id, tenant_id, email, role, subscription_status, token_version
+        `SELECT id, tenant_id, email, name, role, subscription_status, token_version,
+                must_change_password, totp_enabled, totp_last_step
          FROM users WHERE id = ? LIMIT 1`
       )
       .bind(claims.sub)
-      .first<{
-        id: string;
-        tenant_id: string;
-        email: string;
-        role: string;
-        subscription_status: string;
-        token_version: number;
-      }>();
+      .first<AuthenticatedDbUser>();
 
     if (!dbUser) {
       return {
@@ -306,17 +347,30 @@ export async function requireAuth(
       };
     }
 
-    if (dbUser.tenant_id !== claims.tenant_id) {
-      return {
-        ok: false,
-        status: 401,
-        code: 'TENANT_MISMATCH',
-        error: 'Inconsistência de tenant na sessão. Faça login novamente.',
-      };
+    if (claims.scope === 'full') {
+      if (dbUser.tenant_id !== claims.tenant_id) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'TENANT_MISMATCH',
+          error: 'Inconsistência de tenant na sessão. Faça login novamente.',
+        };
+      }
+
+      if (Number(dbUser.must_change_password) === 1 || Number(dbUser.totp_enabled) !== 1) {
+        return {
+          ok: false,
+          status: 403,
+          code: 'ONBOARDING_INCOMPLETE',
+          error: 'Sessão bloqueada até concluir a troca de senha e ativar o Google Authenticator.',
+        };
+      }
     }
+
+    resolvedDbUser = dbUser;
   }
 
-  return { ok: true, claims };
+  return { ok: true, claims, dbUser: resolvedDbUser };
 }
 
 export function verifyWebhookKey(
@@ -359,14 +413,38 @@ export function generateSecureToken(prefix: string, byteLength = 12): string {
 }
 
 export function generateProvisionalPassword(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-  const bytes = new Uint8Array(10);
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#$!*';
+  const all = upper + lower + digits + symbols;
+  const pick = (pool: string, byte: number) => pool[byte % pool.length];
+
+  const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  let body = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    body += alphabet[bytes[i] % alphabet.length];
+
+  const chars: string[] = [
+    pick(upper, bytes[0]),
+    pick(lower, bytes[1]),
+    pick(digits, bytes[2]),
+    pick(symbols, bytes[3]),
+  ];
+
+  for (let i = 4; i < bytes.length; i += 1) {
+    chars.push(pick(all, bytes[i]));
   }
-  return `BT-${body.slice(0, 5)}-${body.slice(5)}`;
+
+  // Fisher-Yates shuffle with extra random bytes
+  const shuffleBytes = new Uint8Array(chars.length);
+  crypto.getRandomValues(shuffleBytes);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = shuffleBytes[i] % (i + 1);
+    const tmp = chars[i];
+    chars[i] = chars[j];
+    chars[j] = tmp;
+  }
+
+  return chars.join('');
 }
 
 export async function sha256Hex(content: string): Promise<string> {
@@ -374,4 +452,14 @@ export async function sha256Hex(content: string): Promise<string> {
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
+}
+
+export function getClientIp(request: Request): string {
+  const cfIp = request.headers.get('CF-Connecting-IP');
+  if (cfIp && cfIp.trim()) return cfIp.trim();
+  const forwarded = request.headers.get('X-Forwarded-For');
+  if (forwarded && forwarded.trim()) {
+    return forwarded.split(',')[0].trim();
+  }
+  return 'unknown';
 }

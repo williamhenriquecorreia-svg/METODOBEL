@@ -11,16 +11,28 @@ import {
   type Client,
   type ClientAccount,
   type Company,
+  type EmailDeliveryEvent,
+  type EmailDeliveryStatusSummary,
   type EventItem,
   type MentorshipCatalog,
   type MentorshipPlaybook,
   type MentorshipTrackModule,
   type NotificationItem,
+  type PendingAuthSteps,
   type SoberaniaSnapshot,
   type SubscriptionState,
+  type TotpSetupPayload,
   type User,
   type UserRole,
 } from '../types';
+import {
+  buildOtpAuthUriClient,
+  generateRecoveryCodesClient,
+  generateTotpSecretClient,
+  normalizeRecoveryCodeClient,
+  sha256HexClient,
+  verifyTotpCodeClient,
+} from '../utils/totpClient';
 import {
   ADDON_MODULE_IDS,
   DEFAULT_SUBSCRIPTION,
@@ -32,7 +44,7 @@ import { apiClient, isCloudflareApiConfigured, type RemoteAdminUser } from './ap
 
 const STORAGE_KEY = 'buffetech_workspace_state_v5';
 const LEGACY_STORAGE_KEYS = ['metodo_bel_saas_state_v2'];
-const CURRENT_SCHEMA_VERSION = 5;
+const CURRENT_SCHEMA_VERSION = 6;
 
 const FOUNDER_LOCAL_ID = 'usr-founder-william';
 const FOUNDER_LOCAL_TENANT_ID = 'tenant-founder-william';
@@ -59,16 +71,45 @@ export interface StoredCredential {
   subscriptionStatus: 'ATIVA' | 'TRIAL' | 'ATRASADA' | 'SUSPENSA' | 'PENDENTE_PRIMEIRO_ACESSO';
   planName: string;
   mustChangePassword: boolean;
+  tempPasswordExpiresAt?: string;
+  tempPasswordUsed?: boolean;
+  isTest?: boolean;
+  totpEnabled?: boolean;
+  totpSecret?: string;
+  totpPendingSecret?: string;
+  totpLastStep?: number;
+  recoveryCodeHashes?: string[];
+  failedLoginAttempts?: number;
+  loginLockedUntil?: string;
+  lastResetEmailSentAt?: string;
   tokenVersion: number;
   avatarUrl?: string;
   createdAt: string;
   updatedAt: string;
 }
 
+interface PendingAuthSessionLocal {
+  userId: string;
+  stage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+  attempts: number;
+  expiresAt: string;
+}
+
+interface LocalResetTokenRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt?: string;
+}
+
 interface PersistedDatabase {
   schemaVersion: number;
   credentials: StoredCredential[];
   sessionUserId: string | null;
+  pendingAuthSession?: PendingAuthSessionLocal | null;
+  resetTokens?: LocalResetTokenRecord[];
+  emailDeliveryEvents?: EmailDeliveryEvent[];
   companiesByUser: Record<string, Company[]>;
   activeCompanyByUser: Record<string, string | null>;
   subscriptionByUser: Record<string, SubscriptionState>;
@@ -156,14 +197,28 @@ async function verifyLocalPassword(password: string, storedHash: string): Promis
 }
 
 function generateSecureProvisionalPassword(): string {
-  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
-  const bytes = new Uint8Array(10);
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnpqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '@#$!*';
+  const all = upper + lower + digits + symbols;
+  const pick = (pool: string, byte: number) => pool[byte % pool.length];
+  const bytes = new Uint8Array(16);
   crypto.getRandomValues(bytes);
-  let body = '';
-  for (let i = 0; i < bytes.length; i += 1) {
-    body += alphabet[bytes[i] % alphabet.length];
+  const chars = [
+    pick(upper, bytes[0]),
+    pick(lower, bytes[1]),
+    pick(digits, bytes[2]),
+    pick(symbols, bytes[3]),
+  ];
+  for (let i = 4; i < bytes.length; i += 1) chars.push(pick(all, bytes[i]));
+  const shuffle = new Uint8Array(chars.length);
+  crypto.getRandomValues(shuffle);
+  for (let i = chars.length - 1; i > 0; i -= 1) {
+    const j = shuffle[i] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
   }
-  return `BT-${body.slice(0, 5)}-${body.slice(5)}`;
+  return chars.join('');
 }
 
 function generateSecureId(prefix: string): string {
@@ -225,6 +280,9 @@ function createInitialDatabase(): PersistedDatabase {
     schemaVersion: CURRENT_SCHEMA_VERSION,
     credentials: [founder, masterAdmin],
     sessionUserId: null,
+    pendingAuthSession: null,
+    resetTokens: [],
+    emailDeliveryEvents: [],
     companiesByUser: {
       [founder.id]: [],
       [masterAdmin.id]: [],
@@ -395,6 +453,27 @@ function readDatabase(): PersistedDatabase {
       parsed.auditLogs = [];
       mutated = true;
     }
+    if (!Array.isArray(parsed.resetTokens)) {
+      parsed.resetTokens = [];
+      mutated = true;
+    }
+    if (!Array.isArray(parsed.emailDeliveryEvents)) {
+      parsed.emailDeliveryEvents = [];
+      mutated = true;
+    }
+
+    // Never leave plaintext provisionalPassword persisted on mentorClients
+    if (
+      Array.isArray(parsed.mentorClients) &&
+      parsed.mentorClients.some((mc) => 'provisionalPassword' in mc)
+    ) {
+      parsed.mentorClients = parsed.mentorClients.map((mc) => {
+        const clean = { ...(mc as ClientAccount & { provisionalPassword?: string }) };
+        delete clean.provisionalPassword;
+        return clean;
+      });
+      mutated = true;
+    }
 
     if (!parsed.mentorshipCatalog) {
       parsed.mentorshipCatalog = {
@@ -422,14 +501,16 @@ function writeDatabase(db: PersistedDatabase): void {
   }
 }
 
-function toPublicUser(cred: StoredCredential): User {
+function toPublicUser(cred: StoredCredential, maskTenantId = false): User {
   return {
     id: cred.id,
-    tenantId: cred.tenantId,
+    tenantId: maskTenantId ? undefined : cred.tenantId,
     name: cred.name,
     email: cred.email,
     role: normalizeUserRole(cred.role, cred.email),
     mustChangePassword: cred.mustChangePassword,
+    totpEnabled: Boolean(cred.totpEnabled),
+    isTest: Boolean(cred.isTest),
     avatarUrl: cred.avatarUrl,
     createdAt: cred.createdAt,
   };
@@ -473,6 +554,10 @@ function mapRemoteAdminUserToClientAccount(remote: RemoteAdminUser): ClientAccou
     mrr: 299 + enabledAddons.length * 119,
     mentorshipProgress: 0,
     enabledAddons,
+    totpEnabled: Boolean(remote.totpEnabled),
+    mustChangePassword: Boolean(remote.mustChangePassword),
+    tempPasswordExpiresAt: remote.tempPasswordExpiresAt,
+    isTest: Boolean(remote.isTest),
     createdAt: remote.createdAt,
   };
 }
@@ -508,50 +593,187 @@ function syncCloudflareSubscriptionCache(
 }
 
 export const storageService = {
-  async getCurrentSession(): Promise<User | null> {
+  async getCurrentSessionState(): Promise<{
+    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
+    pendingSteps?: PendingAuthSteps;
+    user: User | null;
+  } | null> {
     if (isCloudflareApiConfigured()) {
       const details = await apiClient.getCurrentSessionDetails();
-      if (details?.user) {
-        const normalized: User = {
-          ...details.user,
-          role: normalizeUserRole(details.user.role, details.user.email),
-        };
+      if (!details?.user) return null;
+      const normalized: User = {
+        ...details.user,
+        role: normalizeUserRole(details.user.role, details.user.email),
+      };
+      if (details.authStage === 'AUTHENTICATED') {
         syncCloudflareSubscriptionCache(normalized, details.subscription);
-        return normalized;
       }
-      return null;
+      return {
+        authStage: details.authStage,
+        pendingSteps: details.pendingSteps,
+        user: normalized,
+      };
     }
+
     await delay(20);
     const db = readDatabase();
+    if (db.pendingAuthSession) {
+      const pending = db.pendingAuthSession;
+      if (Date.parse(pending.expiresAt) > Date.now()) {
+        const cred = db.credentials.find((c) => c.id === pending.userId);
+        if (cred && cred.subscriptionStatus !== 'SUSPENSA') {
+          return {
+            authStage: pending.stage,
+            pendingSteps: {
+              mustChangePassword: cred.mustChangePassword,
+              mustSetupTotp: !cred.totpEnabled,
+            },
+            user: pending.stage === 'ONBOARDING' ? toPublicUser(cred, true) : null,
+          };
+        }
+      }
+      db.pendingAuthSession = null;
+      writeDatabase(db);
+    }
+
     if (!db.sessionUserId) return null;
     const found = db.credentials.find((c) => c.id === db.sessionUserId);
     if (!found || found.subscriptionStatus === 'SUSPENSA') return null;
-    return toPublicUser(found);
+
+    // Force existing local users without 2FA to complete 2FA activation immediately
+    if (found.mustChangePassword || !found.totpEnabled) {
+      db.sessionUserId = null;
+      db.pendingAuthSession = {
+        userId: found.id,
+        stage: 'ONBOARDING',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      };
+      writeDatabase(db);
+      return {
+        authStage: 'ONBOARDING',
+        pendingSteps: {
+          mustChangePassword: found.mustChangePassword,
+          mustSetupTotp: !found.totpEnabled,
+        },
+        user: toPublicUser(found, true),
+      };
+    }
+
+    return {
+      authStage: 'AUTHENTICATED',
+      user: toPublicUser(found),
+    };
   },
 
-  async authenticate(email: string, password: string): Promise<User> {
+  async getCurrentSession(): Promise<User | null> {
+    const state = await this.getCurrentSessionState();
+    return state?.authStage === 'AUTHENTICATED' ? state.user : null;
+  },
+
+  async authenticate(
+    email: string,
+    password: string,
+    turnstileToken: string
+  ): Promise<{
+    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+    pendingSteps?: PendingAuthSteps;
+    user?: User;
+  }> {
     if (isCloudflareApiConfigured()) {
-      const res = await apiClient.login(email, password);
-      const normalized: User = {
-        ...res.user,
-        role: normalizeUserRole(res.user.role, res.user.email),
+      const res = await apiClient.login(email, password, turnstileToken);
+      const normalized = res.user
+        ? {
+            ...res.user,
+            role: normalizeUserRole(res.user.role, res.user.email),
+          }
+        : undefined;
+      return {
+        authStage: res.authStage,
+        pendingSteps: res.pendingSteps,
+        user: normalized,
       };
-      syncCloudflareSubscriptionCache(normalized, res.subscription);
-      return normalized;
     }
 
     await delay(100);
+    if (!turnstileToken || turnstileToken.trim().length < 10) {
+      throw new Error('Conclua a verificação anti-robô ("Não sou um robô") para continuar.');
+    }
+
     const db = readDatabase();
     const normalizedEmail = email.trim().toLowerCase();
     const found = db.credentials.find((c) => c.email.toLowerCase() === normalizedEmail);
 
     if (!found) {
-      throw new Error('E-mail ou senha inválidos. Verifique as credenciais e tente novamente.');
+      throw new Error('E-mail ou senha incorretos.');
+    }
+
+    const nowMs = Date.now();
+    if (found.loginLockedUntil && Date.parse(found.loginLockedUntil) > nowMs) {
+      const minsLeft = Math.max(1, Math.ceil((Date.parse(found.loginLockedUntil) - nowMs) / 60000));
+      throw new Error(
+        `Login por senha pausado temporariamente após tentativas incorretas. Aguarde ${minsLeft} minuto(s) ou utilize a recuperação por e-mail.`
+      );
     }
 
     const passwordValid = await verifyLocalPassword(password, found.passwordHash);
     if (!passwordValid) {
-      throw new Error('E-mail ou senha inválidos. Verifique as credenciais e tente novamente.');
+      const prevFails =
+        found.loginLockedUntil && Date.parse(found.loginLockedUntil) <= nowMs
+          ? 0
+          : found.failedLoginAttempts || 0;
+      const nextFails = prevFails + 1;
+      found.failedLoginAttempts = nextFails;
+
+      appendLocalAuditLog(db, {
+        actorUserId: found.id,
+        actorEmail: found.email,
+        actorRole: found.role,
+        action: 'LOGIN_FAILED',
+        targetUserId: found.id,
+        targetEmail: found.email,
+        detail: `Tentativa de login com senha incorreta (${nextFails}/3).`,
+      });
+
+      if (nextFails >= 3) {
+        found.loginLockedUntil = new Date(nowMs + 15 * 60 * 1000).toISOString();
+        const lastSentMs = found.lastResetEmailSentAt
+          ? Date.parse(found.lastResetEmailSentAt)
+          : 0;
+        if (!lastSentMs || nowMs - lastSentMs >= 15 * 60 * 1000) {
+          found.lastResetEmailSentAt = new Date(nowMs).toISOString();
+          db.emailDeliveryEvents = [
+            {
+              id: generateSecureId('eml'),
+              recipientEmail: found.email,
+              emailType: 'PASSWORD_RESET',
+              status: 'PENDING_CONFIG' as const,
+              detail:
+                'Envio pendente (LOCKOUT_3_FAILS): modo Preview local sem serviço transacional configurado.',
+              createdAt: new Date(nowMs).toISOString(),
+            },
+            ...(db.emailDeliveryEvents || []),
+          ].slice(0, 20);
+        }
+        writeDatabase(db);
+        throw new Error(
+          'Login por senha pausado temporariamente após tentativas incorretas. Aguarde 15 minuto(s) antes de tentar novamente.'
+        );
+      }
+
+      writeDatabase(db);
+      throw new Error('E-mail ou senha incorretos.');
+    }
+
+    if (found.mustChangePassword) {
+      if (found.tempPasswordUsed) {
+        throw new Error('Senha temporária já utilizada ou invalidada.');
+      }
+      if (found.tempPasswordExpiresAt && nowMs > Date.parse(found.tempPasswordExpiresAt)) {
+        throw new Error(
+          'Senha temporária expirada (validade de 72 horas). Solicite uma nova ao administrador.'
+        );
+      }
     }
 
     if (found.subscriptionStatus === 'SUSPENSA') {
@@ -560,37 +782,214 @@ export const storageService = {
       );
     }
 
-    db.sessionUserId = found.id;
+    found.failedLoginAttempts = 0;
+    found.loginLockedUntil = undefined;
+    db.sessionUserId = null;
+
+    if (found.mustChangePassword || !found.totpEnabled) {
+      db.pendingAuthSession = {
+        userId: found.id,
+        stage: 'ONBOARDING',
+        attempts: 0,
+        expiresAt: new Date(nowMs + 15 * 60 * 1000).toISOString(),
+      };
+      writeDatabase(db);
+      return {
+        authStage: 'ONBOARDING',
+        pendingSteps: {
+          mustChangePassword: found.mustChangePassword,
+          mustSetupTotp: !found.totpEnabled,
+        },
+        user: toPublicUser(found, true),
+      };
+    }
+
+    db.pendingAuthSession = {
+      userId: found.id,
+      stage: 'TOTP_CHALLENGE',
+      attempts: 0,
+      expiresAt: new Date(nowMs + 5 * 60 * 1000).toISOString(),
+    };
     writeDatabase(db);
-    return toPublicUser(found);
+    return {
+      authStage: 'TOTP_CHALLENGE',
+    };
   },
 
   async updatePassword(
     userId: string,
     newPassword: string,
     currentPassword?: string
-  ): Promise<User> {
+  ): Promise<{
+    authStage: 'ONBOARDING' | 'AUTHENTICATED';
+    pendingSteps?: PendingAuthSteps;
+    user: User;
+  }> {
     if (isCloudflareApiConfigured()) {
-      const updated = await apiClient.changePassword(newPassword, currentPassword);
-      return { ...updated, role: normalizeUserRole(updated.role, updated.email) };
+      const res = await apiClient.changePassword(newPassword, currentPassword);
+      return {
+        authStage: res.authStage,
+        pendingSteps: res.pendingSteps,
+        user: { ...res.user, role: normalizeUserRole(res.user.role, res.user.email) },
+      };
     }
+
     await delay(80);
     const db = readDatabase();
     const cred = db.credentials.find((c) => c.id === userId);
     if (!cred) throw new Error('Usuário não encontrado.');
 
-    if (!cred.mustChangePassword && currentPassword) {
+    if (!cred.mustChangePassword) {
+      if (!currentPassword) throw new Error('Informe sua senha atual para confirmar.');
       const valid = await verifyLocalPassword(currentPassword, cred.passwordHash);
       if (!valid) throw new Error('Senha atual incorreta.');
     }
 
+    const sameAsOld = await verifyLocalPassword(newPassword, cred.passwordHash);
+    if (sameAsOld) {
+      throw new Error('A nova senha deve ser diferente da senha temporária ou atual.');
+    }
+
     cred.passwordHash = await hashLocalPassword(newPassword);
     cred.mustChangePassword = false;
+    cred.tempPasswordUsed = true;
+    cred.tempPasswordExpiresAt = undefined;
     cred.tokenVersion = (cred.tokenVersion || 1) + 1;
     cred.updatedAt = new Date().toISOString();
+
+    if (cred.totpEnabled && cred.subscriptionStatus === 'PENDENTE_PRIMEIRO_ACESSO') {
+      cred.subscriptionStatus = 'ATIVA';
+    }
+
+    appendLocalAuditLog(db, {
+      actorUserId: cred.id,
+      actorEmail: cred.email,
+      actorRole: cred.role,
+      action: 'PASSWORD_CHANGED',
+      targetUserId: cred.id,
+      targetEmail: cred.email,
+      detail: 'Senha pessoal atualizada.',
+    });
+
+    if (!cred.totpEnabled) {
+      db.pendingAuthSession = {
+        userId: cred.id,
+        stage: 'ONBOARDING',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+      };
+      writeDatabase(db);
+      return {
+        authStage: 'ONBOARDING',
+        pendingSteps: {
+          mustChangePassword: false,
+          mustSetupTotp: true,
+        },
+        user: toPublicUser(cred, true),
+      };
+    }
+
+    writeDatabase(db);
+    return {
+      authStage: 'AUTHENTICATED',
+      user: toPublicUser(cred),
+    };
+  },
+
+  async setupTotp(payload?: {
+    currentPassword?: string;
+    currentTotpCode?: string;
+  }): Promise<TotpSetupPayload> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.setupTotp(payload);
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const targetId = db.pendingAuthSession?.userId || db.sessionUserId;
+    const cred = db.credentials.find((c) => c.id === targetId);
+    if (!cred) throw new Error('Sessão não encontrada.');
+    if (cred.mustChangePassword) {
+      throw new Error('Conclua a criação da nova senha antes de ativar o Google Authenticator.');
+    }
+
+    if (cred.totpEnabled) {
+      if (!payload?.currentPassword || !payload?.currentTotpCode) {
+        throw new Error('Informe sua senha atual e o código atual do Google Authenticator.');
+      }
+      const passOk = await verifyLocalPassword(payload.currentPassword, cred.passwordHash);
+      if (!passOk) throw new Error('Senha atual incorreta.');
+      if (!cred.totpSecret) throw new Error('Configuração TOTP ausente.');
+      const check = await verifyTotpCodeClient(cred.totpSecret, payload.currentTotpCode, 1);
+      if (
+        !check.valid ||
+        check.matchedStep === null ||
+        (cred.totpLastStep !== undefined && check.matchedStep <= cred.totpLastStep)
+      ) {
+        throw new Error('Código atual do Google Authenticator inválido ou já utilizado.');
+      }
+      cred.totpLastStep = check.matchedStep;
+    }
+
+    const secret = generateTotpSecretClient();
+    cred.totpPendingSecret = secret;
+    writeDatabase(db);
+
+    return {
+      issuer: 'BuffeTech',
+      account: cred.email,
+      manualSecret: secret,
+      otpauthUri: buildOtpAuthUriClient(cred.email, secret, 'BuffeTech'),
+    };
+  },
+
+  async activateTotp(code: string): Promise<{
+    user: User;
+    recoveryCodes: string[];
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.activateTotp(code);
+      const normalized: User = {
+        ...res.user,
+        role: normalizeUserRole(res.user.role, res.user.email),
+      };
+      syncCloudflareSubscriptionCache(normalized, res.subscription);
+      return {
+        user: normalized,
+        recoveryCodes: res.recoveryCodes || [],
+      };
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const targetId = db.pendingAuthSession?.userId || db.sessionUserId;
+    const cred = db.credentials.find((c) => c.id === targetId);
+    if (!cred || !cred.totpPendingSecret) {
+      throw new Error('Gere o QR Code do autenticador antes de validar o código.');
+    }
+
+    const check = await verifyTotpCodeClient(cred.totpPendingSecret, code, 1);
+    if (!check.valid || check.matchedStep === null) {
+      throw new Error(
+        'Código incorreto ou expirado. Confira o relógio do celular e digite os 6 dígitos atuais.'
+      );
+    }
+
+    const recoveryCodes = generateRecoveryCodesClient(10);
+    const recoveryHashes = await Promise.all(
+      recoveryCodes.map((rc) => sha256HexClient(normalizeRecoveryCodeClient(rc)))
+    );
+
+    cred.totpSecret = cred.totpPendingSecret;
+    cred.totpPendingSecret = undefined;
+    cred.totpEnabled = true;
+    cred.totpLastStep = check.matchedStep;
+    cred.recoveryCodeHashes = recoveryHashes;
+    cred.tokenVersion = (cred.tokenVersion || 1) + 1;
     if (cred.subscriptionStatus === 'PENDENTE_PRIMEIRO_ACESSO') {
       cred.subscriptionStatus = 'ATIVA';
     }
+    cred.updatedAt = new Date().toISOString();
 
     const matchingClient = db.mentorClients.find(
       (c) => c.email.toLowerCase() === cred.email.toLowerCase()
@@ -599,8 +998,241 @@ export const storageService = {
       matchingClient.subscriptionStatus = 'ATIVA';
     }
 
+    db.pendingAuthSession = null;
+    db.sessionUserId = cred.id;
+
+    appendLocalAuditLog(db, {
+      actorUserId: cred.id,
+      actorEmail: cred.email,
+      actorRole: cred.role,
+      action: 'TOTP_ACTIVATED',
+      targetUserId: cred.id,
+      targetEmail: cred.email,
+      detail: 'Google Authenticator (2FA) ativado e 10 códigos de recuperação gerados.',
+    });
+
     writeDatabase(db);
-    return toPublicUser(cred);
+    return {
+      user: toPublicUser(cred),
+      recoveryCodes,
+    };
+  },
+
+  async verifyTotp(payload: { code?: string; recoveryCode?: string }): Promise<{
+    user: User;
+    usedRecoveryCode?: boolean;
+    remainingRecoveryCodes?: number;
+    recoveryWarning?: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.verifyTotp(payload);
+      const normalized: User = {
+        ...res.user,
+        role: normalizeUserRole(res.user.role, res.user.email),
+      };
+      syncCloudflareSubscriptionCache(normalized, res.subscription);
+      return {
+        user: normalized,
+        usedRecoveryCode: res.usedRecoveryCode,
+        remainingRecoveryCodes: res.remainingRecoveryCodes,
+        recoveryWarning: res.recoveryWarning,
+      };
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const pending = db.pendingAuthSession;
+    if (
+      !pending ||
+      pending.stage !== 'TOTP_CHALLENGE' ||
+      Date.parse(pending.expiresAt) <= Date.now() ||
+      pending.attempts >= 5
+    ) {
+      db.pendingAuthSession = null;
+      writeDatabase(db);
+      throw new Error(
+        'Desafio de verificação expirado ou invalidado. Faça login novamente com e-mail e senha.'
+      );
+    }
+
+    const cred = db.credentials.find((c) => c.id === pending.userId);
+    if (!cred || !cred.totpEnabled || !cred.totpSecret) {
+      throw new Error('Autenticação em dois fatores não configurada.');
+    }
+
+    const failChallenge = (msg: string): never => {
+      pending.attempts += 1;
+      if (pending.attempts >= 5) {
+        db.pendingAuthSession = null;
+        writeDatabase(db);
+        throw new Error(
+          'Desafio invalidado após 5 códigos incorretos. Faça login novamente com e-mail e senha.'
+        );
+      }
+      writeDatabase(db);
+      throw new Error(`${msg} (${5 - pending.attempts} tentativa(s) restante(s)).`);
+    };
+
+    let usedRecoveryCode = false;
+    let remainingRecoveryCodes: number | undefined;
+
+    if (payload.recoveryCode) {
+      const normalized = normalizeRecoveryCodeClient(payload.recoveryCode);
+      const hash = await sha256HexClient(normalized);
+      const list = cred.recoveryCodeHashes || [];
+      const idx = list.indexOf(hash);
+      if (idx === -1) {
+        failChallenge('Código de recuperação inválido ou já utilizado.');
+      }
+      cred.recoveryCodeHashes = list.filter((_, i) => i !== idx);
+      usedRecoveryCode = true;
+      remainingRecoveryCodes = cred.recoveryCodeHashes.length;
+      appendLocalAuditLog(db, {
+        actorUserId: cred.id,
+        actorEmail: cred.email,
+        actorRole: cred.role,
+        action: 'RECOVERY_CODE_USED',
+        targetUserId: cred.id,
+        targetEmail: cred.email,
+        detail: `Código de recuperação consumido no login. Restam ${remainingRecoveryCodes}.`,
+      });
+    } else if (payload.code) {
+      const check = await verifyTotpCodeClient(cred.totpSecret, payload.code, 1);
+      if (!check.valid || check.matchedStep === null) {
+        failChallenge('Código do Google Authenticator incorreto.');
+      }
+      if (cred.totpLastStep !== undefined && check.matchedStep! <= cred.totpLastStep) {
+        failChallenge('Este código já foi utilizado. Aguarde o próximo código de 30 segundos.');
+      }
+      cred.totpLastStep = check.matchedStep!;
+    } else {
+      throw new Error('Informe o código de 6 dígitos ou um código de recuperação.');
+    }
+
+    db.pendingAuthSession = null;
+    db.sessionUserId = cred.id;
+    writeDatabase(db);
+
+    return {
+      user: toPublicUser(cred),
+      usedRecoveryCode,
+      remainingRecoveryCodes,
+      ...(usedRecoveryCode
+        ? {
+            recoveryWarning: `Você entrou usando um código de recuperação de uso único (${remainingRecoveryCodes} restante(s)). Gere novos códigos em Configurações.`,
+          }
+        : {}),
+    };
+  },
+
+  async regenerateRecoveryCodes(
+    currentPassword: string,
+    totpCode: string
+  ): Promise<string[]> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.regenerateRecoveryCodes(currentPassword, totpCode);
+      return res.recoveryCodes;
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const cred = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!cred || !cred.totpEnabled || !cred.totpSecret) {
+      throw new Error('Autenticador 2FA não está ativo.');
+    }
+    const passOk = await verifyLocalPassword(currentPassword, cred.passwordHash);
+    if (!passOk) throw new Error('Senha atual incorreta.');
+    const check = await verifyTotpCodeClient(cred.totpSecret, totpCode, 1);
+    if (
+      !check.valid ||
+      check.matchedStep === null ||
+      (cred.totpLastStep !== undefined && check.matchedStep <= cred.totpLastStep)
+    ) {
+      throw new Error('Código do Google Authenticator inválido ou já utilizado.');
+    }
+    const codes = generateRecoveryCodesClient(10);
+    cred.totpLastStep = check.matchedStep;
+    cred.recoveryCodeHashes = await Promise.all(
+      codes.map((rc) => sha256HexClient(normalizeRecoveryCodeClient(rc)))
+    );
+    writeDatabase(db);
+    return codes;
+  },
+
+  async forgotPassword(email: string, turnstileToken: string): Promise<string> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.forgotPassword(email, turnstileToken);
+      return res.message;
+    }
+
+    await delay(80);
+    if (!turnstileToken || turnstileToken.trim().length < 10) {
+      throw new Error('Conclua a verificação anti-robô ("Não sou um robô") para continuar.');
+    }
+
+    const db = readDatabase();
+    const normalizedEmail = email.trim().toLowerCase();
+    const found = db.credentials.find((c) => c.email.toLowerCase() === normalizedEmail);
+    const nowMs = Date.now();
+    if (
+      found &&
+      (!found.lastResetEmailSentAt || nowMs - Date.parse(found.lastResetEmailSentAt) >= 15 * 60 * 1000)
+    ) {
+      found.lastResetEmailSentAt = new Date(nowMs).toISOString();
+      db.emailDeliveryEvents = [
+        {
+          id: generateSecureId('eml'),
+          recipientEmail: found.email,
+          emailType: 'PASSWORD_RESET',
+          status: 'PENDING_CONFIG' as const,
+          detail: 'Solicitação registrada em modo Preview local (sem serviço transacional).',
+          createdAt: new Date(nowMs).toISOString(),
+        },
+        ...(db.emailDeliveryEvents || []),
+      ].slice(0, 20);
+      writeDatabase(db);
+    }
+
+    return 'Se o e-mail informado estiver cadastrado, enviaremos um link para alterar a senha nos próximos instantes.';
+  },
+
+  async resetPassword(token: string, newPassword: string): Promise<string> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.resetPassword(token, newPassword);
+      return res.message;
+    }
+
+    await delay(80);
+    const db = readDatabase();
+    const tokenHash = await sha256HexClient(token.trim());
+    const rec = (db.resetTokens || []).find((t) => t.tokenHash === tokenHash);
+    if (!rec || rec.usedAt || Date.parse(rec.expiresAt) <= Date.now()) {
+      throw new Error('Este link de redefinição já foi utilizado ou expirou.');
+    }
+    const cred = db.credentials.find((c) => c.id === rec.userId);
+    if (!cred) throw new Error('Conta não encontrada.');
+
+    const same = await verifyLocalPassword(newPassword, cred.passwordHash);
+    if (same) throw new Error('A nova senha deve ser diferente da senha anterior.');
+
+    const nowIso = new Date().toISOString();
+    cred.passwordHash = await hashLocalPassword(newPassword);
+    cred.mustChangePassword = false;
+    cred.tempPasswordUsed = true;
+    cred.tempPasswordExpiresAt = undefined;
+    cred.failedLoginAttempts = 0;
+    cred.loginLockedUntil = undefined;
+    cred.tokenVersion = (cred.tokenVersion || 1) + 1;
+    cred.updatedAt = nowIso;
+
+    db.resetTokens = (db.resetTokens || []).map((t) =>
+      t.userId === cred.id && !t.usedAt ? { ...t, usedAt: nowIso } : t
+    );
+    db.sessionUserId = null;
+    db.pendingAuthSession = null;
+    writeDatabase(db);
+
+    return 'Senha redefinida com sucesso. Faça login com sua nova senha e o código do Google Authenticator.';
   },
 
   async logout(): Promise<void> {
@@ -611,6 +1243,7 @@ export const storageService = {
     await delay(20);
     const db = readDatabase();
     db.sessionUserId = null;
+    db.pendingAuthSession = null;
     writeDatabase(db);
   },
 
@@ -900,16 +1533,46 @@ export const storageService = {
     return list;
   },
 
-  async getMentorClients(): Promise<ClientAccount[]> {
+  async getMentorClientsWithStatus(): Promise<{
+    clients: ClientAccount[];
+    emailDeliveryStatus?: EmailDeliveryStatusSummary;
+  }> {
     if (isCloudflareApiConfigured()) {
-      const remoteUsers = await apiClient.listAdminUsers();
-      return remoteUsers
-        .filter((u) => normalizeUserRole(u.role, u.email) === 'client')
-        .map(mapRemoteAdminUserToClientAccount);
+      const res = await apiClient.listAdminUsersWithStatus();
+      return {
+        clients: res.users
+          .filter((u) => normalizeUserRole(u.role, u.email) === 'client')
+          .map(mapRemoteAdminUserToClientAccount),
+        emailDeliveryStatus: res.emailDeliveryStatus,
+      };
     }
     await delay(40);
     const db = readDatabase();
-    return db.mentorClients.map((c) => ({ ...c, enabledAddons: [...c.enabledAddons] }));
+    const clients = db.mentorClients.map((c) => {
+      const cred = db.credentials.find((cr) => cr.id === c.id || cr.email === c.email);
+      return {
+        ...c,
+        enabledAddons: [...c.enabledAddons],
+        totpEnabled: cred ? Boolean(cred.totpEnabled) : c.totpEnabled,
+        mustChangePassword: cred ? Boolean(cred.mustChangePassword) : c.mustChangePassword,
+        tempPasswordExpiresAt: cred?.tempPasswordExpiresAt || c.tempPasswordExpiresAt,
+        isTest: cred ? Boolean(cred.isTest) : c.isTest,
+      };
+    });
+    const events = db.emailDeliveryEvents || [];
+    return {
+      clients,
+      emailDeliveryStatus: {
+        emailConfigured: false,
+        pendingCount: events.filter((e) => e.status !== 'SENT').length,
+        recentEvents: events.slice(0, 10),
+      },
+    };
+  },
+
+  async getMentorClients(): Promise<ClientAccount[]> {
+    const res = await this.getMentorClientsWithStatus();
+    return res.clients;
   },
 
   async toggleClientAddon(clientId: string, moduleId: AddonModuleId): Promise<ClientAccount[]> {
@@ -1018,7 +1681,8 @@ export const storageService = {
     cityState: string;
     planName: string;
     enabledAddons: AddonModuleId[];
-  }): Promise<{ client: ClientAccount; provisionalPassword: string }> {
+    isTest?: boolean;
+  }): Promise<{ client: ClientAccount; provisionalPassword: string; tempPasswordExpiresAt?: string }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.createAdminUser({
         name: input.ownerName,
@@ -1029,10 +1693,12 @@ export const storageService = {
         planName: input.planName,
         planModules: input.enabledAddons,
         role: 'client',
+        isTest: input.isTest,
       });
       return {
         client: mapRemoteAdminUserToClientAccount(res.user),
         provisionalPassword: res.provisionalPassword,
+        tempPasswordExpiresAt: res.tempPasswordExpiresAt,
       };
     }
 
@@ -1049,6 +1715,7 @@ export const storageService = {
     const userId = generateSecureId('usr');
     const tenantId = generateSecureId('tenant');
     const now = new Date().toISOString();
+    const tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
 
     db.credentials.push({
       id: userId,
@@ -1061,6 +1728,10 @@ export const storageService = {
       subscriptionStatus: 'PENDENTE_PRIMEIRO_ACESSO',
       planName: input.planName,
       mustChangePassword: true,
+      tempPasswordExpiresAt,
+      tempPasswordUsed: false,
+      isTest: Boolean(input.isTest),
+      totpEnabled: false,
       tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
@@ -1097,7 +1768,10 @@ export const storageService = {
       mrr: 299 + input.enabledAddons.length * 119,
       mentorshipProgress: 0,
       enabledAddons: [...input.enabledAddons],
-      provisionalPassword,
+      totpEnabled: false,
+      mustChangePassword: true,
+      tempPasswordExpiresAt,
+      isTest: Boolean(input.isTest),
       createdAt: now,
     };
 
@@ -1112,12 +1786,114 @@ export const storageService = {
         action: 'CREATE_CLIENT',
         targetUserId: userId,
         targetEmail: normalizedEmail,
-        detail: `Cliente provisionado com tenant isolado (${tenantId}).`,
+        detail: `Cliente${input.isTest ? ' (conta de teste)' : ''} provisionado com senha temporária de 72h e tenant (${tenantId}).`,
       });
     }
 
     writeDatabase(db);
-    return { client: newClient, provisionalPassword };
+    return { client: newClient, provisionalPassword, tempPasswordExpiresAt };
+  },
+
+  async adminSecurityAction(
+    userId: string,
+    securityAction: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+  ): Promise<{
+    provisionalPassword?: string;
+    tempPasswordExpiresAt?: string;
+    resetUrl?: string;
+    expiresAt?: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.adminSecurityAction(userId, securityAction);
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isAdminRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito a administradores.');
+    }
+    const target = db.credentials.find((c) => c.id === userId);
+    if (!target) throw new Error('Conta não encontrada.');
+    if (isFounderRole(target.role, target.email)) {
+      throw new Error(
+        'Operação bloqueada pela Garantia do Criador: contas founder são imutáveis (HTTP 403).'
+      );
+    }
+    if (
+      normalizeUserRole(target.role, target.email) === 'master_admin' &&
+      !isFounderRole(actor.role, actor.email)
+    ) {
+      throw new Error('Apenas o Fundador pode gerenciar credenciais de Admin Mestre.');
+    }
+
+    const nowIso = new Date().toISOString();
+    if (securityAction === 'RESET_2FA') {
+      target.totpEnabled = false;
+      target.totpSecret = undefined;
+      target.totpPendingSecret = undefined;
+      target.totpLastStep = undefined;
+      target.recoveryCodeHashes = [];
+      target.tokenVersion = (target.tokenVersion || 1) + 1;
+      target.updatedAt = nowIso;
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'ADMIN_RESET_2FA',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: `2FA resetado e sessões revogadas (v${target.tokenVersion}).`,
+      });
+      writeDatabase(db);
+      return {};
+    }
+
+    if (securityAction === 'REGENERATE_TEMP_PASSWORD') {
+      const provisionalPassword = generateSecureProvisionalPassword();
+      const tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+      target.passwordHash = await hashLocalPassword(provisionalPassword);
+      target.mustChangePassword = true;
+      target.tempPasswordUsed = false;
+      target.tempPasswordExpiresAt = tempPasswordExpiresAt;
+      target.failedLoginAttempts = 0;
+      target.loginLockedUntil = undefined;
+      target.tokenVersion = (target.tokenVersion || 1) + 1;
+      target.updatedAt = nowIso;
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'REGENERATE_TEMP_PASSWORD',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: `Nova senha temporária (72h) emitida; sessões revogadas (v${target.tokenVersion}).`,
+      });
+      writeDatabase(db);
+      return { provisionalPassword, tempPasswordExpiresAt };
+    }
+
+    const rawToken = generateSecureId('rst');
+    const tokenHash = await sha256HexClient(rawToken);
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000).toISOString();
+    db.resetTokens = [
+      ...(db.resetTokens || []),
+      { id: generateSecureId('prt'), userId: target.id, tokenHash, expiresAt },
+    ];
+    const origin =
+      typeof window !== 'undefined' ? window.location.origin : 'https://app.buffetech.com.br';
+    const resetUrl = `${origin}/redefinir-senha?token=${encodeURIComponent(rawToken)}`;
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'ADMIN_GENERATED_RESET_LINK',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: 'Link manual de redefinição de senha (30 min, uso único) gerado.',
+    });
+    writeDatabase(db);
+    return { resetUrl, expiresAt };
   },
 
   // --- Soberania do Fundador (exclusively `role === 'founder'`) ---
@@ -1146,6 +1922,9 @@ export const storageService = {
       phone: c.phone || '',
       companyName: c.companyName || '',
       mustChangePassword: c.mustChangePassword,
+      tempPasswordExpiresAt: c.tempPasswordExpiresAt,
+      totpEnabled: Boolean(c.totpEnabled),
+      isTest: Boolean(c.isTest),
       subscriptionStatus: c.subscriptionStatus,
       planName: c.planName,
       tokenVersion: c.tokenVersion || 1,
@@ -1156,6 +1935,8 @@ export const storageService = {
     const allNonFounder = db.credentials
       .filter((c) => !isFounderRole(c.role, c.email))
       .map(serialize);
+
+    const events = db.emailDeliveryEvents || [];
 
     return {
       founder: {
@@ -1169,6 +1950,11 @@ export const storageService = {
       masterAdmins: allNonFounder.filter((a) => a.role === 'master_admin'),
       allAccounts: allNonFounder,
       auditLogs: [...(db.auditLogs || [])],
+      emailDeliveryStatus: {
+        emailConfigured: false,
+        pendingCount: events.filter((e) => e.status !== 'SENT').length,
+        recentEvents: events.slice(0, 10),
+      },
     };
   },
 
@@ -1176,15 +1962,20 @@ export const storageService = {
     name: string;
     email: string;
     phone?: string;
-  }): Promise<{ provisionalPassword: string }> {
+    isTest?: boolean;
+  }): Promise<{ provisionalPassword: string; tempPasswordExpiresAt?: string }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.postFounderSovereigntyAction({
         action: 'CREATE_MASTER_ADMIN',
         name: input.name,
         email: input.email,
         phone: input.phone,
+        isTest: input.isTest,
       });
-      return { provisionalPassword: res.provisionalPassword || '' };
+      return {
+        provisionalPassword: res.provisionalPassword || '',
+        tempPasswordExpiresAt: res.tempPasswordExpiresAt,
+      };
     }
 
     await delay(70);
@@ -1204,6 +1995,7 @@ export const storageService = {
     const userId = generateSecureId('adm');
     const tenantId = generateSecureId('tenant');
     const now = new Date().toISOString();
+    const tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
 
     db.credentials.push({
       id: userId,
@@ -1216,6 +2008,10 @@ export const storageService = {
       subscriptionStatus: 'PENDENTE_PRIMEIRO_ACESSO',
       planName: `Admin Mestre ${BRAND_CONFIG.name}`,
       mustChangePassword: true,
+      tempPasswordExpiresAt,
+      tempPasswordUsed: false,
+      isTest: Boolean(input.isTest),
+      totpEnabled: false,
       tokenVersion: 1,
       createdAt: now,
       updatedAt: now,
@@ -1236,11 +2032,11 @@ export const storageService = {
       action: 'CREATE_MASTER_ADMIN',
       targetUserId: userId,
       targetEmail: email,
-      detail: `Novo Admin Mestre (${input.name.trim()}) criado pelo Fundador com tenant ${tenantId}.`,
+      detail: `Novo Admin Mestre (${input.name.trim()}) criado pelo Fundador com senha temporária de 72h e tenant ${tenantId}.`,
     });
 
     writeDatabase(db);
-    return { provisionalPassword };
+    return { provisionalPassword, tempPasswordExpiresAt };
   },
 
   async toggleMasterAdminStatus(targetUserId: string): Promise<void> {
@@ -1366,6 +2162,24 @@ export const storageService = {
     writeDatabase(db);
   },
 
+  async sovereigntySecurityAction(
+    targetUserId: string,
+    action: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+  ): Promise<{
+    provisionalPassword?: string;
+    tempPasswordExpiresAt?: string;
+    resetUrl?: string;
+    expiresAt?: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.postFounderSovereigntyAction({
+        action,
+        targetUserId,
+      });
+    }
+    return this.adminSecurityAction(targetUserId, action);
+  },
+
   async emergencyRecoverAccount(targetUserId: string): Promise<{ recoveryPassword: string }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.postFounderSovereigntyAction({
@@ -1391,6 +2205,10 @@ export const storageService = {
     target.passwordHash = await hashLocalPassword(recoveryPassword);
     target.subscriptionStatus = 'ATIVA';
     target.mustChangePassword = true;
+    target.tempPasswordUsed = false;
+    target.tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    target.failedLoginAttempts = 0;
+    target.loginLockedUntil = undefined;
     target.tokenVersion = (target.tokenVersion || 1) + 1;
     target.updatedAt = new Date().toISOString();
     db.mentorClients = db.mentorClients.map((c) =>
@@ -1406,7 +2224,7 @@ export const storageService = {
       action: 'EMERGENCY_RECOVER',
       targetUserId: target.id,
       targetEmail: target.email,
-      detail: `Recuperação de emergência acionada: conta reativada com senha temporária obrigatória (v${target.tokenVersion}).`,
+      detail: `Recuperação de emergência acionada: conta reativada com senha temporária de 72h (v${target.tokenVersion}).`,
     });
 
     writeDatabase(db);
