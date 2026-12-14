@@ -162,10 +162,10 @@ export function RobotCheckBox({
       setStatus('error');
       setFeedback(
         err instanceof Error && err.message === 'POW_ABORTED'
-          ? 'Não foi possível concluir a verificação agora. Marque a caixinha para tentar de novo.'
+          ? 'Não foi possível concluir a verificação agora. Clique em tentar novamente.'
           : sanitizePublicAuthError(
               err,
-              'Não foi possível concluir a verificação agora. Marque a caixinha para tentar de novo.'
+              'Serviço temporariamente indisponível. Tente novamente em instantes.'
             )
       );
     }

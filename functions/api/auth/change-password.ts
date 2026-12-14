@@ -21,11 +21,13 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/change-password
@@ -34,7 +36,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * invalidates temporary password immediately, rotates `token_version`.
  * If 2FA is not enabled yet, emits refreshed `onboarding` JWT (never skips 2FA).
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -232,3 +234,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

@@ -1,10 +1,10 @@
-import { bootstrapDatabase } from '../_lib/bootstrap';
+import { bootstrapDatabase } from '../../_lib/bootstrap';
 import {
   listDeletedCompaniesForAdmin,
   loadActorAuthRow,
   purgeExpiredDeletedCompanies,
-} from '../_lib/companyLifecycle';
-import { requireAuth } from '../_lib/crypto';
+} from '../../_lib/companyLifecycle';
+import { requireAuth } from '../../_lib/crypto';
 import {
   errorJsonResponse,
   isAdminRole,
@@ -13,18 +13,20 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
-} from '../_lib/types';
+} from '../../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * GET /api/admin/deleted-companies
  * Restricted strictly to `founder` and `master_admin` (HTTP 403 otherwise).
  * Runs opportunistic post-30-day purge before returning deleted companies.
  */
-export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handleGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -65,3 +67,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     env
   );
 });
+
+export async function onRequestGet(context: EventContext<Env>): Promise<Response> {
+  return handleGet(context);
+}

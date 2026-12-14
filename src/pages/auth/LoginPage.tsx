@@ -5,10 +5,21 @@ import { BrandLogo } from '../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
+import { ApiClientError, GENERIC_API_UNAVAILABLE_MESSAGE } from '../../services/apiClient';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
 import type { RobotProofSubmission } from '../../types';
 import { sanitizePublicAuthError, validateEmail } from '../../utils/validation';
+
+function resolveAuthErrorFallback(err: unknown, defaultFallback: string): string {
+  if (
+    err instanceof ApiClientError &&
+    (err.status === 0 || err.status === 404 || err.status === 405 || err.status >= 500)
+  ) {
+    return GENERIC_API_UNAVAILABLE_MESSAGE;
+  }
+  return defaultFallback;
+}
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -69,7 +80,10 @@ export function LoginPage() {
       }
     } catch (err) {
       setErrorMessage(
-        sanitizePublicAuthError(err, 'Não foi possível validar suas credenciais. Tente novamente.')
+        sanitizePublicAuthError(
+          err,
+          resolveAuthErrorFallback(err, 'Não foi possível validar suas credenciais. Tente novamente.')
+        )
       );
       setRobotResetKey((k) => k + 1);
     } finally {
@@ -98,7 +112,10 @@ export function LoginPage() {
       setForgotRobotResetKey((k) => k + 1);
     } catch (err) {
       setForgotError(
-        sanitizePublicAuthError(err, 'Não foi possível processar a solicitação. Tente novamente.')
+        sanitizePublicAuthError(
+          err,
+          resolveAuthErrorFallback(err, 'Não foi possível processar a solicitação. Tente novamente.')
+        )
       );
       setForgotRobotResetKey((k) => k + 1);
     } finally {

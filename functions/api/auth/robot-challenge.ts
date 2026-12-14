@@ -8,18 +8,20 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/robot-challenge
  * Issues a single-use, HMAC-signed Proof-of-Work challenge for `"login"` or `"forgot-password"`.
  * Rate-limited by IP + action and progressively adjusts difficulty based on recent failures.
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -53,3 +55,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   return jsonResponse({ ok: true, ...issued.challenge }, 200, request, env);
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

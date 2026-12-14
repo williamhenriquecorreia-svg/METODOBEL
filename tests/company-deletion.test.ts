@@ -30,9 +30,9 @@ import {
 import {
   onRequestGet as companyGet,
   onRequestDelete as companyDelete,
-} from '../functions/api/companies/[id]';
+} from '../functions/api/companies/[id]/index';
 import { onRequestGet as companyPreviewGet } from '../functions/api/companies/[id]/deletion-preview';
-import { onRequestGet as adminDeletedListGet } from '../functions/api/admin/deleted-companies';
+import { onRequestGet as adminDeletedListGet } from '../functions/api/admin/deleted-companies/index';
 import { onRequestPost as adminDeletedRestorePost } from '../functions/api/admin/deleted-companies/[id]/restore';
 import { onRequestPost as adminDeletedPurgeNowPost } from '../functions/api/admin/deleted-companies/[id]/purge-now';
 import { onRequestPost as adminDeletedPurgePost } from '../functions/api/admin/deleted-companies/purge';

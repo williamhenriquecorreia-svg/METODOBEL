@@ -25,11 +25,13 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/totp-rotate-confirm
@@ -46,7 +48,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  *  - replaces all recovery codes with 10 fresh single-use codes
  *  - records `TOTP_RECONFIGURED` in `admin_audit_logs`
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -282,3 +284,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

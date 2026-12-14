@@ -24,11 +24,13 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/totp-activate
@@ -45,7 +47,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * Any attempt on an account that already has TOTP enabled/configured returns HTTP 403,
  * touches zero secrets, and records an audit log entry.
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -319,3 +321,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

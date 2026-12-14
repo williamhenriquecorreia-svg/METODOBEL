@@ -16,6 +16,7 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
@@ -27,8 +28,9 @@ const RESET_TOKEN_TTL_MS = 30 * 60 * 1000;
 const GENERIC_FORGOT_RESPONSE =
   'Se o e-mail informado estiver cadastrado, enviaremos um link para alterar a senha nos próximos instantes.';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/forgot-password
@@ -36,7 +38,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * Throttles reset emails to max 1 every 15 minutes per account and always returns
  * the same generic response whether the email exists or not.
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -159,3 +161,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   return jsonResponse({ ok: true, message: GENERIC_FORGOT_RESPONSE }, 200, request, env);
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

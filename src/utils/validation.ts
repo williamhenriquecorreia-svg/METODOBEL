@@ -238,10 +238,33 @@ export function validateMentorInviteForm(input: {
 }
 
 const INFRA_LEAK_PATTERN =
-  /\b(TOTP_ENCRYPTION_KEY|JWT_SECRET|WEBHOOK_API_KEY|EMAIL_API_KEY|INITIAL_ADMIN_PASSWORD|INITIAL_MASTER_ADMIN_PASSWORD|APP_URL|D1_ERROR|SQLITE_|env\.DB|wrangler)\b|Cloudflare\s+(Pages|D1|Workers)/i;
+  /\b(TOTP_ENCRYPTION_KEY|JWT_SECRET|WEBHOOK_API_KEY|EMAIL_API_KEY|INITIAL_ADMIN_PASSWORD|INITIAL_MASTER_ADMIN_PASSWORD|APP_URL|D1_ERROR|SQLITE_|env\.DB|wrangler|Method Not Allowed|Not Found|Bad Gateway|Gateway Timeout|Internal Server Error|Failed to fetch|NetworkError|Load failed|TypeError|SyntaxError|Unexpected token)\b|Cloudflare\s+(Pages|D1|Workers)|Erro na API\s*\(\d{3}\)|\bHTTP\s*[45]\d{2}\b|\/api\/[a-z0-9/_-]+|\/auth\/[a-z0-9/_-]+/i;
 
 export function sanitizePublicAuthError(err: unknown, fallback: string): string {
   if (!(err instanceof Error)) return fallback;
+
+  const status =
+    'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : undefined;
+  const code =
+    'code' in err && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+
+  if (
+    status === 0 ||
+    status === 404 ||
+    status === 405 ||
+    (typeof status === 'number' && status >= 500) ||
+    code === 'API_UNAVAILABLE' ||
+    code === 'API_NON_JSON_RESPONSE' ||
+    code === 'METHOD_NOT_ALLOWED' ||
+    code === 'API_ROUTE_NOT_FOUND'
+  ) {
+    return fallback;
+  }
+
   const msg = err.message?.trim();
   if (!msg || INFRA_LEAK_PATTERN.test(msg)) {
     return fallback;

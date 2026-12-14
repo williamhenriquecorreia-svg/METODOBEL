@@ -44,6 +44,13 @@ import {
 } from '../functions/api/admin/sovereignty';
 import { onRequestGet as configDiagnosticsGet } from '../functions/api/admin/config-diagnostics';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
+import { onRequest as apiMiddlewareOnRequest } from '../functions/api/_middleware';
+import {
+  buildApiEndpointUrl,
+  resolveRuntimeApiBaseUrl,
+} from '../src/services/apiClient';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require('node:sqlite') as {
@@ -2328,6 +2335,7 @@ test('2FA Settings-only rotation: requires full session + current password + cur
     assert.notEqual(secret2, secret1);
 
     // Confirm rotation with 6-digit code from NEW Authenticator
+    const confirmStep = Math.floor(Date.now() / 1000 / 30);
     const rotConfirm1 = await harness.call(
       totpRotateConfirmPost,
       'https://app.buffetech.com.br/api/auth/totp-rotate-confirm',
@@ -2335,7 +2343,7 @@ test('2FA Settings-only rotation: requires full session + current password + cur
         token: sessionA,
         body: {
           rotationToken: rotationToken1,
-          code: await generateTotpAtStep(secret2, stepNow - 1),
+          code: await generateTotpAtStep(secret2, confirmStep),
         },
       }
     );
@@ -2380,7 +2388,7 @@ test('2FA Settings-only rotation: requires full session + current password + cur
       'https://app.buffetech.com.br/api/auth/totp-verify',
       {
         token: String(l3.data.token),
-        body: { code: await generateTotpAtStep(secret2, stepNow) },
+        body: { code: await generateTotpAtStep(secret2, confirmStep + 1) },
       }
     );
     assert.equal(newTotpAttempt.status, 200);
@@ -2407,7 +2415,7 @@ test('2FA Settings-only rotation: requires full session + current password + cur
         token: rotatedSessionA,
         body: {
           rotationToken: String(rotStart2.data.rotationToken),
-          code: await generateTotpAtStep(secret3, stepNow),
+          code: await generateTotpAtStep(secret3, Math.floor(Date.now() / 1000 / 30)),
         },
       }
     );
@@ -2596,4 +2604,326 @@ test('Admin 2FA reset forces full new first access for regular users and blocks 
     harness.restore();
   }
 });
+
+test('19. Published login flow via _middleware.ts: exact frontend paths succeed without 405/404, cross-device 2FA works, and tampered/reused/expired proofs reject before password check', async () => {
+  const harness = createTestHarness();
+  try {
+    await bootstrapDatabase(harness.db, harness.env);
+    const publishedHost = 'app.buffetech.com.br';
+    const baseUrl = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: publishedHost });
+    assert.equal(baseUrl, '/api');
+
+    const robotChallengePath = buildApiEndpointUrl('/auth/robot-challenge', baseUrl);
+    const loginPath = buildApiEndpointUrl('/auth/login', baseUrl);
+    const totpVerifyPath = buildApiEndpointUrl('/auth/totp-verify', baseUrl);
+    assert.equal(robotChallengePath, '/api/auth/robot-challenge');
+    assert.equal(loginPath, '/api/auth/login');
+    assert.equal(totpVerifyPath, '/api/auth/totp-verify');
+
+    const callThroughMiddleware = async (
+      handler: PagesFunction<Env>,
+      relPath: string,
+      opts: { method?: string; token?: string; body?: unknown; origin?: string } = {}
+    ) => {
+      const headers = new Headers({
+        'CF-Connecting-IP': '198.51.100.42',
+        'User-Agent': 'BuffeTech-Prod-Browser/1.0',
+        Origin: opts.origin ?? `https://${publishedHost}`,
+      });
+      if (opts.body !== undefined) {
+        headers.set('Content-Type', 'application/json');
+      }
+      if (opts.token) {
+        headers.set('Authorization', `Bearer ${opts.token}`);
+      }
+      const req = new Request(`https://${publishedHost}${relPath}`, {
+        method: opts.method ?? 'POST',
+        headers,
+        body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      });
+
+      const res = await apiMiddlewareOnRequest({
+        request: req,
+        env: harness.env,
+        params: {},
+        waitUntil: () => {},
+        next: async () =>
+          handler({
+            request: req,
+            env: harness.env,
+            params: {},
+            waitUntil: () => {},
+            next: () => Promise.resolve(new Response(null, { status: 404 })),
+          }),
+      });
+      const text = await res.text();
+      let data: Record<string, unknown> = {};
+      try {
+        data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+      } catch {
+        data = { raw: text };
+      }
+      return { status: res.status, headers: res.headers, data };
+    };
+
+    // Setup founder account once (first access: change password + activate Google Authenticator)
+    const founderSetup = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const founderPassword = 'TestFounderInit#2026!Updated99';
+
+    // Fresh device / incognito login through _middleware.ts using exact frontend paths
+    const chRes = await callThroughMiddleware(robotChallengePost, robotChallengePath, {
+      method: 'POST',
+      body: { action: 'login', email: 'willian.correia@buffetech.com.br' },
+    });
+    assert.equal(chRes.status, 200);
+    assert.equal(chRes.headers.get('Content-Type')?.includes('application/json'), true);
+    const challenge = chRes.data as unknown as RobotChallengeEnvelope;
+    assert.ok(challenge?.challengeId && challenge?.nonce && challenge?.signature);
+
+    const counter = await solvePowMainThreadAsync(
+      challenge.challengeId,
+      challenge.nonce,
+      challenge.difficulty
+    );
+    const validProof: RobotProofSubmission = {
+      challengeId: challenge.challengeId,
+      nonce: challenge.nonce,
+      expiresAt: challenge.expiresAt,
+      difficulty: challenge.difficulty,
+      signature: challenge.signature,
+      counter,
+      elapsedMs: 1200,
+      honeypot: '',
+    };
+
+    const loginRes = await callThroughMiddleware(loginPost, loginPath, {
+      method: 'POST',
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: founderPassword,
+        robotProof: validProof,
+      },
+    });
+    assert.equal(loginRes.status, 200);
+    assert.equal(loginRes.data.authStage, 'TOTP_CHALLENGE');
+    const challengeToken = String(loginRes.data.token || '');
+    assert.ok(challengeToken.length > 20);
+
+    // Complete 6-digit TOTP verification through _middleware.ts (stepNow + 1 avoids anti-replay on activation step)
+    const stepNow = Math.floor(Date.now() / 1000 / 30);
+    const totpCode = await generateTotpAtStep(founderSetup.totpSecret, stepNow + 1);
+    const verifyRes = await callThroughMiddleware(totpVerifyPost, totpVerifyPath, {
+      method: 'POST',
+      token: challengeToken,
+      body: { code: totpCode },
+    });
+    assert.equal(verifyRes.status, 200);
+    assert.equal(verifyRes.data.authStage, 'AUTHENTICATED');
+    assert.ok(String(verifyRes.data.token || '').length > 20);
+
+    // Verify failed_login_attempts starts at 0 before invalid anti-bot submissions
+    const beforeAttempts = await harness.db
+      .prepare('SELECT failed_login_attempts FROM users WHERE email = ?')
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ failed_login_attempts: number }>();
+    assert.equal(beforeAttempts?.failed_login_attempts, 0);
+
+    // 1) Reused anti-bot proof must be rejected BEFORE password check (wrong password must NOT count as failed login)
+    const reusedRes = await callThroughMiddleware(loginPost, loginPath, {
+      method: 'POST',
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: 'WrongPasswordIgnored#1',
+        robotProof: validProof,
+      },
+    });
+    assert.equal(reusedRes.status, 403);
+    assert.equal(reusedRes.data.code, 'ROBOT_CHALLENGE_REUSED');
+
+    // 2) Tampered anti-bot proof (altered signature) rejected BEFORE password check
+    const ch2Res = await callThroughMiddleware(robotChallengePost, robotChallengePath, {
+      method: 'POST',
+      body: { action: 'login', email: 'willian.correia@buffetech.com.br' },
+    });
+    assert.equal(ch2Res.status, 200);
+    const ch2 = ch2Res.data as unknown as RobotChallengeEnvelope;
+    const counter2 = await solvePowMainThreadAsync(ch2.challengeId, ch2.nonce, ch2.difficulty);
+    const tamperedRes = await callThroughMiddleware(loginPost, loginPath, {
+      method: 'POST',
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: 'WrongPasswordIgnored#2',
+        robotProof: {
+          challengeId: ch2.challengeId,
+          nonce: ch2.nonce,
+          expiresAt: ch2.expiresAt,
+          difficulty: ch2.difficulty,
+          signature: `${ch2.signature.slice(0, -4)}AAAA`,
+          counter: counter2,
+          elapsedMs: 1200,
+          honeypot: '',
+        },
+      },
+    });
+    assert.equal(tamperedRes.status, 403);
+    assert.equal(tamperedRes.data.code, 'ROBOT_CHALLENGE_INVALID');
+
+    // 3) Expired anti-bot proof (expired in D1 with valid signature) rejected BEFORE password check
+    await harness.db
+      .prepare('UPDATE robot_challenges SET expires_at = ? WHERE used_at IS NULL')
+      .bind(new Date(Date.now() - 60_000).toISOString())
+      .run();
+    const expiredRes = await callThroughMiddleware(loginPost, loginPath, {
+      method: 'POST',
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: 'WrongPasswordIgnored#3',
+        robotProof: {
+          challengeId: ch2.challengeId,
+          nonce: ch2.nonce,
+          expiresAt: ch2.expiresAt,
+          difficulty: ch2.difficulty,
+          signature: ch2.signature,
+          counter: counter2,
+          elapsedMs: 1200,
+          honeypot: '',
+        },
+      },
+    });
+    assert.equal(expiredRes.status, 403);
+    assert.equal(expiredRes.data.code, 'ROBOT_CHALLENGE_EXPIRED');
+
+    // Confirm none of the 3 anti-bot rejections incremented failed_login_attempts
+    const afterAttempts = await harness.db
+      .prepare('SELECT failed_login_attempts FROM users WHERE email = ?')
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ failed_login_attempts: number }>();
+    assert.equal(afterAttempts?.failed_login_attempts, 0);
+
+    // Confirm _middleware.ts turns a non-JSON 405 fallthrough into clean structured JSON
+    const fallthroughReq = new Request(`https://${publishedHost}/api/auth/robot-challenge`, {
+      method: 'POST',
+      headers: { Origin: `https://${publishedHost}` },
+    });
+    const normalized405 = await apiMiddlewareOnRequest({
+      request: fallthroughReq,
+      env: harness.env,
+      params: {},
+      waitUntil: () => {},
+      next: async () => new Response('Method Not Allowed', { status: 405 }),
+    });
+    assert.equal(normalized405.status, 405);
+    assert.equal(normalized405.headers.get('Content-Type')?.includes('application/json'), true);
+    const body405 = (await normalized405.json()) as { code?: string; error?: string };
+    assert.equal(body405.code, 'METHOD_NOT_ALLOWED');
+    assert.doesNotMatch(String(body405.error || ''), /405|method not allowed|\/api\//i);
+  } finally {
+    harness.restore();
+  }
+});
+
+test('20. Automated auth route contract audit: all 12 frontend auth calls match Cloudflare Pages Functions exports, _routes.json covers /api/*, and functions/ has zero file/folder collisions', async () => {
+  const repoRoot = process.cwd();
+
+  // 1) Verify public/_routes.json explicitly includes /api/*
+  const routesJsonPath = path.join(repoRoot, 'public', '_routes.json');
+  assert.equal(fs.existsSync(routesJsonPath), true, 'public/_routes.json must exist');
+  const routesConfig = JSON.parse(fs.readFileSync(routesJsonPath, 'utf8')) as {
+    version: number;
+    include: string[];
+    exclude: string[];
+  };
+  assert.equal(routesConfig.version, 1);
+  assert.ok(routesConfig.include.includes('/api/*'), 'public/_routes.json must include "/api/*"');
+
+  // 2) Verify public/_headers prevents stale HTML/SW caching
+  const headersPath = path.join(repoRoot, 'public', '_headers');
+  assert.equal(fs.existsSync(headersPath), true, 'public/_headers must exist');
+  const headersContent = fs.readFileSync(headersPath, 'utf8');
+  assert.match(headersContent, /\/index\.html[\s\S]*no-store/);
+  assert.match(headersContent, /\/sw\.js[\s\S]*no-store/);
+  assert.match(headersContent, /\/api\/\*[\s\S]*no-store/);
+
+  // 3) Verify ZERO file-vs-directory route collisions anywhere in functions/
+  const collisions: string[] = [];
+  const checkCollisions = (dir: string) => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    const dirNames = new Set(entries.filter((e) => e.isDirectory()).map((e) => e.name));
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith('.ts')) {
+        const stem = entry.name.slice(0, -3);
+        if (dirNames.has(stem)) {
+          collisions.push(path.relative(repoRoot, path.join(dir, entry.name)));
+        }
+      } else if (entry.isDirectory() && entry.name !== '_lib') {
+        checkCollisions(path.join(dir, entry.name));
+      }
+    }
+  };
+  checkCollisions(path.join(repoRoot, 'functions'));
+  assert.deepEqual(collisions, [], `Found Cloudflare Pages route collisions: ${collisions.join(', ')}`);
+
+  // 4) Verify every frontend auth endpoint matches a real functions/api/auth/*.ts file & exported HTTP method handler
+  const expectedAuthRoutes: Array<{
+    frontendPath: string;
+    method: 'POST' | 'GET';
+    file: string;
+    handlerExport: 'onRequestPost' | 'onRequestGet';
+  }> = [
+    { frontendPath: '/auth/robot-challenge', method: 'POST', file: 'functions/api/auth/robot-challenge.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/login', method: 'POST', file: 'functions/api/auth/login.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/login', method: 'GET', file: 'functions/api/auth/login.ts', handlerExport: 'onRequestGet' },
+    { frontendPath: '/auth/change-password', method: 'POST', file: 'functions/api/auth/change-password.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-setup', method: 'POST', file: 'functions/api/auth/totp-setup.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-activate', method: 'POST', file: 'functions/api/auth/totp-activate.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-verify', method: 'POST', file: 'functions/api/auth/totp-verify.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-regenerate-recovery', method: 'POST', file: 'functions/api/auth/totp-regenerate-recovery.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/forgot-password', method: 'POST', file: 'functions/api/auth/forgot-password.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/reset-password', method: 'POST', file: 'functions/api/auth/reset-password.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-rotate-start', method: 'POST', file: 'functions/api/auth/totp-rotate-start.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/totp-rotate-confirm', method: 'POST', file: 'functions/api/auth/totp-rotate-confirm.ts', handlerExport: 'onRequestPost' },
+  ];
+
+  const baseUrl = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: 'app.buffetech.com.br' });
+  assert.equal(baseUrl, '/api');
+
+  for (const route of expectedAuthRoutes) {
+    const builtUrl = buildApiEndpointUrl(route.frontendPath, baseUrl);
+    const derivedPagesRoute = `/${route.file.replace(/^functions\//, '').replace(/\.ts$/, '')}`;
+    assert.equal(builtUrl, derivedPagesRoute, `URL mismatch for ${route.frontendPath}`);
+
+    const absFile = path.join(repoRoot, route.file);
+    assert.equal(fs.existsSync(absFile), true, `Missing backend route file: ${route.file}`);
+
+    const mod = (await import(absFile)) as Record<string, unknown>;
+    assert.equal(
+      typeof mod[route.handlerExport],
+      'function',
+      `${route.file} must export function ${route.handlerExport} for ${route.method} ${builtUrl}`
+    );
+    assert.equal(
+      typeof mod.onRequestOptions,
+      'function',
+      `${route.file} must export function onRequestOptions for CORS preflight`
+    );
+
+    // Ensure standard "export async function onRequest..." declarations so Pages build scanner detects every method
+    const source = fs.readFileSync(absFile, 'utf8');
+    assert.match(
+      source,
+      new RegExp(`export\\s+async\\s+function\\s+${route.handlerExport}\\b`),
+      `${route.file} must declare standard "export async function ${route.handlerExport}"`
+    );
+    assert.match(
+      source,
+      /export\s+async\s+function\s+onRequestOptions\b/,
+      `${route.file} must declare standard "export async function onRequestOptions"`
+    );
+  }
+});
+
 

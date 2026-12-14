@@ -31,6 +31,7 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
@@ -42,14 +43,15 @@ const IP_RATE_MAX_ATTEMPTS = 15;
 const ONBOARDING_TTL_SECONDS = 15 * 60;
 const TOTP_CHALLENGE_TTL_SECONDS = 5 * 60;
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * GET /api/auth/login — Validates active `full` or `onboarding` Bearer JWT.
  * Returns zero tenant/subscription data for `onboarding` tokens.
  */
-export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handleGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -139,6 +141,10 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
   );
 });
 
+export async function onRequestGet(context: EventContext<Env>): Promise<Response> {
+  return handleGet(context);
+}
+
 /**
  * POST /api/auth/login
  * 1. Rate limit by IP.
@@ -147,7 +153,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
  * 4. Account lockout (15m) + single-use 30m email reset link after 3 consecutive failures.
  * 5. Never returns `full` session here: returns either `onboarding` (15m) or `totp_challenge` (5m).
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -520,3 +526,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

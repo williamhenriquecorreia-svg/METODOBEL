@@ -3,17 +3,19 @@ import {
   optionsResponse,
   requireDatabase,
   type Env,
-  type PagesFunction,
+  type EventContext,
 } from './_lib/types';
 
 /**
  * Global Cloudflare Pages Functions middleware for `/api/*`.
  * 1. Handles CORS preflight safely without requiring bindings.
  * 2. Validates the `env.DB` Cloudflare D1 binding before reaching any route handler.
- * 3. Catches any unexpected runtime error across all API endpoints and returns a
+ * 3. Ensures any unmatched `/api/*` route or method fallthrough returns clean JSON
+ *    instead of raw static asset HTML/405 responses.
+ * 4. Catches any unexpected runtime error across all API endpoints and returns a
  *    structured JSON HTTP 500 response instead of Cloudflare Worker Error 1101.
  */
-export const onRequest: PagesFunction<Env> = async (context) => {
+export async function onRequest(context: EventContext<Env>): Promise<Response> {
   const { request, env } = context;
 
   try {
@@ -24,12 +26,25 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       return optionsResponse(request, env || {}, isPublicEndpoint);
     }
 
-    const dbCheck = requireDatabase(env || {}, request);
+    const dbCheck = requireDatabase(env || {}, request, isPublicEndpoint);
     if (!dbCheck.ok) {
       return dbCheck.response;
     }
 
-    return await context.next();
+    const response = await context.next();
+    const contentType = response.headers.get('Content-Type') || '';
+    if ((response.status === 404 || response.status === 405) && !contentType.includes('application/json')) {
+      return errorJsonResponse(
+        'Serviço temporariamente indisponível. Tente novamente em instantes.',
+        response.status === 405 ? 'METHOD_NOT_ALLOWED' : 'API_ROUTE_NOT_FOUND',
+        response.status,
+        request,
+        env || {},
+        isPublicEndpoint
+      );
+    }
+
+    return response;
   } catch (err) {
     const detail = err instanceof Error ? err.message : 'Erro desconhecido';
     console.error('[BuffeTech API Middleware Error]', detail);
@@ -41,4 +56,4 @@ export const onRequest: PagesFunction<Env> = async (context) => {
       env || {}
     );
   }
-};
+}

@@ -76,23 +76,62 @@ export function isLocalPreviewHostname(hostname: string): boolean {
  * 3. On local preview hosts (`localhost`, `127.0.0.1`, AI Studio `*.run.app`) or Node tests without override,
  *    returns `""` (local preview fallback).
  */
+function normalizeConfiguredApiBaseUrl(rawBaseUrl: string, currentHost: string): string {
+  const trimmed = rawBaseUrl.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+
+  // Relative paths like "api" or "/api" -> always root-anchored "/api"
+  if (!/^https?:\/\//i.test(trimmed)) {
+    const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+    const collapsed = withLeadingSlash.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+    if (!collapsed || collapsed === '/') {
+      return currentHost && !isLocalPreviewHostname(currentHost) ? '/api' : '';
+    }
+    return collapsed;
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    const parsedHost = parsed.hostname.toLowerCase();
+    const cleanHost = currentHost.trim().toLowerCase();
+    const cleanPath = parsed.pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '');
+
+    // If VITE_API_BASE_URL points at the SAME published host (even via http:// or missing /api),
+    // collapse to same-origin "/api" to prevent 301 POST->GET redirects and static-asset 405s.
+    if (cleanHost && !isLocalPreviewHostname(cleanHost) && parsedHost === cleanHost) {
+      if (!cleanPath || cleanPath === '/' || cleanPath === '/api') {
+        return '/api';
+      }
+      return cleanPath.startsWith('/api') ? cleanPath : `/api${cleanPath}`;
+    }
+
+    // External API origin: preserve origin + normalized path (defaulting root origin to /api on pages.dev)
+    if (!cleanPath && parsedHost.endsWith('.pages.dev')) {
+      return `${parsed.origin}/api`;
+    }
+    return `${parsed.origin}${cleanPath}`;
+  } catch {
+    return currentHost && !isLocalPreviewHostname(currentHost) ? '/api' : '';
+  }
+}
+
 export function resolveRuntimeApiBaseUrl(options?: {
   viteEnvBaseUrl?: string;
   hostname?: string;
 }): string {
-  const configuredRaw =
-    options?.viteEnvBaseUrl !== undefined ? options.viteEnvBaseUrl : readViteApiBaseUrl();
-  const configured = configuredRaw.trim().replace(/\/+$/, '');
-  if (configured.length > 0) {
-    return configured;
-  }
-
   const host =
     options?.hostname !== undefined
       ? options.hostname
       : typeof window !== 'undefined' && window.location
         ? window.location.hostname
         : '';
+
+  const configuredRaw =
+    options?.viteEnvBaseUrl !== undefined ? options.viteEnvBaseUrl : readViteApiBaseUrl();
+  const normalized = normalizeConfiguredApiBaseUrl(configuredRaw, host);
+  if (normalized.length > 0) {
+    return normalized;
+  }
 
   if (host && !isLocalPreviewHostname(host)) {
     return '/api';
@@ -138,9 +177,26 @@ export function buildApiEndpointUrl(
   path: string,
   baseUrl: string = resolveRuntimeApiBaseUrl()
 ): string {
-  const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
-  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-  return `${normalizedBase}${normalizedPath}`;
+  const rawBase = baseUrl.trim().replace(/\/+$/, '');
+  const normalizedBase =
+    rawBase && !/^https?:\/\//i.test(rawBase) && !rawBase.startsWith('/')
+      ? `/${rawBase}`
+      : rawBase;
+
+  const [rawPathname, ...queryParts] = path.trim().split('?');
+  const queryString = queryParts.length > 0 ? `?${queryParts.join('?')}` : '';
+  let normalizedPath = rawPathname.startsWith('/') ? rawPathname : `/${rawPathname}`;
+  normalizedPath = normalizedPath.replace(/\/{2,}/g, '/');
+  if (normalizedPath.length > 1) {
+    normalizedPath = normalizedPath.replace(/\/+$/, '');
+  }
+
+  // Prevent accidental "/api/api/..." duplication
+  if (normalizedBase.endsWith('/api') && (normalizedPath === '/api' || normalizedPath.startsWith('/api/'))) {
+    normalizedPath = normalizedPath.slice('/api'.length) || '/';
+  }
+
+  return `${normalizedBase}${normalizedPath}${queryString}`;
 }
 
 export class ApiClientError extends Error {
@@ -172,15 +228,15 @@ export interface ApiRequestOptions {
   signal?: AbortSignal;
 }
 
+export const GENERIC_API_UNAVAILABLE_MESSAGE =
+  'Serviço temporariamente indisponível. Tente novamente em instantes.';
+
 export async function apiRequest<T>(
   path: string,
   options: ApiRequestOptions = {}
 ): Promise<T> {
   if (!isCloudflareApiConfigured()) {
-    throw new ApiClientError(
-      'API Cloudflare não configurada neste ambiente (usando fallback local).',
-      0
-    );
+    throw new ApiClientError(GENERIC_API_UNAVAILABLE_MESSAGE, 0, 'API_NOT_CONFIGURED');
   }
 
   const url = buildApiEndpointUrl(path);
@@ -197,16 +253,25 @@ export async function apiRequest<T>(
     headers.Authorization = `Bearer ${inMemoryAuthToken}`;
   }
 
-  const response = await fetch(url, {
-    method: options.method || 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    signal: options.signal,
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      method: options.method || 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw err;
+    }
+    throw new ApiClientError(GENERIC_API_UNAVAILABLE_MESSAGE, 0, 'API_UNAVAILABLE');
+  }
 
   let parsed: unknown = null;
   const contentType = response.headers.get('Content-Type') || '';
-  if (contentType.includes('application/json')) {
+  const isJsonResponse = contentType.toLowerCase().includes('application/json');
+  if (isJsonResponse) {
     try {
       parsed = await response.json();
     } catch {
@@ -218,20 +283,28 @@ export async function apiRequest<T>(
     if (response.status === 401 && !options.skipAuth) {
       clearAuthToken();
     }
-    const serverMessage =
+    const rawServerMessage =
       parsed &&
       typeof parsed === 'object' &&
       'error' in parsed &&
       typeof (parsed as { error?: unknown }).error === 'string'
-        ? (parsed as { error: string }).error
-        : `Erro na API (${response.status}).`;
+        ? (parsed as { error: string }).error.trim()
+        : '';
+    const isInfraStatus =
+      response.status === 404 || response.status === 405 || response.status >= 500;
+    const serverMessage =
+      rawServerMessage && !isInfraStatus
+        ? rawServerMessage
+        : GENERIC_API_UNAVAILABLE_MESSAGE;
     const serverCode =
       parsed &&
       typeof parsed === 'object' &&
       'code' in parsed &&
       typeof (parsed as { code?: unknown }).code === 'string'
         ? (parsed as { code: string }).code
-        : undefined;
+        : isInfraStatus
+          ? 'API_UNAVAILABLE'
+          : undefined;
     const blockers =
       parsed &&
       typeof parsed === 'object' &&
@@ -248,6 +321,10 @@ export async function apiRequest<T>(
         ? ((parsed as { counts: CompanyLinkCounts }).counts)
         : undefined;
     throw new ApiClientError(serverMessage, response.status, serverCode, { blockers, counts });
+  }
+
+  if (!isJsonResponse || parsed === null) {
+    throw new ApiClientError(GENERIC_API_UNAVAILABLE_MESSAGE, 503, 'API_NON_JSON_RESPONSE');
   }
 
   return parsed as T;

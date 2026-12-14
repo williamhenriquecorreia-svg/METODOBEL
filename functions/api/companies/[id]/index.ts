@@ -1,12 +1,11 @@
-import { bootstrapDatabase } from '../_lib/bootstrap';
+import { bootstrapDatabase } from '../../_lib/bootstrap';
 import {
-  canActorManageCompanyDeletion,
   executeSoftDeleteCompany,
   loadActorAuthRow,
   serializeCompanyDto,
   type CompanyDbRow,
-} from '../_lib/companyLifecycle';
-import { requireAuth } from '../_lib/crypto';
+} from '../../_lib/companyLifecycle';
+import { requireAuth } from '../../_lib/crypto';
 import {
   errorJsonResponse,
   isAdminRole,
@@ -16,16 +15,18 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
-} from '../_lib/types';
+} from '../../_lib/types';
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * GET /api/companies/:id
  */
-export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
+const handleGet: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -60,10 +61,14 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
   return jsonResponse({ ok: true, company: serializeCompanyDto(row) }, 200, request, env);
 });
 
+export async function onRequestGet(context: EventContext<Env>): Promise<Response> {
+  return handleGet(context);
+}
+
 /**
  * PATCH /api/companies/:id
  */
-export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
+const handlePatch: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -219,11 +224,15 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   );
 });
 
+export async function onRequestPatch(context: EventContext<Env>): Promise<Response> {
+  return handlePatch(context);
+}
+
 /**
  * DELETE /api/companies/:id
  * Reinforced 3-lock soft deletion with strict validation order & idempotency.
  */
-export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
+const handleDelete: PagesFunction<Env> = safeHandler(async ({ request, env, params }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -284,3 +293,7 @@ export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request,
 
   return jsonResponse(outcome, 200, request, env);
 });
+
+export async function onRequestDelete(context: EventContext<Env>): Promise<Response> {
+  return handleDelete(context);
+}

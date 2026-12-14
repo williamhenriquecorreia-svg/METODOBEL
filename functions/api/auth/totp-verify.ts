@@ -25,6 +25,7 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
@@ -32,8 +33,9 @@ const CHALLENGE_MAX_ATTEMPTS = 5;
 const TOTP_IP_WINDOW_MS = 15 * 60 * 1000;
 const TOTP_IP_MAX_ATTEMPTS = 25;
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/totp-verify
@@ -42,7 +44,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * OR a single-use recovery code (deleted on redemption + audit logged).
  * Invalidates the challenge after 5 wrong attempts.
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -364,3 +366,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}

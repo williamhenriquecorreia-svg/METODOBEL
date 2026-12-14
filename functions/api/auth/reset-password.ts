@@ -19,14 +19,16 @@ import {
   requireDatabase,
   safeHandler,
   type Env,
+  type EventContext,
   type PagesFunction,
 } from '../_lib/types';
 
 const RESET_IP_WINDOW_MS = 15 * 60 * 1000;
 const RESET_IP_MAX_ATTEMPTS = 12;
 
-export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
-  optionsResponse(request, env);
+export async function onRequestOptions(context: EventContext<Env>): Promise<Response> {
+  return optionsResponse(context.request, context.env);
+}
 
 /**
  * POST /api/auth/reset-password
@@ -34,7 +36,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * Validates 12+ char policy, overwrites password, invalidates all open reset tokens & sessions,
  * clears login lockout, and NEVER skips Google Authenticator 2FA.
  */
-export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
+const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
   if (!dbCheck.ok) return dbCheck.response;
 
@@ -192,3 +194,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     env
   );
 });
+
+export async function onRequestPost(context: EventContext<Env>): Promise<Response> {
+  return handlePost(context);
+}
