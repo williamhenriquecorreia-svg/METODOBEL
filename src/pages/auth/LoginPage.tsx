@@ -134,14 +134,12 @@ export function LoginPage() {
         </div>
 
         <div className="relative z-10 px-6 pb-8 sm:px-10 sm:pb-12 lg:px-14 lg:pb-16 max-w-2xl">
-          <p className="text-xs font-medium text-amber-400 tracking-wide mb-3">
-            {BRAND_CONFIG.tagline}
-          </p>
           <h1 className="font-serif text-3xl sm:text-4xl xl:text-5xl font-semibold text-white leading-[1.14] tracking-tight">
             Transforme seu buffet em uma operação previsível, lucrativa e escalável.
           </h1>
           <p className="mt-4 text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
-            Centralize múltiplas empresas PF e PJ, gerencie clientes e eventos em uma base unificada,
+            Centralize múltiplas operações PF e PJ, gerencie clientes e eventos em uma base
+            unificada,
             acompanhe a Mentoria {BRAND_CONFIG.shortName} e ative módulos sob demanda.
           </p>
 

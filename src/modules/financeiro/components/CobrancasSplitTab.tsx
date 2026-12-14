@@ -383,7 +383,7 @@ export function CobrancasSplitTab({
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
                   Configure os disparos automáticos via WhatsApp/E-mail e encargos por atraso da
-                  empresa ativa.
+                  operação ativa.
                 </p>
               </div>
             </div>
@@ -592,7 +592,7 @@ export function CobrancasSplitTab({
           <div className="py-4 text-center space-y-3">
             <p className="text-sm text-slate-600">
               Cadastre ao menos um cliente em <strong>Clientes & Eventos</strong> antes de emitir
-              cobranças nesta empresa.
+              cobranças nesta operação.
             </p>
             <button
               type="button"

@@ -1,4 +1,4 @@
-import { ArrowRight, CheckCircle2, Lock, Store } from 'lucide-react';
+import { ArrowRight, CheckCircle2, Store } from 'lucide-react';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
@@ -18,11 +18,6 @@ export function ModulePaywall({ module }: ModulePaywallProps) {
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
         {/* Top executive banner */}
         <div className="bg-zinc-950 text-white px-6 sm:px-10 py-8 sm:py-10">
-          <div className="flex items-center gap-3 text-xs text-amber-400 font-medium mb-4">
-            <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>Módulo Adicional · Não contratado na sua conta</span>
-          </div>
-
           <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
             <div className="max-w-xl">
               <div className="flex items-center gap-3.5 mb-3">
@@ -75,8 +70,8 @@ export function ModulePaywall({ module }: ModulePaywallProps) {
                   {module.outcomeMetric}
                 </p>
                 <p className="text-xs text-slate-600 mt-3 leading-relaxed">
-                  Totalmente integrado às suas empresas PF e PJ cadastradas na {BRAND_CONFIG.name}. Sem
-                  retrabalho de cadastro.
+                  Totalmente integrado às suas operações PF e PJ cadastradas na {BRAND_CONFIG.name}.
+                  Sem retrabalho de cadastro.
                 </p>
               </div>
 

@@ -186,10 +186,7 @@ export function TotpSetupPage({ mode }: TotpSetupPageProps) {
                 <ShieldCheck className="w-5 h-5" aria-hidden="true" />
               </div>
               <div>
-                <p className="text-xs font-semibold text-emerald-700">
-                  Google Authenticator Ativado com Sucesso
-                </p>
-                <h1 className="text-2xl font-semibold text-slate-900 mt-0.5">
+                <h1 className="text-2xl font-semibold text-slate-900">
                   Salve seus 10 códigos de recuperação
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">
@@ -264,10 +261,7 @@ export function TotpSetupPage({ mode }: TotpSetupPageProps) {
                 <Smartphone className="w-5 h-5" aria-hidden="true" />
               </div>
               <div>
-                <p className="text-xs font-medium text-amber-700">
-                  Etapa 2 de 2 · Autenticação em Dois Fatores Obrigatória
-                </p>
-                <h1 className="text-2xl font-semibold text-slate-900 mt-1">
+                <h1 className="text-2xl font-semibold text-slate-900">
                   Ative o Google Authenticator
                 </h1>
                 <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">

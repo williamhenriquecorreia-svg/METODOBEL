@@ -19,7 +19,7 @@ import { financeService } from '../../services/financeService';
 import { paymentGateway, type GatewaySubaccountStatus } from '../../services/paymentGateway';
 import { ADDON_MODULES } from '../../services/seedData';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
-import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/formatters';
 import { AntecipacaoTab } from './components/AntecipacaoTab';
 import { CobrancasSplitTab } from './components/CobrancasSplitTab';
 import { ContasPagarTab } from './components/ContasPagarTab';
@@ -100,7 +100,7 @@ export function FinanceiroModule() {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-600">
-          Selecione ou cadastre uma empresa ativa para utilizar o Módulo Financeiro &amp; Cobranças.
+          Selecione ou cadastre uma operação ativa para utilizar o Módulo Financeiro &amp; Cobranças.
         </p>
       </div>
     );
@@ -268,25 +268,17 @@ export function FinanceiroModule() {
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{companyName}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>
-            {subaccount && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-                  <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                  {BRAND_CONFIG.payName} Ativo · Subconta verificada
-                </span>
-              </>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-3 mt-1">
+          <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
               Financeiro &amp; Cobranças
             </h1>
             <BrandLogo variant="pay" surface="light" size="sm" />
+            {subaccount && (
+              <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-medium">
+                <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                {BRAND_CONFIG.payName} Ativo · Subconta verificada
+              </span>
+            )}
           </div>
         </div>
 

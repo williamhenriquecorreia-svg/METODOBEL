@@ -296,16 +296,12 @@ export function ClientesEventosPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">
-            Base Compartilhada ·{' '}
-            {activeCompany ? getCompanyDisplayName(activeCompany) : 'Empresa ativa'}
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Clientes & Eventos
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Base única de contratantes e eventos da empresa ativa, compartilhada automaticamente com
-            os módulos Financeiro, Jurídico, Comercial e Operacional.
+            Base única de contratantes e eventos da operação ativa, compartilhada automaticamente
+            com os módulos Financeiro, Jurídico, Comercial e Operacional.
           </p>
         </div>
 
@@ -431,7 +427,7 @@ export function ClientesEventosPage() {
             icon={<CalendarHeart className="w-6 h-6" aria-hidden="true" />}
             title={
               events.length === 0
-                ? 'Nenhum evento cadastrado nesta empresa'
+                ? 'Nenhum evento cadastrado nesta operação'
                 : 'Nenhum evento encontrado para este filtro'
             }
             description={
@@ -617,7 +613,7 @@ export function ClientesEventosPage() {
               ? 'Nenhum cliente final cadastrado ainda'
               : 'Nenhum cliente encontrado para a busca'
           }
-          description="Cadastre noivos, aniversariantes e empresas contratantes para vinculá-los aos eventos desta operação."
+          description="Cadastre noivos, aniversariantes e contratantes corporativos para vinculá-los aos eventos desta operação."
           actionLabel="Cadastrar Novo Cliente"
           onAction={openNewClientModal}
         />
@@ -690,7 +686,7 @@ export function ClientesEventosPage() {
       <Modal
         open={clientModalOpen}
         title={editingClient ? 'Editar Cliente Final' : 'Cadastrar Novo Cliente Final'}
-        description={`Vinculado à empresa ativa: ${activeCompany ? getCompanyDisplayName(activeCompany) : ''}`}
+        description={`Vinculado à operação ativa: ${activeCompany ? getCompanyDisplayName(activeCompany) : ''}`}
         onClose={() => setClientModalOpen(false)}
       >
         <form onSubmit={handleSaveClient} className="space-y-4" noValidate>
@@ -805,8 +801,8 @@ export function ClientesEventosPage() {
         {clients.length === 0 ? (
           <div className="space-y-4 text-center py-4">
             <p className="text-sm text-slate-600">
-              Para cadastrar um evento, primeiro cadastre ao menos um cliente contratante na empresa
-              ativa.
+              Para cadastrar um evento, primeiro cadastre ao menos um cliente contratante na
+              operação ativa.
             </p>
             <button
               type="button"

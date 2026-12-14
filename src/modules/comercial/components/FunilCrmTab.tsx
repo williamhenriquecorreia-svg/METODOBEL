@@ -553,7 +553,7 @@ export function FunilCrmTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label htmlFor="lead-name" className="text-xs font-semibold text-slate-700 block mb-1.5">
-                Nome do Cliente / Empresa
+                Nome do Cliente / Contratante
               </label>
               <input
                 id="lead-name"

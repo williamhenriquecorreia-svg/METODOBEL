@@ -64,10 +64,7 @@ export function TotpChallengePage() {
           </div>
 
           <div>
-            <p className="text-xs font-medium text-amber-700">
-              Verificação em Dois Fatores · Válido por 5 minutos
-            </p>
-            <h1 className="text-2xl font-semibold text-slate-900 mt-1">
+            <h1 className="text-2xl font-semibold text-slate-900">
               {useRecovery ? 'Informe um código de recuperação' : 'Código do Google Authenticator'}
             </h1>
             <p className="text-sm text-slate-600 mt-1.5 leading-relaxed">

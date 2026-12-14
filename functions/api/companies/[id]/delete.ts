@@ -47,7 +47,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const companyId = typeof params.id === 'string' ? params.id.trim() : '';
   if (!companyId) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   const outcome = await executeSoftDeleteCompany({

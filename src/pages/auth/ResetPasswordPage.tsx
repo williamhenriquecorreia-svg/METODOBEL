@@ -80,10 +80,7 @@ export function ResetPasswordPage({ token }: ResetPasswordPageProps) {
                 <LockKeyhole className="w-5 h-5" aria-hidden="true" />
               </div>
 
-              <p className="text-xs font-medium text-amber-700">
-                Redefinição Segura de Senha · Link de Uso Único (30 min)
-              </p>
-              <h1 className="text-2xl font-semibold text-slate-900 mt-1">Crie sua nova senha</h1>
+              <h1 className="text-2xl font-semibold text-slate-900">Crie sua nova senha</h1>
               <p className="text-sm text-slate-600 mt-2 leading-relaxed">
                 Após redefinir sua senha, todas as sessões anteriores serão encerradas e o código do
                 Google Authenticator continuará sendo exigido no próximo login.

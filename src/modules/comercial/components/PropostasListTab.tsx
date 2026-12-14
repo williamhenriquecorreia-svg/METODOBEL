@@ -54,7 +54,7 @@ export function PropostasListTab({
       <div className="bg-white border border-slate-200 rounded-2xl p-6">
         <EmptyState
           icon={<FileText className="w-6 h-6" aria-hidden="true" />}
-          title="Nenhuma proposta comercial emitida nesta empresa"
+          title="Nenhuma proposta comercial emitida nesta operação"
           description="Monte sua primeira proposta interativa com cálculo por convidado e envie pelo WhatsApp."
           actionLabel="Montar Nova Proposta"
           onAction={onStartNewProposal}

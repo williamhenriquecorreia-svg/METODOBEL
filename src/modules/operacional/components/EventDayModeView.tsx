@@ -312,30 +312,26 @@ export function EventDayModeView({
               <ArrowLeft className="w-5 h-5" aria-hidden="true" />
             </button>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-[11px] text-amber-400 font-medium">
-                <span>ORDEM DE SERVIÇO · DIA DO EVENTO</span>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={`inline-flex items-center gap-1 ${
-                    isOnline ? 'text-emerald-400' : 'text-amber-300'
-                  }`}
-                >
-                  {isOnline ? (
-                    <>
-                      <Wifi className="w-3 h-3" aria-hidden="true" />
-                      Online
-                    </>
-                  ) : (
-                    <>
-                      <WifiOff className="w-3 h-3" aria-hidden="true" />
-                      Modo Offline Ativo
-                    </>
-                  )}
-                </span>
-              </div>
               <h1 className="text-sm sm:text-lg font-semibold text-white truncate leading-snug">
                 {event.title}
               </h1>
+              <span
+                className={`mt-0.5 inline-flex items-center gap-1 text-[11px] font-medium ${
+                  isOnline ? 'text-emerald-400' : 'text-amber-300'
+                }`}
+              >
+                {isOnline ? (
+                  <>
+                    <Wifi className="w-3 h-3" aria-hidden="true" />
+                    Online
+                  </>
+                ) : (
+                  <>
+                    <WifiOff className="w-3 h-3" aria-hidden="true" />
+                    Modo Offline Ativo
+                  </>
+                )}
+              </span>
             </div>
           </div>
 
@@ -786,10 +782,7 @@ export function EventDayModeView({
               <section className="space-y-4">
                 <div className="bg-zinc-950 text-white rounded-2xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                   <div>
-                    <p className="text-xs font-medium text-amber-400">
-                      Operação de Salão · Ação Rápida
-                    </p>
-                    <h2 className="text-base font-semibold text-white mt-0.5">
+                    <h2 className="text-base font-semibold text-white">
                       Cliente pediu Hora Extra ou Convidados Adicionais agora?
                     </h2>
                     <p className="text-xs text-zinc-400 mt-1">

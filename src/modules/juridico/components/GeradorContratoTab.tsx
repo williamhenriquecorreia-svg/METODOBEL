@@ -235,7 +235,7 @@ export function GeradorContratoTab({
         <EmptyState
           icon={<FileCheck2 className="w-6 h-6" aria-hidden="true" />}
           title="Cadastre ao menos um cliente e evento para gerar contratos"
-          description="O Gerador Inteligente puxa automaticamente os dados da empresa ativa, do cliente, do evento e das cobranças do Financeiro."
+          description="O Gerador Inteligente puxa automaticamente os dados da operação ativa, do cliente, do evento e das cobranças do Financeiro."
           actionLabel="Ir para Clientes & Eventos"
           onAction={onGoToClientsEvents}
         />
@@ -263,16 +263,16 @@ export function GeradorContratoTab({
               <CheckCircle2 className="w-5 h-5" aria-hidden="true" />
             </div>
             <div className="min-w-0">
-              <p className="text-xs font-medium text-emerald-700">
-                {createdContract.status === 'AGUARDANDO_ASSINATURA'
-                  ? 'Contrato emitido e liberado para assinatura eletrônica'
-                  : 'Rascunho salvo com sucesso'}
-              </p>
-              <h2 className="text-lg font-semibold text-slate-900 mt-0.5">
+              <h2 className="text-lg font-semibold text-slate-900">
                 {createdContract.code} · {createdContract.title}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Link público pronto para envio ao cliente (não exige login no {BRAND_CONFIG.name}):
+                <span className="font-medium text-emerald-700">
+                  {createdContract.status === 'AGUARDANDO_ASSINATURA'
+                    ? 'Contrato emitido e liberado para assinatura eletrônica'
+                    : 'Rascunho salvo com sucesso'}
+                </span>{' '}
+                · Link público pronto para envio ao cliente (não exige login no {BRAND_CONFIG.name}):
               </p>
             </div>
           </div>
@@ -524,7 +524,7 @@ export function GeradorContratoTab({
                 Passo 2 · Conferência das Variáveis Dinâmicas Preenchidas
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Todos os campos abaixo foram sincronizados automaticamente com a empresa ativa,
+                Todos os campos abaixo foram sincronizados automaticamente com a operação ativa,
                 Clientes &amp; Eventos e {eventCharges.length}{' '}
                 {eventCharges.length === 1 ? 'cobrança' : 'cobranças'} do Módulo Financeiro.
               </p>

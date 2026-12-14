@@ -32,9 +32,7 @@ import { isAdminRole, type EventItem, type EventStatus } from '../../types';
 import {
   formatCurrencyBRL,
   getCompanyDisplayName,
-  getCompanyDocument,
   getEventStatusLabel,
-  getTaxRegimeLabel,
 } from '../../utils/formatters';
 import { computeSectorBenchmark } from '../../utils/intelligenceMetrics';
 import { computeDashboardSnapshot, countEnabledAddons } from '../../utils/workspaceMetrics';
@@ -140,22 +138,7 @@ export function DashboardPage() {
       {/* Executive Page Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>
-              {activeCompany
-                ? getCompanyDisplayName(activeCompany)
-                : `Painel ${BRAND_CONFIG.shortName}`}
-            </span>
-            {activeCompany && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>
-                <span aria-hidden="true">·</span>
-                <span>{getTaxRegimeLabel(activeCompany.taxRegime)}</span>
-              </>
-            )}
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Visão Geral da Operação
           </h1>
         </div>
@@ -298,7 +281,7 @@ export function DashboardPage() {
               <h2 className="text-base font-semibold text-slate-900">Agenda de Próximos Eventos</h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 Eventos vinculados a{' '}
-                {activeCompany ? getCompanyDisplayName(activeCompany) : 'sua empresa'}
+                {activeCompany ? getCompanyDisplayName(activeCompany) : 'sua operação'}
               </p>
             </div>
             <button
@@ -315,7 +298,7 @@ export function DashboardPage() {
             <div className="p-6">
               <EmptyState
                 icon={<CalendarHeart className="w-6 h-6" aria-hidden="true" />}
-                title="Nenhum evento cadastrado nesta empresa ainda"
+                title="Nenhum evento cadastrado nesta operação ainda"
                 description="Registre seu primeiro cliente contratante e evento para acompanhar o faturamento previsto e a agenda operacional aqui."
                 actionLabel="Cadastrar em Clientes & Eventos"
                 onAction={() => navigate('clientes-eventos')}
@@ -479,7 +462,7 @@ export function DashboardPage() {
                 <span className="flex items-center gap-3 min-w-0">
                   <Building2 className="w-4 h-4 text-slate-600 shrink-0" aria-hidden="true" />
                   <span className="text-xs font-medium text-slate-800 truncate">
-                    Gerenciar Empresas PF e CNPJs
+                    Gerenciar Operações PF e CNPJs
                   </span>
                 </span>
                 <ArrowUpRight className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />

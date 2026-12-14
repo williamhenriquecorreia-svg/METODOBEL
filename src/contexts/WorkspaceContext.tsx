@@ -303,7 +303,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       if (!target) return;
       await storageService.setActiveCompanyId(user.id, companyId);
       setActiveCompanyId(companyId);
-      showToast(`Empresa ativa alterada para ${getCompanyDisplayName(target)}`, {
+      showToast(`Operação ativa alterada para ${getCompanyDisplayName(target)}`, {
         description: `${target.type === 'PJ' ? 'Pessoa Jurídica' : 'Pessoa Física'} · ${target.cityState}`,
         variant: 'info',
       });
@@ -319,8 +319,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       const created = await storageService.createCompany(user.id, payload);
       setCompanies((prev) => [created, ...prev]);
       setActiveCompanyId(created.id);
-      showToast('Empresa cadastrada com sucesso', {
-        description: `${getCompanyDisplayName(created)} foi definida como sua empresa ativa.`,
+      showToast('Operação cadastrada com sucesso', {
+        description: `${getCompanyDisplayName(created)} foi definida como sua operação ativa.`,
         variant: 'success',
       });
       return created;
@@ -377,10 +377,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
-      const displayName = res.displayName || (target ? getCompanyDisplayName(target) : 'Empresa');
-      showToast(res.alreadyDeleted ? 'Empresa já havia sido excluída' : 'Empresa excluída com sucesso', {
+      const displayName = res.displayName || (target ? getCompanyDisplayName(target) : 'Operação');
+      showToast(res.alreadyDeleted ? 'Operação já havia sido excluída' : 'Operação excluída com sucesso', {
         description: fallback
-          ? `${displayName} foi removida. Empresa ativa alterada para ${getCompanyDisplayName(fallback)}.`
+          ? `${displayName} foi removida. Operação ativa alterada para ${getCompanyDisplayName(fallback)}.`
           : `${displayName} foi removida. Cadastre uma nova operação quando desejar.`,
         variant: 'info',
       });
@@ -396,10 +396,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const createClient = useCallback(
     async (payload: Omit<Client, 'id' | 'companyId' | 'createdAt' | 'updatedAt'>) => {
-      if (!activeCompany) throw new Error('Selecione uma empresa ativa primeiro.');
+      if (!activeCompany) throw new Error('Selecione uma operação ativa primeiro.');
       const created = await storageService.createClient(activeCompany.id, payload);
       setClients((prev) => [created, ...prev]);
-      showToast('Cliente cadastrado na empresa ativa', {
+      showToast('Cliente cadastrado na operação ativa', {
         description: created.name,
         variant: 'success',
       });
@@ -439,7 +439,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const createEvent = useCallback(
     async (payload: Omit<EventItem, 'id' | 'companyId' | 'createdAt' | 'updatedAt'>) => {
-      if (!activeCompany) throw new Error('Selecione uma empresa ativa primeiro.');
+      if (!activeCompany) throw new Error('Selecione uma operação ativa primeiro.');
       const created = await storageService.createEvent(activeCompany.id, payload);
       setEvents((prev) => [...prev, created].sort((a, b) => a.date.localeCompare(b.date)));
       showToast('Evento registrado na agenda', {

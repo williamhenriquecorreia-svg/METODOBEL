@@ -203,7 +203,7 @@ export function AditivosContratuaisTab({
         <div className="bg-white border border-slate-200 rounded-2xl p-6">
           <EmptyState
             icon={<FilePlus2 className="w-6 h-6" aria-hidden="true" />}
-            title="Nenhum termo aditivo emitido nesta empresa"
+            title="Nenhum termo aditivo emitido nesta operação"
             description="Crie um termo aditivo vinculado a qualquer contrato ativo para formalizar extras com assinatura eletrônica e cobrança integrada."
             actionLabel="Criar Primeiro Aditivo"
             onAction={handleOpenNew}

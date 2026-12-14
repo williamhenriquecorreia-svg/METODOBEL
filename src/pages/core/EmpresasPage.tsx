@@ -187,7 +187,7 @@ export function EmpresasPage() {
       }
       setModalOpen(false);
     } catch (err) {
-      setFormError(err instanceof Error ? err.message : 'Não foi possível salvar a empresa.');
+      setFormError(err instanceof Error ? err.message : 'Não foi possível salvar a operação.');
     } finally {
       setSubmitting(false);
     }
@@ -209,7 +209,7 @@ export function EmpresasPage() {
       setPreviewError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível carregar os vínculos desta empresa.'
+          : 'Não foi possível carregar os vínculos desta operação.'
       );
     } finally {
       setLoadingPreview(false);
@@ -261,7 +261,7 @@ export function EmpresasPage() {
       setDeleteError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível concluir a exclusão da empresa.'
+          : 'Não foi possível concluir a exclusão da operação.'
       );
     } finally {
       setDeleting(false);
@@ -273,11 +273,11 @@ export function EmpresasPage() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
-            Minhas Empresas (PF / PJ)
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
+            Minhas Operações (PF / PJ)
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
-            Gerencie perfis autônomos e múltiplos CNPJs no mesmo login. Alterne a empresa ativa a
+            Gerencie perfis autônomos e múltiplos CNPJs no mesmo login. Alterne a operação ativa a
             qualquer instante.
           </p>
         </div>
@@ -288,7 +288,7 @@ export function EmpresasPage() {
           className="h-11 px-5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap self-start sm:self-auto"
         >
           <Plus className="w-4 h-4" aria-hidden="true" />
-          Nova Empresa
+          Nova Operação
         </button>
       </div>
 
@@ -304,7 +304,7 @@ export function EmpresasPage() {
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Buscar por nome, CNPJ, CPF ou cidade..."
-            aria-label="Buscar empresas cadastradas"
+            aria-label="Buscar operações cadastradas"
             className="w-full h-10 pl-10 pr-4 rounded-lg border border-slate-200 bg-white text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
           />
         </div>
@@ -312,7 +312,7 @@ export function EmpresasPage() {
         <div
           className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start sm:self-auto"
           role="tablist"
-          aria-label="Filtrar por tipo de empresa"
+          aria-label="Filtrar por tipo de operação"
         >
           {(
             [
@@ -351,15 +351,15 @@ export function EmpresasPage() {
           icon={<Building2 className="w-6 h-6" aria-hidden="true" />}
           title={
             companies.length === 0
-              ? 'Nenhuma empresa cadastrada ainda'
-              : 'Nenhuma empresa encontrada para este filtro'
+              ? 'Nenhuma operação cadastrada ainda'
+              : 'Nenhuma operação encontrada para este filtro'
           }
           description={
             companies.length === 0
               ? 'Cadastre sua primeira operação PF ou CNPJ para gerenciar eventos, cobranças e mentoria.'
               : 'Limpe os termos de busca ou cadastre uma nova operação PF/PJ.'
           }
-          actionLabel={companies.length === 0 ? 'Cadastrar Primeira Operação' : 'Adicionar Nova Empresa'}
+          actionLabel={companies.length === 0 ? 'Cadastrar Primeira Operação' : 'Adicionar Nova Operação'}
           onAction={openCreateModal}
         />
       ) : (
@@ -514,7 +514,7 @@ export function EmpresasPage() {
       {/* Create / Edit Modal */}
       <Modal
         open={modalOpen}
-        title={editingCompany ? 'Editar Cadastro da Empresa' : 'Cadastrar Nova Empresa (PF / PJ)'}
+        title={editingCompany ? 'Editar Cadastro da Operação' : 'Cadastrar Nova Operação (PF / PJ)'}
         description="Preencha os dados fiscais e comerciais. Você pode alternar entre Pessoa Física (CPF) e Pessoa Jurídica (CNPJ)."
         onClose={() => setModalOpen(false)}
       >
@@ -591,7 +591,7 @@ export function EmpresasPage() {
                 ? 'Salvando...'
                 : editingCompany
                   ? 'Salvar Alterações'
-                  : 'Cadastrar Empresa'}
+                  : 'Cadastrar Operação'}
             </button>
           </div>
         </form>
@@ -600,7 +600,7 @@ export function EmpresasPage() {
       {/* Reinforced 3-Lock Deletion Modal */}
       <Modal
         open={Boolean(deleteTarget)}
-        title="Confirmar Exclusão de Empresa"
+        title="Confirmar Exclusão de Operação"
         description="Esta ação remove a operação do seu workspace. Leia atentamente os vínculos antes de confirmar."
         maxWidthClass="max-w-xl"
         onClose={closeDeleteModal}
@@ -614,7 +614,7 @@ export function EmpresasPage() {
               </div>
               <div className="min-w-0">
                 <p className="text-[11px] font-semibold uppercase tracking-wide text-red-700">
-                  Empresa selecionada para exclusão
+                  Operação selecionada para exclusão
                 </p>
                 <p className="text-base font-semibold text-slate-900 break-words mt-0.5">
                   {deleteTargetName}
@@ -637,7 +637,7 @@ export function EmpresasPage() {
                 role="alert"
                 className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 space-y-2"
               >
-                <p className="font-semibold">Não foi possível verificar os vínculos da empresa</p>
+                <p className="font-semibold">Não foi possível verificar os vínculos da operação</p>
                 <p>{previewError}</p>
               </div>
             ) : preview ? (
@@ -672,9 +672,9 @@ export function EmpresasPage() {
                 <div className="p-3.5 rounded-xl border border-slate-200 bg-white text-xs text-slate-700 leading-relaxed space-y-1">
                   <p className="font-semibold text-slate-900">Consequências da exclusão:</p>
                   <p>
-                    Ao confirmar, a empresa sai imediatamente da sua lista, da busca e do seletor do
-                    workspace, deixa de aparecer nos módulos e não poderá mais ser selecionada por
-                    você.
+                    Ao confirmar, a operação sai imediatamente da sua lista, da busca e do seletor
+                    do workspace, deixa de aparecer nos módulos e não poderá mais ser selecionada
+                    por você.
                   </p>
                   <p className="text-slate-500">
                     Para proteção fiscal e contra exclusões acidentais, os registros ficam retidos por
@@ -694,7 +694,7 @@ export function EmpresasPage() {
                       Exclusão bloqueada por pendências ativas
                     </div>
                     <p className="text-red-800">
-                      Finalize, cancele ou quite os itens abaixo antes de excluir esta empresa:
+                      Finalize, cancele ou quite os itens abaixo antes de excluir esta operação:
                     </p>
                     <ul className="list-disc pl-5 space-y-1 font-medium">
                       {preview.blockers.map((blocker) => (
@@ -713,8 +713,8 @@ export function EmpresasPage() {
                         className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600 focus:ring-red-500"
                       />
                       <span>
-                        Estou ciente de que esta empresa será excluída, sairá da lista e dos módulos
-                        do meu workspace e de que esta ação não poderá ser desfeita por mim.
+                        Estou ciente de que esta operação será excluída, sairá da lista e dos
+                        módulos do meu workspace e de que esta ação não poderá ser desfeita por mim.
                       </span>
                     </label>
 
@@ -804,7 +804,7 @@ export function EmpresasPage() {
                 ) : (
                   <>
                     <Trash2 className="w-4 h-4" aria-hidden="true" />
-                    Excluir empresa
+                    Excluir operação
                   </>
                 )}
               </button>

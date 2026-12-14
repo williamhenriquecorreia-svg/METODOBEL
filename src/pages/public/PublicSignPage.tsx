@@ -193,14 +193,14 @@ export function PublicSignPage({ token }: PublicSignPageProps) {
         <section className="no-print bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <h1 className="text-lg sm:text-2xl font-semibold text-slate-900 leading-snug">
+                {doc.title}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1.5">
                 <span>{doc.kind === 'ADDENDUM' ? 'Termo Aditivo' : 'Contrato Oficial'}</span>
                 <span aria-hidden="true">·</span>
                 <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
               </div>
-              <h1 className="text-lg sm:text-2xl font-semibold text-slate-900 mt-1 leading-snug">
-                {doc.title}
-              </h1>
             </div>
 
             <div className="sm:text-right shrink-0">

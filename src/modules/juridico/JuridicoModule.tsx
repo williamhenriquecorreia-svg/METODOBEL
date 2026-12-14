@@ -98,7 +98,7 @@ export function JuridicoModule() {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-600">
-          Selecione ou cadastre uma empresa ativa para utilizar o Módulo Jurídico &amp; Contratos.
+          Selecione ou cadastre uma operação ativa para utilizar o Módulo Jurídico &amp; Contratos.
         </p>
       </div>
     );
@@ -273,19 +273,13 @@ export function JuridicoModule() {
       {/* Executive Header */}
       <div className="no-print flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{getCompanyDisplayName(activeCompany)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-              <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
-              {providerStatus.label}
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Jurídico &amp; Contratos
           </h1>
+          <p className="mt-1 inline-flex items-center gap-1.5 text-xs text-emerald-700 font-medium">
+            <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
+            {providerStatus.label}
+          </p>
         </div>
 
         <button
@@ -351,7 +345,7 @@ export function JuridicoModule() {
       {/* Active Tab Content */}
       {isLoading ? (
         <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
-          <p className="text-sm text-slate-500">Carregando documentos jurídicos da empresa ativa...</p>
+          <p className="text-sm text-slate-500">Carregando documentos jurídicos da operação ativa...</p>
         </div>
       ) : (
         <>

@@ -228,7 +228,7 @@ export function validateMentorInviteForm(input: {
     errors.email = 'Informe um e-mail válido.';
   }
   if (input.companyName.trim().length < 2) {
-    errors.companyName = 'Informe o nome do buffet ou empresa.';
+    errors.companyName = 'Informe o nome do buffet ou operação.';
   }
   if (input.cityState.trim().length < 4 || !input.cityState.includes('/')) {
     errors.cityState = 'Informe Cidade/UF (ex: Belo Horizonte/MG).';

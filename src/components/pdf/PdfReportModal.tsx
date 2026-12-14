@@ -104,10 +104,10 @@ export function PdfReportModal({
             <FileText className="w-4 h-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
+            <h2 className="text-sm sm:text-base font-semibold text-white truncate">{title}</h2>
             <p className="text-[11px] text-amber-400 font-medium">
               Folha A4 · Pronto para Salvar em PDF ou Imprimir
             </p>
-            <h2 className="text-sm sm:text-base font-semibold text-white truncate">{title}</h2>
           </div>
         </div>
 

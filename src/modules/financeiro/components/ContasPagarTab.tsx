@@ -234,7 +234,7 @@ export function ContasPagarTab({
           className="h-10 px-3 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-700"
         >
           <option value="ALL">Todos os centros de custo</option>
-          <option value="FIXA">Empresa · Despesas Fixas</option>
+          <option value="FIXA">Operação · Despesas Fixas</option>
           {events.map((ev) => (
             <option key={ev.id} value={ev.id}>
               Evento · {ev.title}
@@ -248,7 +248,7 @@ export function ContasPagarTab({
         <EmptyState
           icon={<Receipt className="w-6 h-6" aria-hidden="true" />}
           title="Nenhuma despesa encontrada para os filtros atuais"
-          description="Registre despesas fixas da empresa (aluguel, energia, contador) ou variáveis de eventos para controlar o fluxo de caixa."
+          description="Registre despesas fixas da operação (aluguel, energia, contador) ou variáveis de eventos para controlar o fluxo de caixa."
           actionLabel="Lançar Nova Despesa"
           onAction={openModal}
         />
@@ -283,7 +283,7 @@ export function ContasPagarTab({
                       {exp.eventTitle
                         ? `Evento · ${exp.eventTitle}`
                         : exp.type === 'FIXA_EMPRESA'
-                          ? 'Fixa da Empresa'
+                          ? 'Fixa da Operação'
                           : 'Variável Geral'}
                     </td>
                     <td className="py-4 px-4 font-mono tabular-nums text-xs text-slate-700 whitespace-nowrap">
@@ -353,7 +353,7 @@ export function ContasPagarTab({
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              Despesa Fixa (Empresa)
+              Despesa Fixa (Operação)
             </button>
             <button
               type="button"

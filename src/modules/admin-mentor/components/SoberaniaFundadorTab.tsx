@@ -115,9 +115,9 @@ function getAuditActionMeta(action: string): {
     case 'WEBHOOK_PROVISION_USER':
       return { label: 'Provisionamento Webhook', tone: 'success' };
     case 'COMPANY_SOFT_DELETED':
-      return { label: 'Empresa Excluída (30d)', tone: 'danger' };
+      return { label: 'Operação Excluída (30d)', tone: 'danger' };
     case 'COMPANY_RESTORED':
-      return { label: 'Empresa Restaurada', tone: 'success' };
+      return { label: 'Operação Restaurada', tone: 'success' };
     case 'COMPANY_PURGED':
       return { label: 'Expurgo Pós-30 Dias', tone: 'warning' };
     default:
@@ -388,10 +388,7 @@ export function SoberaniaFundadorTab() {
               <ShieldCheck className="w-5 h-5" aria-hidden="true" />
             </div>
             <div>
-              <p className="text-xs font-semibold text-amber-400 tracking-wide">
-                Garantia do Criador · Proteção Dupla Ativa (API HTTP 403 + UI)
-              </p>
-              <h2 className="text-lg sm:text-xl font-semibold text-white mt-0.5">
+              <h2 className="text-lg sm:text-xl font-semibold text-white">
                 Soberania do Fundador {BRAND_CONFIG.name}
               </h2>
               <p className="text-xs sm:text-sm text-zinc-300 mt-1 max-w-2xl leading-relaxed">

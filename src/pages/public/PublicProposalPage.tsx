@@ -293,10 +293,7 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
                   <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
                 </div>
                 <div>
-                  <p className="text-xs font-medium text-emerald-300">
-                    Orçamento Aprovado · Reserva Confirmada
-                  </p>
-                  <h2 className="text-lg sm:text-xl font-semibold text-white mt-0.5">
+                  <h2 className="text-lg sm:text-xl font-semibold text-white">
                     Parabéns, {proposal.clientName}! Seu evento está confirmado.
                   </h2>
                   <p className="text-xs sm:text-sm text-emerald-100/80 mt-1 leading-relaxed">
@@ -346,16 +343,16 @@ export function PublicProposalPage({ token }: PublicProposalPageProps) {
         <section className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-7 space-y-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+              <h1 className="text-xl sm:text-3xl font-semibold text-slate-900 tracking-tight leading-snug">
+                {proposal.title}
+              </h1>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-1.5">
                 <span>Proposta Comercial</span>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono">{proposal.code}</span>
                 <span aria-hidden="true">·</span>
                 <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
               </div>
-              <h1 className="text-xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1.5 leading-snug">
-                {proposal.title}
-              </h1>
               <p className="text-xs sm:text-sm text-slate-500 mt-1">
                 Preparada especialmente para <strong className="text-slate-800">{proposal.clientName}</strong>
               </p>

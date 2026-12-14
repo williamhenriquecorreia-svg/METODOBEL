@@ -54,7 +54,7 @@ export function EmpresasExcluidasTab() {
       const res = await storageService.listAdminDeletedCompanies();
       setRecords(res.deletedCompanies);
       if (res.autoPurgedCount > 0) {
-        showToast(`${res.autoPurgedCount} empresa(s) expirada(s) purgada(s) automaticamente`, {
+        showToast(`${res.autoPurgedCount} operação(ões) expirada(s) purgada(s) automaticamente`, {
           variant: 'info',
         });
       }
@@ -62,7 +62,7 @@ export function EmpresasExcluidasTab() {
       setError(
         err instanceof Error
           ? err.message
-          : 'Não foi possível carregar as empresas excluídas.'
+          : 'Não foi possível carregar as operações excluídas.'
       );
     } finally {
       setLoading(false);
@@ -83,7 +83,7 @@ export function EmpresasExcluidasTab() {
           Acesso Restrito à Administração
         </h2>
         <p className="text-sm text-slate-600 max-w-lg mx-auto">
-          A restauração de empresas excluídas nos últimos 30 dias é exclusiva dos perfis Fundador e
+          A restauração de operações excluídas nos últimos 30 dias é exclusiva dos perfis Fundador e
           Administrador Mestre.
         </p>
       </section>
@@ -95,7 +95,7 @@ export function EmpresasExcluidasTab() {
     setRestoringBusy(true);
     try {
       const res = await storageService.restoreDeletedCompany(restoringTarget.id);
-      showToast(res.message || 'Empresa restaurada com sucesso', {
+      showToast(res.message || 'Operação restaurada com sucesso', {
         description: `${restoringTarget.displayName} voltou para a base ativa do assinante.`,
         variant: 'success',
       });
@@ -103,7 +103,7 @@ export function EmpresasExcluidasTab() {
       await loadRecords();
     } catch (err) {
       showToast(
-        err instanceof Error ? err.message : 'Não foi possível restaurar esta empresa.',
+        err instanceof Error ? err.message : 'Não foi possível restaurar esta operação.',
         { variant: 'error' }
       );
     } finally {
@@ -117,8 +117,8 @@ export function EmpresasExcluidasTab() {
       const res = await storageService.purgeExpiredDeletedCompanies();
       showToast(
         res.purgedCount > 0
-          ? `${res.purgedCount} empresa(s) expirada(s) purgada(s) e anonimizada(s)`
-          : 'Nenhuma empresa com janela de 30 dias vencida para expurgo',
+          ? `${res.purgedCount} operação(ões) expirada(s) purgada(s) e anonimizada(s)`
+          : 'Nenhuma operação com janela de 30 dias vencida para expurgo',
         { variant: res.purgedCount > 0 ? 'info' : 'success' }
       );
       await loadRecords();
@@ -138,7 +138,7 @@ export function EmpresasExcluidasTab() {
       <section className="bg-white border border-slate-200 rounded-2xl p-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1">
           <h2 className="text-base sm:text-lg font-semibold text-slate-900">
-            Empresas Excluídas — Janela de Restauração (30 dias)
+            Operações Excluídas — Janela de Restauração (30 dias)
           </h2>
           <p className="text-xs sm:text-sm text-slate-600 max-w-2xl leading-relaxed">
             Operações excluídas pelos titulares ficam bloqueadas nos módulos e ocultas da seleção por
@@ -192,7 +192,7 @@ export function EmpresasExcluidasTab() {
       ) : records.length === 0 ? (
         <EmptyState
           icon={<RotateCcw className="w-6 h-6" aria-hidden="true" />}
-          title="Nenhuma empresa excluída registrada"
+          title="Nenhuma operação excluída registrada"
           description="Quando um titular excluir uma operação PF/PJ com confirmação reforçada, ela aparecerá aqui durante a janela de retenção de 30 dias."
         />
       ) : (
@@ -241,7 +241,7 @@ export function EmpresasExcluidasTab() {
                   className="w-full h-10 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
                 >
                   <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  Restaurar Empresa
+                  Restaurar Operação
                 </button>
               </div>
             ))}
@@ -252,7 +252,7 @@ export function EmpresasExcluidasTab() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50/70 text-xs font-medium text-slate-500">
-                  <th className="py-3.5 px-6">Empresa &amp; Titular</th>
+                  <th className="py-3.5 px-6">Operação &amp; Titular</th>
                   <th className="py-3.5 px-4">Excluída em</th>
                   <th className="py-3.5 px-4">Retenção</th>
                   <th className="py-3.5 px-4">Vínculos preservados</th>
@@ -333,7 +333,7 @@ export function EmpresasExcluidasTab() {
       {/* Restore Confirmation Modal */}
       <Modal
         open={Boolean(restoringTarget)}
-        title="Confirmar Restauração de Empresa"
+        title="Confirmar Restauração de Operação"
         description={
           restoringTarget
             ? `Reativar "${restoringTarget.displayName}" para o titular ${restoringTarget.ownerName}?`
@@ -346,7 +346,7 @@ export function EmpresasExcluidasTab() {
         {restoringTarget && (
           <div className="space-y-4">
             <p className="text-xs text-slate-600 leading-relaxed">
-              Ao confirmar, a empresa voltará imediatamente a aparecer na lista e nos módulos do
+              Ao confirmar, a operação voltará imediatamente a aparecer na lista e nos módulos do
               tenant <span className="font-mono">{restoringTarget.tenantId}</span>, preservando todos
               os clientes, eventos, cobranças e contratos vinculados. Esta ação será registrada em
               auditoria.

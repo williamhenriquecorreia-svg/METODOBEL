@@ -3,7 +3,7 @@ import { Building2, CheckCircle2, Layers, Settings2 } from 'lucide-react';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
-import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/formatters';
 import { MODULE_ICON_MAP } from '../layout/navigationConfig';
 
 interface ModuleSkeletonLayoutProps {
@@ -27,20 +27,7 @@ export function ModuleSkeletonLayout({ module }: ModuleSkeletonLayoutProps) {
             <Icon className="w-5 h-5" aria-hidden="true" />
           </div>
           <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-              <span className="font-medium text-emerald-700">Módulo Ativo</span>
-              <span aria-hidden="true">·</span>
-              <span>
-                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Sem empresa ativa'}
-              </span>
-              {activeCompany && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>
-                </>
-              )}
-            </div>
-            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight mt-1">
+            <h1 className="text-2xl font-semibold text-slate-900 tracking-tight">
               {module.name}
             </h1>
             <p className="text-sm text-slate-600 mt-1 max-w-2xl">{module.tagline}</p>
@@ -89,9 +76,6 @@ export function ModuleSkeletonLayout({ module }: ModuleSkeletonLayoutProps) {
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-6">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-6 border-b border-slate-100">
             <div className="space-y-1.5">
-              <p className="text-xs font-medium text-amber-700">
-                Estrutura Base Pronta · Próxima Etapa de Desenvolvimento
-              </p>
               <h2 className="text-lg font-semibold text-slate-900">{currentTab.label}</h2>
               <p className="text-sm text-slate-600 max-w-2xl leading-relaxed">
                 {currentTab.description}
@@ -113,7 +97,7 @@ export function ModuleSkeletonLayout({ module }: ModuleSkeletonLayoutProps) {
                 </span>
                 <p className="text-sm font-semibold text-slate-900">{deliverable}</p>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  Entidade preparada para persistência isolada por empresa ativa.
+                  Entidade preparada para persistência isolada por operação ativa.
                 </p>
               </div>
             ))}
@@ -123,7 +107,7 @@ export function ModuleSkeletonLayout({ module }: ModuleSkeletonLayoutProps) {
             <div className="flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
               <span>
-                Módulo desbloqueado e conectado ao contexto multi-empresa da {BRAND_CONFIG.name}.
+                Módulo desbloqueado e conectado ao contexto multi-operação da {BRAND_CONFIG.name}.
               </span>
             </div>
             {activeCompany && (

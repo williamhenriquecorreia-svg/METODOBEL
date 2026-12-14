@@ -16,7 +16,7 @@ export function resolveCompanyHeaderData(
 ): PdfCompanyHeaderInfo {
   if (!company) {
     return {
-      displayName: fallback?.displayName || 'Empresa Ativa',
+      displayName: fallback?.displayName || 'Operação Ativa',
       legalName: fallback?.legalName,
       document: fallback?.document || 'Documento não informado',
       whatsapp: fallback?.whatsapp || 'Não informado',

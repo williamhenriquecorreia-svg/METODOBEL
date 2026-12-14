@@ -38,9 +38,9 @@ export const CORE_MODULES: ModuleDefinition[] = [
     tagline: 'Painel executivo consolidado da operação do buffet.',
     description: `Acompanhe faturamento mensal, calendário de próximos eventos, recebíveis e avanço na trilha da Mentoria ${BRAND_CONFIG.name} em tempo real.`,
     monthlyPrice: 0,
-    outcomeMetric: 'Visão 360° da empresa ativa em 10 segundos',
+    outcomeMetric: 'Visão 360° da operação ativa em 10 segundos',
     benefits: [
-      'Indicadores financeiros e operacionais vinculados à empresa selecionada',
+      'Indicadores financeiros e operacionais vinculados à operação selecionada',
       'Agenda imediata dos próximos eventos e status de sinal',
       'Atalhos rápidos para ações de maior impacto no caixa',
     ],
@@ -51,7 +51,7 @@ export const CORE_MODULES: ModuleDefinition[] = [
     name: 'Clientes & Eventos',
     shortName: 'Clientes & Eventos',
     category: 'CORE',
-    tagline: 'Base compartilhada de contratantes e agenda de eventos da empresa ativa.',
+    tagline: 'Base compartilhada de contratantes e agenda de eventos da operação ativa.',
     description:
       'Cadastre clientes finais e eventos do seu buffet em um núcleo único que alimenta automaticamente os módulos Financeiro, Jurídico, Comercial e Operacional.',
     monthlyPrice: 0,
@@ -59,7 +59,7 @@ export const CORE_MODULES: ModuleDefinition[] = [
     benefits: [
       'Cadastro completo de clientes finais com WhatsApp e documento',
       'Agenda de eventos com local, convidados, valor estimado e status',
-      'Isolamento automático por empresa PF ou PJ selecionada no topo',
+      'Isolamento automático por operação PF ou PJ selecionada no topo',
     ],
     plannedTabs: [],
   },
@@ -82,16 +82,16 @@ export const CORE_MODULES: ModuleDefinition[] = [
   },
   {
     id: 'empresas',
-    name: 'Minhas Empresas',
-    shortName: 'Empresas',
+    name: 'Minhas Operações',
+    shortName: 'Operações',
     category: 'CORE',
-    tagline: 'Gestão multi-empresa PF e múltiplos CNPJs em um único login.',
+    tagline: 'Gestão multi-operação PF e múltiplos CNPJs em um único login.',
     description:
-      'Cadastre perfis autônomos (CPF) e empresas (CNPJ), configure chaves Pix padrão, regimes tributários e alterne o contexto instantaneamente.',
+      'Cadastre perfis autônomos (CPF) e operações PJ (CNPJ), configure chaves Pix padrão, regimes tributários e alterne o contexto instantaneamente.',
     monthlyPrice: 0,
     outcomeMetric: 'Separação total de operações PF e PJ sem sair da conta',
     benefits: [
-      'Cadastro ilimitado de empresas PF e PJ sob o mesmo login',
+      'Cadastro ilimitado de operações PF e PJ sob o mesmo login',
       'Troca imediata de contexto pelo seletor da barra superior',
       'Controle de status ativo/inativo e dados fiscais padronizados',
     ],
@@ -191,7 +191,7 @@ export const ADDON_MODULES: ModuleDefinition[] = [
     outcomeMetric: 'Pipeline visual de leads, propostas e aprovações online',
     benefits: [
       'Pipeline visual por etapa: Lead, Proposta, Degustação e Fechamento',
-      'Orçamentos interativos com link personalizado para noivos e empresas',
+      'Orçamentos interativos com link personalizado para noivos e eventos corporativos',
       'Agenda integrada de degustações e follow-ups comerciais',
       'Indicadores de ticket médio, origem de leads e motivos de perda',
     ],

@@ -16,8 +16,8 @@ export interface ContractVariableDefinition {
 }
 
 export const CONTRACT_VARIABLES: ContractVariableDefinition[] = [
-  { token: '{{empresa_razao}}', label: 'Razão Social / Nome da Empresa', example: 'Casa Imperial Eventos Ltda' },
-  { token: '{{empresa_cnpj_cpf}}', label: 'CNPJ ou CPF da Empresa', example: '11.222.333/0001-81' },
+  { token: '{{empresa_razao}}', label: 'Razão Social / Nome da Operação', example: 'Casa Imperial Eventos Ltda' },
+  { token: '{{empresa_cnpj_cpf}}', label: 'CNPJ ou CPF da Operação', example: '11.222.333/0001-81' },
   { token: '{{cliente_nome}}', label: 'Nome do Cliente Contratante', example: 'Marina Vasconcelos & Lucas' },
   { token: '{{cliente_documento}}', label: 'CPF / CNPJ do Cliente', example: '529.982.247-25' },
   { token: '{{evento_nome}}', label: 'Nome do Evento', example: 'Casamento Marina & Lucas' },

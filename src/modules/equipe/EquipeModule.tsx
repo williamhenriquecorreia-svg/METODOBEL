@@ -61,7 +61,7 @@ export function EquipeModule() {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-600">
-          Selecione ou cadastre uma empresa ativa para utilizar o Módulo Equipe &amp; Freelancers.
+          Selecione ou cadastre uma operação ativa para utilizar o Módulo Equipe &amp; Freelancers.
         </p>
       </div>
     );
@@ -147,8 +147,7 @@ export function EquipeModule() {
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">Módulo Equipe &amp; Freelancers · {companyName}</p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Equipe &amp; Escala de Freelancers
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">

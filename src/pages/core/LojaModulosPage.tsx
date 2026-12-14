@@ -30,10 +30,7 @@ export function LojaModulosPage() {
       {/* Header & Summary */}
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">
-            {subscription.planName} · Renovação {subscription.renewalDate}
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Loja de Módulos (Planos & Add-ons)
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">

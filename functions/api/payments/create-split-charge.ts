@@ -136,7 +136,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   if (!ownedCompany) {
     return errorJsonResponse(
-      'Empresa não encontrada neste tenant ou sem permissão para emitir cobranças.',
+      'Operação não encontrada neste tenant ou sem permissão para emitir cobranças.',
       'FORBIDDEN_COMPANY',
       403,
       request,

@@ -6,7 +6,6 @@ import {
   Check,
   CheckCircle2,
   Copy,
-  Crown,
   Eye,
   FileText,
   KeyRound,
@@ -398,11 +397,7 @@ export function TorreMentorModule() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium text-amber-700 inline-flex items-center gap-1.5">
-            <Crown className="w-3.5 h-3.5" aria-hidden="true" />
-            Torre de Controle Super Admin / Mentor
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Torre do Mentor {BRAND_CONFIG.name}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
@@ -439,7 +434,7 @@ export function TorreMentorModule() {
               },
               {
                 id: 'excluidas' as const,
-                label: 'Empresas Excluídas (30d)',
+                label: 'Operações Excluídas (30d)',
                 icon: RotateCcw,
               },
               ...(isFounder
@@ -1001,7 +996,7 @@ export function TorreMentorModule() {
       <Modal
         open={inviteModalOpen}
         title="Provisionar Novo Cliente"
-        description="Cria um novo tenant totalmente limpo e isolado com senha provisória. No primeiro acesso, o cliente definirá sua senha pessoal e cadastrará sua empresa PF/PJ."
+        description="Cria um novo tenant totalmente limpo e isolado com senha provisória. No primeiro acesso, o cliente definirá sua senha pessoal e cadastrará sua operação PF/PJ."
         onClose={() => setInviteModalOpen(false)}
       >
         {generatedAccess ? (

@@ -376,6 +376,9 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
         <section className="bg-zinc-950 text-white rounded-2xl p-5 sm:p-7 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
             <div className="space-y-1.5 min-w-0">
+              <h1 className="text-xl sm:text-2xl font-semibold text-white leading-snug">
+                {event.title}
+              </h1>
               <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
                 <span>{event.eventType}</span>
                 <span aria-hidden="true">·</span>
@@ -384,9 +387,6 @@ export function PublicClientPortalPage({ token }: PublicClientPortalPageProps) {
                   tone={event.status === 'CANCELADO' ? 'danger' : 'success'}
                 />
               </div>
-              <h1 className="text-xl sm:text-2xl font-semibold text-white leading-snug">
-                {event.title}
-              </h1>
             </div>
 
             <div className="bg-amber-500/15 border border-amber-400/30 rounded-xl px-4 py-3 shrink-0 sm:text-right">

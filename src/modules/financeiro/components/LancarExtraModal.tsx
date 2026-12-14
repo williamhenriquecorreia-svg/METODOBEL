@@ -203,7 +203,7 @@ export function LancarExtraModal({
   const handleConfirmExtra = async () => {
     setFormError(null);
     if (!activeCompany || !selectedEvent) {
-      setFormError('Empresa ativa ou evento não localizado.');
+      setFormError('Operação ativa ou evento não localizado.');
       return;
     }
     if (signerName.trim().length < 3) {

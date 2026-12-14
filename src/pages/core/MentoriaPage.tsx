@@ -13,10 +13,9 @@ import {
 } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
 import type { MentorshipCatalog } from '../../types';
-import { getCompanyDisplayName } from '../../utils/formatters';
 
 export function MentoriaPage() {
-  const { activeCompany, actionPlan, mentorshipProgressPercent, toggleActionItem } = useWorkspace();
+  const { actionPlan, mentorshipProgressPercent, toggleActionItem } = useWorkspace();
   const { showToast } = useToast();
 
   const [catalog, setCatalog] = useState<MentorshipCatalog>({
@@ -49,10 +48,7 @@ export function MentoriaPage() {
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">
-            Núcleo Base · {activeCompany ? getCompanyDisplayName(activeCompany) : 'Trilha Ativa'}
-          </p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Mentoria {BRAND_CONFIG.shortName}
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">
@@ -72,8 +68,7 @@ export function MentoriaPage() {
             className="w-14 h-14 rounded-full object-cover border border-amber-500/40 shrink-0"
           />
           <div>
-            <p className="text-xs font-medium text-amber-400">Trilha de Aceleração 2026/2027</p>
-            <h2 className="text-lg sm:text-xl font-semibold text-white mt-0.5">
+            <h2 className="text-lg sm:text-xl font-semibold text-white">
               Governança &amp; Lucratividade para Buffets
             </h2>
             <p className="text-xs sm:text-sm text-zinc-400 mt-1.5 leading-relaxed">

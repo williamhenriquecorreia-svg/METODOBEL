@@ -130,7 +130,7 @@ export function isValidCNPJ(value: string): boolean {
 
 export function getCompanyDisplayName(company: Company): string {
   if (company.type === 'PJ') {
-    return company.tradeName?.trim() || company.legalName?.trim() || 'Empresa sem nome';
+    return company.tradeName?.trim() || company.legalName?.trim() || 'Operação sem nome';
   }
   return company.commercialName?.trim() || company.fullName?.trim() || 'Perfil Autônomo';
 }

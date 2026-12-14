@@ -89,7 +89,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   if (isTeamMemberRole(actor.role, actor.email)) {
     return errorJsonResponse(
-      'Usuários da equipe operacional não têm permissão para cadastrar empresas.',
+      'Usuários da equipe operacional não têm permissão para cadastrar operações.',
       'FORBIDDEN_ROLE',
       403,
       request,

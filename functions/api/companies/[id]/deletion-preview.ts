@@ -43,7 +43,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 
   if (isTeamMemberRole(actor.role, actor.email)) {
     return errorJsonResponse(
-      'Usuários da equipe operacional não têm permissão para excluir empresas.',
+      'Usuários da equipe operacional não têm permissão para excluir operações.',
       'FORBIDDEN_ROLE',
       403,
       request,
@@ -63,12 +63,12 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     .first<Pick<CompanyDbRow, 'id' | 'tenant_id' | 'owner_id' | 'type' | 'legal_name' | 'trade_name' | 'deleted_at'>>();
 
   if (!company) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   if (!canActorManageCompanyDeletion(actor, company)) {
     return errorJsonResponse(
-      'Você não tem permissão para excluir esta empresa.',
+      'Você não tem permissão para excluir esta operação.',
       'FORBIDDEN_COMPANY_DELETE',
       403,
       request,

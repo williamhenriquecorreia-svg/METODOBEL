@@ -80,7 +80,7 @@ export function Header() {
             }}
             aria-expanded={companyMenuOpen}
             aria-haspopup="listbox"
-            aria-label="Selecionar empresa ativa"
+            aria-label="Selecionar operação ativa"
             className="min-h-[40px] max-w-[185px] sm:max-w-[280px] px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-200 hover:border-slate-300 bg-slate-50/80 hover:bg-slate-100/80 flex items-center gap-2 transition-colors text-left"
           >
             <span className="w-7 h-7 rounded-md bg-zinc-900 text-amber-400 flex items-center justify-center shrink-0">
@@ -88,7 +88,7 @@ export function Header() {
             </span>
             <span className="min-w-0 flex-1">
               <span className="block text-xs sm:text-sm font-semibold text-slate-900 truncate leading-tight">
-                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar Operações'}
+                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar Operação'}
               </span>
               {activeCompany && (
                 <span className="hidden sm:block text-[11px] text-slate-500 truncate leading-tight mt-0.5">
@@ -102,11 +102,11 @@ export function Header() {
           {companyMenuOpen && (
             <div
               role="listbox"
-              aria-label="Empresas cadastradas"
+              aria-label="Operações cadastradas"
               className="absolute left-0 mt-2 w-72 sm:w-80 bg-white border border-slate-200 rounded-xl shadow-xl shadow-slate-900/10 py-2 z-50"
             >
               <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-700">Empresa Ativa</span>
+                <span className="text-xs font-semibold text-slate-700">Operação Ativa</span>
                 <span className="text-[11px] text-slate-400 font-mono tabular-nums">
                   {companies.length} {companies.length === 1 ? 'operação' : 'operações'}
                 </span>
@@ -158,7 +158,7 @@ export function Header() {
                   className="w-full min-h-[40px] px-3 py-2 rounded-lg text-xs font-semibold text-amber-700 hover:bg-amber-50 flex items-center gap-2 transition-colors"
                 >
                   <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  Gerenciar ou adicionar empresa PF/PJ
+                  Gerenciar ou adicionar operação PF/PJ
                 </button>
               </div>
             </div>

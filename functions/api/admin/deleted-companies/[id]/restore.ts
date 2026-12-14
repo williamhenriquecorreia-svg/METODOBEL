@@ -34,7 +34,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const actor = await loadActorAuthRow(dbCheck.db, auth.claims.sub);
   if (!actor || !isAdminRole(actor.role, actor.email)) {
     return errorJsonResponse(
-      'Acesso restrito a administradores da plataforma para restaurar empresas.',
+      'Acesso restrito a administradores da plataforma para restaurar operações.',
       'ADMIN_ONLY',
       403,
       request,
@@ -44,7 +44,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const companyId = typeof params.id === 'string' ? params.id.trim() : '';
   if (!companyId) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   const outcome = await restoreDeletedCompanyForAdmin({
@@ -66,7 +66,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       ok: true,
       alreadyActive: outcome.alreadyActive,
       company: outcome.company,
-      message: 'Empresa restaurada com sucesso.',
+      message: 'Operação restaurada com sucesso.',
     },
     200,
     request,

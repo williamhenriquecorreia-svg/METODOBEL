@@ -526,7 +526,7 @@ export function formatDreCsv(dre: DreReport, companyName: string): string {
       `${dre.contributionMarginPercent.toFixed(1).replace('.', ',')}%`,
     ],
     [
-      '(-) Despesas Fixas da Empresa',
+      '(-) Despesas Fixas da Operação',
       (-dre.fixedExpenses).toFixed(2).replace('.', ','),
       dre.grossRevenue > 0
         ? `${((dre.fixedExpenses / dre.grossRevenue) * 100).toFixed(1).replace('.', ',')}%`

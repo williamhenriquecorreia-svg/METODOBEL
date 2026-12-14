@@ -268,17 +268,14 @@ export function ListaComprasTab({
           {/* Header & Actions */}
           <div className="p-5 sm:p-6 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
-              <p className="text-xs text-amber-700 font-medium">
-                Checklist Consolidado · {summary.totalEventsCount}{' '}
-                {summary.totalEventsCount === 1 ? 'evento' : 'eventos'} ·{' '}
-                <span className="font-mono tabular-nums">{summary.totalGuestsCount}</span>{' '}
-                convidados
-              </p>
-              <h2 className="text-lg font-semibold text-slate-900 mt-0.5">
+              <h2 className="text-lg font-semibold text-slate-900">
                 Lista Consolidada de Compras — {companyName}
               </h2>
               <p className="text-xs text-slate-500 mt-1">
-                Custo total estimado:{' '}
+                {summary.totalEventsCount}{' '}
+                {summary.totalEventsCount === 1 ? 'evento' : 'eventos'} ·{' '}
+                <span className="font-mono tabular-nums">{summary.totalGuestsCount}</span>{' '}
+                convidados · Custo total estimado:{' '}
                 <strong className="font-mono tabular-nums text-slate-900">
                   {formatCurrencyBRL(summary.totalEstimatedCost)}
                 </strong>{' '}

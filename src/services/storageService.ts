@@ -672,7 +672,7 @@ function purgeExpiredLocalCompanies(
       if (Date.parse(purgeAfterIso) > nowMs) return comp;
 
       purgedCompanyIds.push(comp.id);
-      const anonLabel = `Empresa Anonimizada (${comp.id.slice(-6)})`;
+      const anonLabel = `Operação Anonimizada (${comp.id.slice(-6)})`;
       return {
         ...comp,
         fullName: comp.type === 'PF' ? anonLabel : undefined,
@@ -756,7 +756,7 @@ function purgeExpiredLocalCompanies(
         ? {
             ...ct,
             title: 'Contrato Arquivado',
-            body: '[Conteúdo anonimizado após 30 dias da exclusão da empresa]',
+            body: '[Conteúdo anonimizado após 30 dias da exclusão da operação]',
             signatureToken: '',
             signatureCertificate: undefined,
           }
@@ -813,7 +813,7 @@ function purgeExpiredLocalCompanies(
       action: 'COMPANY_PURGED',
       targetUserId: companyId,
       targetEmail: null,
-      detail: `Expurgo automático/administrativo pós-30 dias executado para empresa ${companyId} em ${nowIso}. Dados pessoais removidos e registros fiscais mínimos preservados.`,
+      detail: `Expurgo automático/administrativo pós-30 dias executado para operação ${companyId} em ${nowIso}. Dados pessoais removidos e registros fiscais mínimos preservados.`,
     });
   }
 
@@ -1599,7 +1599,7 @@ export const storageService = {
     const db = readDatabase();
     const actor = db.credentials.find((c) => c.id === userId);
     if (actor && isTeamMemberRole(actor.role, actor.email)) {
-      throw new Error('Usuários da equipe operacional não têm permissão para cadastrar empresas.');
+      throw new Error('Usuários da equipe operacional não têm permissão para cadastrar operações.');
     }
     const now = new Date().toISOString();
     const newCompany: Company = {
@@ -1630,11 +1630,11 @@ export const storageService = {
     const db = readDatabase();
     const actor = db.credentials.find((c) => c.id === userId);
     if (actor && isTeamMemberRole(actor.role, actor.email)) {
-      throw new Error('Usuários da equipe operacional não têm permissão para editar empresas.');
+      throw new Error('Usuários da equipe operacional não têm permissão para editar operações.');
     }
     const list = db.companiesByUser[userId] || [];
     const index = list.findIndex((c) => c.id === companyId && !c.deletedAt);
-    if (index === -1) throw new Error('Empresa não encontrada.');
+    if (index === -1) throw new Error('Operação não encontrada.');
 
     const updated: Company = {
       ...list[index],
@@ -1666,20 +1666,20 @@ export const storageService = {
     const actor = db.credentials.find((c) => c.id === userId);
     if (!actor) throw new Error('Sessão inválida. Faça login novamente.');
     if (isTeamMemberRole(actor.role, actor.email)) {
-      throw new Error('Usuários da equipe operacional não têm permissão para excluir empresas.');
+      throw new Error('Usuários da equipe operacional não têm permissão para excluir operações.');
     }
 
     const found = findCompanyEntryLocal(db, companyId);
     if (!found) {
-      throw new Error('Empresa não encontrada.');
+      throw new Error('Operação não encontrada.');
     }
     const ownerCred = db.credentials.find((c) => c.id === found.ownerUserId);
     const ownerTenantId = ownerCred?.tenantId || '';
     if (ownerTenantId && ownerTenantId !== actor.tenantId) {
-      throw new Error('Empresa não encontrada.');
+      throw new Error('Operação não encontrada.');
     }
     if (!isAdminRole(actor.role, actor.email) && found.company.ownerUserId !== actor.id) {
-      throw new Error('Você não tem permissão para excluir esta empresa.');
+      throw new Error('Você não tem permissão para excluir esta operação.');
     }
 
     const displayName = getCompanyDisplayName(found.company);
@@ -1740,20 +1740,20 @@ export const storageService = {
     const actor = db.credentials.find((c) => c.id === userId);
     if (!actor) throw new Error('Sessão inválida. Faça login novamente.');
     if (isTeamMemberRole(actor.role, actor.email)) {
-      throw new Error('Usuários da equipe operacional não têm permissão para excluir empresas.');
+      throw new Error('Usuários da equipe operacional não têm permissão para excluir operações.');
     }
 
     const found = findCompanyEntryLocal(db, companyId);
     if (!found) {
-      throw new Error('Empresa não encontrada.');
+      throw new Error('Operação não encontrada.');
     }
     const ownerCred = db.credentials.find((c) => c.id === found.ownerUserId);
     const ownerTenantId = ownerCred?.tenantId || '';
     if (ownerTenantId && ownerTenantId !== actor.tenantId) {
-      throw new Error('Empresa não encontrada.');
+      throw new Error('Operação não encontrada.');
     }
     if (!isAdminRole(actor.role, actor.email) && found.company.ownerUserId !== actor.id) {
-      throw new Error('Você não tem permissão para excluir esta empresa.');
+      throw new Error('Você não tem permissão para excluir esta operação.');
     }
 
     const displayName = getCompanyDisplayName(found.company);
@@ -1765,7 +1765,7 @@ export const storageService = {
         displayName,
         deletedAt: found.company.deletedAt,
         purgeAfter: found.company.purgeAfter,
-        message: 'Esta empresa já foi excluída anteriormente.',
+        message: 'Esta operação já foi excluída anteriormente.',
       };
     }
 
@@ -1782,7 +1782,7 @@ export const storageService = {
     }
 
     if (confirmation.acknowledged !== true) {
-      throw new Error('Marque a caixa de ciência antes de confirmar a exclusão da empresa.');
+      throw new Error('Marque a caixa de ciência antes de confirmar a exclusão da operação.');
     }
 
     const totpCode = (confirmation.totpCode || '').replace(/\s+/g, '');
@@ -1790,7 +1790,7 @@ export const storageService = {
       throw new Error('Informe o código de 6 dígitos do Google Authenticator.');
     }
     if (!actor.totpEnabled || !actor.totpSecret) {
-      throw new Error('Ative o Google Authenticator na sua conta antes de excluir uma empresa.');
+      throw new Error('Ative o Google Authenticator na sua conta antes de excluir uma operação.');
     }
 
     const totpCheck = await verifyTotpCodeClient(actor.totpSecret, totpCode, 1);
@@ -1833,7 +1833,7 @@ export const storageService = {
       action: 'COMPANY_SOFT_DELETED',
       targetUserId: found.company.id,
       targetEmail: null,
-      detail: `Empresa "${displayName}" (${found.company.id}) do tenant ${actor.tenantId} excluída (soft delete em ${nowIso}; expurgo após ${purgeAfter}). Vínculos: ${counts.upcomingEvents} ev.futuros, ${counts.completedEvents} ev.concluídos, ${counts.clients} clientes, ${counts.openCharges} cob.abertas, ${counts.contracts} contratos, ${counts.inventoryItems} itens acervo.`,
+      detail: `Operação "${displayName}" (${found.company.id}) do tenant ${actor.tenantId} excluída (soft delete em ${nowIso}; expurgo após ${purgeAfter}). Vínculos: ${counts.upcomingEvents} ev.futuros, ${counts.completedEvents} ev.concluídos, ${counts.clients} clientes, ${counts.openCharges} cob.abertas, ${counts.contracts} contratos, ${counts.inventoryItems} itens acervo.`,
     });
 
     writeDatabase(db);
@@ -1844,7 +1844,7 @@ export const storageService = {
       displayName,
       deletedAt: nowIso,
       purgeAfter,
-      message: `Empresa "${displayName}" excluída com sucesso. Suporte administrativo pode restaurá-la em até 30 dias.`,
+      message: `Operação "${displayName}" excluída com sucesso. Suporte administrativo pode restaurá-la em até 30 dias.`,
     };
   },
 
@@ -1925,11 +1925,11 @@ export const storageService = {
 
     const found = findCompanyEntryLocal(db, companyId);
     if (!found) {
-      throw new Error('Empresa não encontrada.');
+      throw new Error('Operação não encontrada.');
     }
     if (found.company.purgedAt) {
       throw new Error(
-        'Esta empresa já passou pelo expurgo definitivo após 30 dias e não pode ser restaurada.'
+        'Esta operação já passou pelo expurgo definitivo após 30 dias e não pode ser restaurada.'
       );
     }
 
@@ -1947,7 +1947,7 @@ export const storageService = {
       );
       writeDatabase(db);
       throw new Error(
-        'O prazo administrativo de 30 dias expirou; a empresa foi purgada e não pode mais ser restaurada.'
+        'O prazo administrativo de 30 dias expirou; a operação foi purgada e não pode mais ser restaurada.'
       );
     }
 
@@ -1955,7 +1955,7 @@ export const storageService = {
       return {
         alreadyActive: true,
         company: { ...found.company },
-        message: 'A empresa já estava ativa.',
+        message: 'A operação já estava ativa.',
       };
     }
 
@@ -1978,14 +1978,14 @@ export const storageService = {
       action: 'COMPANY_RESTORED',
       targetUserId: restored.id,
       targetEmail: null,
-      detail: `Empresa "${getCompanyDisplayName(restored)}" (${restored.id}) do tenant ${owner?.tenantId || ''} restaurada dentro da janela de 30 dias em ${nowIso}.`,
+      detail: `Operação "${getCompanyDisplayName(restored)}" (${restored.id}) do tenant ${owner?.tenantId || ''} restaurada dentro da janela de 30 dias em ${nowIso}.`,
     });
 
     writeDatabase(db);
     return {
       alreadyActive: false,
       company: restored,
-      message: 'Empresa restaurada com sucesso.',
+      message: 'Operação restaurada com sucesso.',
     };
   },
 

@@ -300,10 +300,7 @@ export function ConstrutorPropostaTab({
             <CheckCircle2 className="w-6 h-6" aria-hidden="true" />
           </div>
           <div>
-            <p className="text-xs font-semibold text-emerald-700">
-              Proposta Interativa Gerada com Sucesso
-            </p>
-            <h2 className="text-xl font-semibold text-slate-900 mt-0.5">
+            <h2 className="text-xl font-semibold text-slate-900">
               {createdProposal.code} · {createdProposal.title}
             </h2>
             <p className="text-xs text-slate-600 mt-1">

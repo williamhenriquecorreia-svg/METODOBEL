@@ -333,7 +333,7 @@ export async function executeSoftDeleteCompany(params: {
       ok: false,
       status: 403,
       code: 'FORBIDDEN_ROLE',
-      error: 'Usuários da equipe operacional não têm permissão para excluir empresas.',
+      error: 'Usuários da equipe operacional não têm permissão para excluir operações.',
     };
   }
 
@@ -353,7 +353,7 @@ export async function executeSoftDeleteCompany(params: {
       ok: false,
       status: 404,
       code: 'COMPANY_NOT_FOUND',
-      error: 'Empresa não encontrada.',
+      error: 'Operação não encontrada.',
     };
   }
 
@@ -363,7 +363,7 @@ export async function executeSoftDeleteCompany(params: {
       ok: false,
       status: 403,
       code: 'FORBIDDEN_COMPANY_DELETE',
-      error: 'Você não tem permissão para excluir esta empresa.',
+      error: 'Você não tem permissão para excluir esta operação.',
     };
   }
 
@@ -379,7 +379,7 @@ export async function executeSoftDeleteCompany(params: {
       deletedAt: company.deleted_at,
       purgeAfter:
         company.purge_after || new Date(Date.parse(company.deleted_at) + COMPANY_RETENTION_MS).toISOString(),
-      message: 'Esta empresa já foi excluída anteriormente.',
+      message: 'Esta operação já foi excluída anteriormente.',
     };
   }
 
@@ -418,7 +418,7 @@ export async function executeSoftDeleteCompany(params: {
       ok: false,
       status: 400,
       code: 'ACKNOWLEDGEMENT_REQUIRED',
-      error: 'Marque a caixa de ciência antes de confirmar a exclusão da empresa.',
+      error: 'Marque a caixa de ciência antes de confirmar a exclusão da operação.',
     };
   }
 
@@ -438,7 +438,7 @@ export async function executeSoftDeleteCompany(params: {
       ok: false,
       status: 403,
       code: 'TOTP_NOT_ENABLED',
-      error: 'Ative o Google Authenticator na sua conta antes de excluir uma empresa.',
+      error: 'Ative o Google Authenticator na sua conta antes de excluir uma operação.',
     };
   }
 
@@ -516,7 +516,7 @@ export async function executeSoftDeleteCompany(params: {
         displayName,
         deletedAt: raced.deleted_at,
         purgeAfter: raced.purge_after || purgeAfter,
-        message: 'Esta empresa já foi excluída anteriormente.',
+        message: 'Esta operação já foi excluída anteriormente.',
       };
     }
   }
@@ -543,7 +543,7 @@ export async function executeSoftDeleteCompany(params: {
     action: 'COMPANY_SOFT_DELETED',
     targetUserId: company.id,
     targetEmail: null,
-    detail: `Empresa "${displayName}" (${company.id}) do tenant ${authoritativeTenantId} excluída (soft delete em ${nowIso}; expurgo após ${purgeAfter}). Vínculos no momento: ${counts.upcomingEvents} ev.futuros, ${counts.completedEvents} ev.concluídos, ${counts.clients} clientes, ${counts.openCharges} cob.abertas, ${counts.contracts} contratos, ${counts.inventoryItems} itens acervo.`,
+    detail: `Operação "${displayName}" (${company.id}) do tenant ${authoritativeTenantId} excluída (soft delete em ${nowIso}; expurgo após ${purgeAfter}). Vínculos no momento: ${counts.upcomingEvents} ev.futuros, ${counts.completedEvents} ev.concluídos, ${counts.clients} clientes, ${counts.openCharges} cob.abertas, ${counts.contracts} contratos, ${counts.inventoryItems} itens acervo.`,
   });
 
   return {
@@ -554,7 +554,7 @@ export async function executeSoftDeleteCompany(params: {
     deletedAt: nowIso,
     purgeAfter,
     counts,
-    message: `Empresa "${displayName}" excluída com sucesso. Suporte administrativo pode restaurá-la em até 30 dias.`,
+    message: `Operação "${displayName}" excluída com sucesso. Suporte administrativo pode restaurá-la em até 30 dias.`,
   };
 }
 
@@ -593,7 +593,7 @@ export async function purgeExpiredDeletedCompanies(
   const purgedCompanyIds: string[] = [];
 
   for (const row of expiredRows) {
-    const anonCompanyLabel = `Empresa Anonimizada (${row.id.slice(-6)})`;
+    const anonCompanyLabel = `Operação Anonimizada (${row.id.slice(-6)})`;
     await db.batch([
       db
         .prepare(
@@ -626,7 +626,7 @@ export async function purgeExpiredDeletedCompanies(
         .prepare(
           `UPDATE contracts
            SET title = 'Contrato Arquivado',
-               content_html = '[Conteúdo anonimizado após 30 dias da exclusão da empresa]',
+               content_html = '[Conteúdo anonimizado após 30 dias da exclusão da operação]',
                signer_name = NULL,
                signer_cpf = NULL,
                signature_image_base64 = NULL,
@@ -678,7 +678,7 @@ export async function purgeExpiredDeletedCompanies(
       action: 'COMPANY_PURGED',
       targetUserId: row.id,
       targetEmail: null,
-      detail: `Expurgo automático/administrativo pós-30 dias executado para empresa ${row.id} (tenant ${row.tenant_id}) em ${nowIso}. Dados pessoais removidos/anonimizados e registros fiscais mínimos preservados.`,
+      detail: `Expurgo automático/administrativo pós-30 dias executado para operação ${row.id} (tenant ${row.tenant_id}) em ${nowIso}. Dados pessoais removidos/anonimizados e registros fiscais mínimos preservados.`,
     });
 
     purgedCompanyIds.push(row.id);
@@ -779,7 +779,7 @@ export async function restoreDeletedCompanyForAdmin(params: {
       ok: false,
       status: 404,
       code: 'COMPANY_NOT_FOUND',
-      error: 'Empresa não encontrada.',
+      error: 'Operação não encontrada.',
     };
   }
 
@@ -788,7 +788,7 @@ export async function restoreDeletedCompanyForAdmin(params: {
       ok: false,
       status: 409,
       code: 'COMPANY_ALREADY_PURGED',
-      error: 'Esta empresa já passou pelo expurgo definitivo após 30 dias e não pode ser restaurada.',
+      error: 'Esta operação já passou pelo expurgo definitivo após 30 dias e não pode ser restaurada.',
     };
   }
 
@@ -798,7 +798,7 @@ export async function restoreDeletedCompanyForAdmin(params: {
       ok: false,
       status: 409,
       code: 'RESTORE_WINDOW_EXPIRED',
-      error: 'O prazo administrativo de 30 dias expirou; a empresa foi purgada e não pode mais ser restaurada.',
+      error: 'O prazo administrativo de 30 dias expirou; a operação foi purgada e não pode mais ser restaurada.',
     };
   }
 
@@ -842,7 +842,7 @@ export async function restoreDeletedCompanyForAdmin(params: {
     action: 'COMPANY_RESTORED',
     targetUserId: row.id,
     targetEmail: null,
-    detail: `Empresa "${displayName}" (${row.id}) do tenant ${row.tenant_id} restaurada dentro da janela de 30 dias em ${nowIso}.`,
+    detail: `Operação "${displayName}" (${row.id}) do tenant ${row.tenant_id} restaurada dentro da janela de 30 dias em ${nowIso}.`,
   });
 
   return {

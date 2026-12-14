@@ -6,7 +6,7 @@ import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { acervoService } from '../../services/acervoService';
 import { ADDON_MODULES } from '../../services/seedData';
 import type { AddonModuleId, ModuleDefinition } from '../../types';
-import { formatCurrencyBRL, getCompanyDisplayName } from '../../utils/formatters';
+import { formatCurrencyBRL } from '../../utils/formatters';
 import { findAllOverbookingConflicts, summarizeInventory } from './acervoEngine';
 import { DevolucoesQuebrasTab } from './components/DevolucoesQuebrasTab';
 import { InventarioTab } from './components/InventarioTab';
@@ -73,13 +73,11 @@ export function AcervoModule() {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-600">
-          Selecione ou cadastre uma empresa ativa para utilizar o Módulo Acervo &amp; Estoque.
+          Selecione ou cadastre uma operação ativa para utilizar o Módulo Acervo &amp; Estoque.
         </p>
       </div>
     );
   }
-
-  const companyName = getCompanyDisplayName(activeCompany);
 
   const handleSaveAsset = async (input: {
     id?: string;
@@ -153,8 +151,7 @@ export function AcervoModule() {
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
-          <p className="text-xs text-slate-500">Módulo Acervo &amp; Patrimônio · {companyName}</p>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Acervo, Reservas &amp; Quebras
           </h1>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">

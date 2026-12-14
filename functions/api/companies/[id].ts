@@ -38,7 +38,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
 
   const companyId = typeof params.id === 'string' ? params.id.trim() : '';
   if (!companyId) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   const row = await dbCheck.db
@@ -54,7 +54,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     .first<CompanyDbRow>();
 
   if (!row) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   return jsonResponse({ ok: true, company: serializeCompanyDto(row) }, 200, request, env);
@@ -80,7 +80,7 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   }
   if (isTeamMemberRole(actor.role, actor.email)) {
     return errorJsonResponse(
-      'Usuários da equipe operacional não têm permissão para alterar empresas.',
+      'Usuários da equipe operacional não têm permissão para alterar operações.',
       'FORBIDDEN_ROLE',
       403,
       request,
@@ -101,12 +101,12 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
     .first<CompanyDbRow>();
 
   if (!existing) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   if (!isAdminRole(actor.role, actor.email) && existing.owner_id !== actor.id) {
     return errorJsonResponse(
-      'Você não tem permissão para alterar esta empresa.',
+      'Você não tem permissão para alterar esta operação.',
       'FORBIDDEN_COMPANY_UPDATE',
       403,
       request,
@@ -255,7 +255,7 @@ export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request,
 
   const companyId = typeof params.id === 'string' ? params.id.trim() : '';
   if (!companyId) {
-    return errorJsonResponse('Empresa não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
+    return errorJsonResponse('Operação não encontrada.', 'COMPANY_NOT_FOUND', 404, request, env);
   }
 
   const outcome = await executeSoftDeleteCompany({

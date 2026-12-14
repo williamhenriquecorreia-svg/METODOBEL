@@ -192,7 +192,7 @@ export function RobotCheckBox({
     <div className="space-y-1.5">
       {/* Silent invisible honeypot input — never visible or focusable for humans */}
       <div className="sr-only" aria-hidden="true">
-        <label htmlFor={honeypotId}>Site da empresa</label>
+        <label htmlFor={honeypotId}>Site da operação</label>
         <input
           id={honeypotId}
           name="company_website_url"

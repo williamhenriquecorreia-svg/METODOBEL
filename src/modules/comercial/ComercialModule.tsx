@@ -4,7 +4,6 @@ import {
   FileText,
   Kanban,
   Plus,
-  Sparkles,
 } from 'lucide-react';
 import { ModulePaywall } from '../../components/modules/ModulePaywall';
 import { useToast } from '../../contexts/ToastContext';
@@ -12,7 +11,7 @@ import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { comercialService } from '../../services/comercialService';
 import { ADDON_MODULES } from '../../services/seedData';
 import type { AddonModuleId, EventType, ModuleDefinition } from '../../types';
-import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
+import { getCompanyDisplayName } from '../../utils/formatters';
 import { ConstrutorPropostaTab } from './components/ConstrutorPropostaTab';
 import { FunilCrmTab } from './components/FunilCrmTab';
 import { PropostasListTab } from './components/PropostasListTab';
@@ -75,7 +74,7 @@ export function ComercialModule() {
     return (
       <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center">
         <p className="text-sm text-slate-600">
-          Selecione ou cadastre uma empresa ativa para utilizar o Módulo Comercial &amp; CRM.
+          Selecione ou cadastre uma operação ativa para utilizar o Módulo Comercial &amp; CRM.
         </p>
       </div>
     );
@@ -156,17 +155,7 @@ export function ComercialModule() {
     <div className="space-y-6 w-full min-w-0">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-            <span>{companyName}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
-              <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-              Automação Ponta a Ponta Ativa
-            </span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+          <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
             Comercial &amp; CRM
           </h1>
         </div>

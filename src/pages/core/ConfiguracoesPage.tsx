@@ -215,8 +215,7 @@ export function ConfiguracoesPage() {
   return (
     <div className="space-y-8 max-w-4xl">
       <div>
-        <p className="text-xs text-slate-500">Núcleo Base · Conta &amp; Preferências</p>
-        <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight mt-1">
+        <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
           Configurações
         </h1>
         <p className="text-sm text-slate-600 mt-1">
@@ -263,7 +262,7 @@ export function ConfiguracoesPage() {
             <div className="flex items-center gap-3 text-xs text-slate-600">
               <Building2 className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
               <span>
-                Empresa ativa:{' '}
+                Operação ativa:{' '}
                 <strong className="text-slate-900">{getCompanyDisplayName(activeCompany)}</strong> (
                 <span className="font-mono tabular-nums">{getCompanyDocument(activeCompany)}</span>)
               </span>
@@ -273,7 +272,7 @@ export function ConfiguracoesPage() {
               onClick={() => navigate('empresas')}
               className="text-xs font-semibold text-amber-700 hover:text-amber-800 whitespace-nowrap"
             >
-              Gerenciar empresas
+              Gerenciar operações
             </button>
           </div>
         )}

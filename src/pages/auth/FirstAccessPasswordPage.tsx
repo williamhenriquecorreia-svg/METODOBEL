@@ -66,8 +66,7 @@ export function FirstAccessPasswordPage() {
             <LockKeyhole className="w-5 h-5" aria-hidden="true" />
           </div>
 
-          <p className="text-xs font-medium text-amber-700">Etapa 1 de 2 · Segurança do Acesso</p>
-          <h1 className="text-2xl font-semibold text-slate-900 mt-1">
+          <h1 className="text-2xl font-semibold text-slate-900">
             Defina sua nova senha segura
           </h1>
           <p className="text-sm text-slate-600 mt-2 leading-relaxed">

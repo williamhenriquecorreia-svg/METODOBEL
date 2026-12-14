@@ -114,10 +114,7 @@ export function OnboardingPage() {
       <main className="flex-1 flex items-center justify-center p-6 sm:p-10">
         <div className="w-full max-w-3xl">
           <div className="mb-8">
-            <p className="text-xs font-medium text-amber-700">
-              Configuração Obrigatória · Primeira Operação
-            </p>
-            <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 mt-1.5 tracking-tight">
+            <h1 className="text-2xl sm:text-3xl font-semibold text-slate-900 tracking-tight">
               Como você opera o seu negócio de buffet hoje?
             </h1>
             <p className="text-sm text-slate-600 mt-2 leading-relaxed max-w-2xl">
@@ -160,7 +157,7 @@ export function OnboardingPage() {
                 <div className="w-12 h-12 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center transition-colors mb-5">
                   <Building2 className="w-6 h-6" aria-hidden="true" />
                 </div>
-                <h2 className="text-lg font-semibold text-slate-900">Tenho Empresa(s) (CNPJ)</h2>
+                <h2 className="text-lg font-semibold text-slate-900">Tenho Operação(ões) (CNPJ)</h2>
                 <p className="text-sm text-slate-600 mt-2 leading-relaxed">
                   Para buffets formalizados (MEI, Simples Nacional ou Lucro Presumido), salões de
                   festas e grupos com múltiplos CNPJs.
@@ -181,7 +178,7 @@ export function OnboardingPage() {
                   <h2 className="text-lg font-semibold text-slate-900">
                     {selectedType === 'PF'
                       ? 'Cadastro Pessoa Física / Autônomo (CPF)'
-                      : 'Cadastro de Empresa (CNPJ)'}
+                      : 'Cadastro de Operação (CNPJ)'}
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Estes dados personalizam cobranças Pix, contratos e indicadores do painel.
@@ -208,7 +205,7 @@ export function OnboardingPage() {
                 <div className="pt-4 border-t border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p className="text-xs text-slate-500 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                    Será definida automaticamente como sua empresa ativa.
+                    Será definida automaticamente como sua operação ativa.
                   </p>
                   <button
                     type="submit"
