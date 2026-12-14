@@ -19,6 +19,7 @@ export interface AuthUserRow {
   totp_secret_enc: string | null;
   totp_pending_enc: string | null;
   totp_enabled: number;
+  totp_activated_at: string | null;
   totp_last_step: number | null;
   failed_login_attempts: number;
   login_locked_until: string | null;
@@ -36,10 +37,39 @@ export const DUMMY_PBKDF2_HASH =
 export const USER_AUTH_SELECT_COLUMNS = `
   id, tenant_id, name, email, password_hash, role, must_change_password,
   temp_password_expires_at, temp_password_used, is_test,
-  totp_secret_enc, totp_pending_enc, totp_enabled, totp_last_step,
+  totp_secret_enc, totp_pending_enc, totp_enabled, totp_activated_at, totp_last_step,
   failed_login_attempts, login_locked_until, last_reset_email_sent_at,
   active_modules_json, subscription_status, plan_name, token_version, created_at
 `;
+
+/**
+ * Authoritative server-side check for active Google Authenticator (2FA):
+ * requires BOTH `totp_enabled === 1` AND a non-empty encrypted secret stored in D1.
+ */
+export function hasActiveTotp(
+  user: Pick<AuthUserRow, 'totp_enabled' | 'totp_secret_enc'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return (
+    Number(user.totp_enabled) === 1 &&
+    typeof user.totp_secret_enc === 'string' &&
+    user.totp_secret_enc.trim().length > 0
+  );
+}
+
+/**
+ * Detects whether the account already holds any active or configured TOTP state in D1,
+ * preventing initial onboarding activation endpoints from overwriting an existing Authenticator.
+ */
+export function hasAnyConfiguredTotp(
+  user: Pick<AuthUserRow, 'totp_enabled' | 'totp_secret_enc'> | null | undefined
+): boolean {
+  if (!user) return false;
+  return (
+    Number(user.totp_enabled) === 1 ||
+    (typeof user.totp_secret_enc === 'string' && user.totp_secret_enc.trim().length > 0)
+  );
+}
 
 export function validateNewPasswordPolicy(
   newPassword: string,
@@ -92,7 +122,8 @@ export function buildPublicUserDto(user: AuthUserRow, maskTenantId = false) {
     email: user.email,
     role: appRole,
     mustChangePassword: Boolean(user.must_change_password),
-    totpEnabled: Boolean(user.totp_enabled),
+    totpEnabled: hasActiveTotp(user),
+    ...(user.totp_activated_at ? { totpActivatedAt: user.totp_activated_at } : {}),
     isTest: Boolean(user.is_test),
     createdAt: user.created_at,
   };

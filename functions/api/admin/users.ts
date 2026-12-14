@@ -414,6 +414,9 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
     typeof body.securityAction === 'string' ? body.securityAction.trim().toUpperCase() : '';
 
   if (securityAction === 'RESET_2FA') {
+    const provisionalPassword = generateProvisionalPassword();
+    const passwordHash = await hashPassword(provisionalPassword);
+    const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
     const nextTokenVersion = Number(target.token_version ?? 1) + 1;
     const nowIso = new Date().toISOString();
 
@@ -421,19 +424,35 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       db
         .prepare(
           `UPDATE users
-           SET totp_secret_enc = NULL,
+           SET password_hash = ?,
+               must_change_password = 1,
+               temp_password_expires_at = ?,
+               temp_password_used = 0,
+               totp_secret_enc = NULL,
                totp_pending_enc = NULL,
                totp_enabled = 0,
+               totp_activated_at = NULL,
                totp_last_step = NULL,
+               failed_login_attempts = 0,
+               login_locked_until = NULL,
+               subscription_status = CASE
+                 WHEN subscription_status IN ('SUSPENSA', 'CANCELADA') THEN subscription_status
+                 ELSE 'PENDENTE_PRIMEIRO_ACESSO'
+               END,
                token_version = ?,
                updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
            WHERE id = ?`
         )
-        .bind(nextTokenVersion, target.id),
+        .bind(passwordHash, tempExpiresAt, nextTokenVersion, target.id),
       db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(target.id),
       db
         .prepare(
           `UPDATE totp_challenges SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`
+        )
+        .bind(nowIso, target.id),
+      db
+        .prepare(
+          `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`
         )
         .bind(nowIso, target.id),
     ]);
@@ -445,7 +464,7 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       action: 'ADMIN_RESET_2FA',
       targetUserId: target.id,
       targetEmail: target.email,
-      detail: `2FA (Google Authenticator) resetado e sessões anteriores encerradas (v${nextTokenVersion}). Usuário precisará reativar no próximo login.`,
+      detail: `2FA (Google Authenticator) resetado com obrigação de novo primeiro acesso completo (senha temporária 72h + troca obrigatória de senha + nova ativação 2FA). Sessões revogadas (v${nextTokenVersion}).`,
     });
 
     const updated = await db
@@ -454,7 +473,13 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       .first<AdminUserRow>();
 
     return jsonResponse(
-      { ok: true, securityAction, user: updated ? serializeAccount(updated) : null },
+      {
+        ok: true,
+        securityAction,
+        provisionalPassword,
+        tempPasswordExpiresAt: tempExpiresAt,
+        user: updated ? serializeAccount(updated) : null,
+      },
       200,
       request,
       env

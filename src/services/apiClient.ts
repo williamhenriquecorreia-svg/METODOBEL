@@ -13,6 +13,7 @@ import type {
   RobotChallengeEnvelope,
   RobotProofSubmission,
   SoberaniaSnapshot,
+  TotpRotationStartPayload,
   TotpSetupPayload,
   User,
   UserRole,
@@ -50,10 +51,61 @@ function readViteApiBaseUrl(): string {
   }
 }
 
-export const API_BASE_URL = readViteApiBaseUrl();
+export function isLocalPreviewHostname(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  if (!host) return true;
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    host.endsWith('.run.app') ||
+    host.endsWith('.webcontainer.io') ||
+    host.endsWith('.googleusercontent.com')
+  );
+}
+
+/**
+ * Resolves the API base URL automatically:
+ * 1. Explicit `VITE_API_BASE_URL` at build time always wins.
+ * 2. On any hosted production / Cloudflare Pages domain (`*.pages.dev`, `app.buffetech.com.br`, etc.),
+ *    automatically defaults to `"/api"` so auth & 2FA state ALWAYS come from Cloudflare D1,
+ *    never silently falling back to browser localStorage when `VITE_API_BASE_URL` is omitted from build vars.
+ * 3. On local preview hosts (`localhost`, `127.0.0.1`, AI Studio `*.run.app`) or Node tests without override,
+ *    returns `""` (local preview fallback).
+ */
+export function resolveRuntimeApiBaseUrl(options?: {
+  viteEnvBaseUrl?: string;
+  hostname?: string;
+}): string {
+  const configuredRaw =
+    options?.viteEnvBaseUrl !== undefined ? options.viteEnvBaseUrl : readViteApiBaseUrl();
+  const configured = configuredRaw.trim().replace(/\/+$/, '');
+  if (configured.length > 0) {
+    return configured;
+  }
+
+  const host =
+    options?.hostname !== undefined
+      ? options.hostname
+      : typeof window !== 'undefined' && window.location
+        ? window.location.hostname
+        : '';
+
+  if (host && !isLocalPreviewHostname(host)) {
+    return '/api';
+  }
+
+  return '';
+}
+
+export const API_BASE_URL = resolveRuntimeApiBaseUrl();
 
 export function isCloudflareApiConfigured(overrideBaseUrl?: string): boolean {
-  const value = overrideBaseUrl !== undefined ? overrideBaseUrl.trim() : API_BASE_URL;
+  const value =
+    overrideBaseUrl !== undefined ? overrideBaseUrl.trim() : resolveRuntimeApiBaseUrl();
   return value.length > 0;
 }
 
@@ -82,7 +134,10 @@ export function clearAuthToken(): void {
   inMemoryAuthToken = null;
 }
 
-export function buildApiEndpointUrl(path: string, baseUrl: string = API_BASE_URL): string {
+export function buildApiEndpointUrl(
+  path: string,
+  baseUrl: string = resolveRuntimeApiBaseUrl()
+): string {
   const normalizedBase = baseUrl.trim().replace(/\/+$/, '');
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   return `${normalizedBase}${normalizedPath}`;
@@ -330,15 +385,15 @@ export const apiClient = {
     newPassword: string,
     currentPassword?: string
   ): Promise<{
-    authStage: 'ONBOARDING' | 'AUTHENTICATED';
+    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
     pendingSteps?: PendingAuthSteps;
-    user: User;
+    user?: User;
   }> {
     const res = await apiRequest<{
       token?: string;
-      authStage?: 'ONBOARDING' | 'AUTHENTICATED';
+      authStage?: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
       pendingSteps?: PendingAuthSteps;
-      user: User;
+      user?: User;
     }>('/auth/change-password', {
       method: 'POST',
       body: { newPassword, currentPassword },
@@ -347,19 +402,17 @@ export const apiClient = {
       setAuthToken(res.token);
     }
     return {
-      authStage: res.authStage || (res.user.totpEnabled ? 'AUTHENTICATED' : 'ONBOARDING'),
+      authStage:
+        res.authStage || (res.user?.totpEnabled ? 'AUTHENTICATED' : 'ONBOARDING'),
       pendingSteps: res.pendingSteps,
       user: res.user,
     };
   },
 
-  async setupTotp(payload?: {
-    currentPassword?: string;
-    currentTotpCode?: string;
-  }): Promise<TotpSetupPayload> {
+  async setupTotp(): Promise<TotpSetupPayload> {
     return apiRequest<TotpSetupPayload>('/auth/totp-setup', {
       method: 'POST',
-      body: payload ?? {},
+      body: {},
     });
   },
 
@@ -367,6 +420,32 @@ export const apiClient = {
     const res = await apiRequest<CloudflareAuthenticatedResponse>('/auth/totp-activate', {
       method: 'POST',
       body: { code },
+    });
+    if (res.token) {
+      setAuthToken(res.token);
+    }
+    return res;
+  },
+
+  async startTotpRotation(payload: {
+    currentPassword: string;
+    currentTotpCode?: string;
+    currentRecoveryCode?: string;
+    confirmed: boolean;
+  }): Promise<TotpRotationStartPayload> {
+    return apiRequest<TotpRotationStartPayload>('/auth/totp-rotate-start', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async confirmTotpRotation(
+    rotationToken: string,
+    code: string
+  ): Promise<CloudflareAuthenticatedResponse> {
+    const res = await apiRequest<CloudflareAuthenticatedResponse>('/auth/totp-rotate-confirm', {
+      method: 'POST',
+      body: { rotationToken, code },
     });
     if (res.token) {
       setAuthToken(res.token);

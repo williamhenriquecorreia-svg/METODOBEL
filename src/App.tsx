@@ -93,7 +93,10 @@ function WorkspaceRouter() {
     if (pendingSteps.mustChangePassword || user?.mustChangePassword) {
       return <FirstAccessPasswordPage />;
     }
-    return <TotpSetupPage mode="onboarding" />;
+    if (pendingSteps.mustSetupTotp && user?.totpEnabled !== true) {
+      return <TotpSetupPage mode="onboarding" />;
+    }
+    return <LoginPage />;
   }
 
   if (authStage === 'RECOVERY_CODES') {
@@ -108,7 +111,7 @@ function WorkspaceRouter() {
     return <FirstAccessPasswordPage />;
   }
 
-  if (user.totpEnabled === false) {
+  if (user.totpEnabled === false && pendingSteps.mustSetupTotp) {
     return <TotpSetupPage mode="onboarding" />;
   }
 

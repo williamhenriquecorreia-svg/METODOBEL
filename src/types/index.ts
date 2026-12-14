@@ -99,6 +99,10 @@ export interface TotpSetupPayload {
   otpauthUri: string;
 }
 
+export interface TotpRotationStartPayload extends TotpSetupPayload {
+  rotationToken: string;
+}
+
 export interface EmailDeliveryEvent {
   id: string;
   recipientEmail: string;
@@ -186,6 +190,7 @@ export interface User {
   role: UserRole;
   mustChangePassword: boolean;
   totpEnabled?: boolean;
+  totpActivatedAt?: string;
   isTest?: boolean;
   avatarUrl?: string;
   createdAt: string;

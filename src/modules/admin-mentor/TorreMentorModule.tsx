@@ -269,8 +269,19 @@ export function TorreMentorModule() {
       const res = await storageService.adminSecurityAction(client.id, action);
       if (action === 'RESET_2FA') {
         setConfirmReset2faClient(null);
+        if (res.provisionalPassword) {
+          setSecurityResultModal({
+            title: '2FA Resetado — Novo Primeiro Acesso Obrigatório',
+            subtitle:
+              'O autenticador e as sessões anteriores foram encerrados. Entregue esta senha temporária (72h, uso único): o usuário deverá trocá-la e ativar um novo Google Authenticator.',
+            email: client.email,
+            secretValue: res.provisionalPassword,
+            label: 'Nova senha temporária (72h, uso único)',
+          });
+        }
         showToast(`2FA de ${client.ownerName} resetado`, {
-          description: 'Sessões anteriores encerradas; próximo login exigirá novo QR Code.',
+          description:
+            'Sessões encerradas; conta exigirá novo primeiro acesso completo (senha temporária + novo 2FA).',
           variant: 'warning',
         });
       } else if (action === 'REGENERATE_TEMP_PASSWORD' && res.provisionalPassword) {
@@ -300,7 +311,9 @@ export function TorreMentorModule() {
                 ...prev,
                 totpEnabled: action === 'RESET_2FA' ? false : prev.totpEnabled,
                 mustChangePassword:
-                  action === 'REGENERATE_TEMP_PASSWORD' ? true : prev.mustChangePassword,
+                  action === 'REGENERATE_TEMP_PASSWORD' || action === 'RESET_2FA'
+                    ? true
+                    : prev.mustChangePassword,
               }
             : null
         );

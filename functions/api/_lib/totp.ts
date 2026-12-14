@@ -659,3 +659,95 @@ export function resolvePublicAppOrigin(request: Request, env: Env): string {
     return 'https://app.buffetech.com.br';
   }
 }
+
+export interface TotpRotationTokenClaims {
+  purpose: 'totp_rotation';
+  sub: string;
+  tv: number;
+  ph: string;
+  method: 'totp' | 'recovery';
+  iat: number;
+  exp: number;
+}
+
+const TOTP_ROTATION_DOMAIN = 'buffetech-totp-rotation-v1';
+
+async function importRotationHmacKey(jwtSecret: string, usages: KeyUsage[]): Promise<CryptoKey> {
+  return crypto.subtle.importKey(
+    'raw',
+    encoder.encode(`${TOTP_ROTATION_DOMAIN}:${jwtSecret.trim()}`),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    usages
+  );
+}
+
+/**
+ * Issues a short-lived (default 10 min) HMAC-SHA256 signed rotation token binding
+ * a verified Settings 2FA rotation start (`currentPassword` + current TOTP/recovery + reinforced confirmation)
+ * to the exact pending encrypted secret hash and `token_version`.
+ */
+export async function signTotpRotationToken(
+  params: {
+    userId: string;
+    tokenVersion: number;
+    pendingSecretEnc: string;
+    method: 'totp' | 'recovery';
+  },
+  jwtSecret: string,
+  ttlSeconds = 10 * 60
+): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  const ph = await sha256Hex(params.pendingSecretEnc);
+  const payload: TotpRotationTokenClaims = {
+    purpose: 'totp_rotation',
+    sub: params.userId,
+    tv: params.tokenVersion,
+    ph,
+    method: params.method,
+    iat: now,
+    exp: now + ttlSeconds,
+  };
+  const payloadB64 = bytesToBase64Url(encoder.encode(JSON.stringify(payload)));
+  const key = await importRotationHmacKey(jwtSecret, ['sign']);
+  const sigBuf = await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(sigBuf));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export async function verifyTotpRotationToken(
+  token: string,
+  jwtSecret: string
+): Promise<TotpRotationTokenClaims | null> {
+  if (typeof token !== 'string' || !token.includes('.')) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+
+  try {
+    const [payloadB64, sigB64] = parts;
+    const sigBytes = base64UrlToBytes(sigB64);
+    const key = await importRotationHmacKey(jwtSecret, ['verify']);
+    const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(payloadB64));
+    if (!valid) return null;
+
+    const claims = JSON.parse(decoder.decode(base64UrlToBytes(payloadB64))) as TotpRotationTokenClaims;
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      claims.purpose !== 'totp_rotation' ||
+      typeof claims.sub !== 'string' ||
+      !claims.sub ||
+      typeof claims.ph !== 'string' ||
+      !claims.ph ||
+      !Number.isInteger(claims.tv) ||
+      (claims.method !== 'totp' && claims.method !== 'recovery') ||
+      !Number.isFinite(claims.exp) ||
+      claims.exp <= now
+    ) {
+      return null;
+    }
+
+    return claims;
+  } catch {
+    return null;
+  }
+}

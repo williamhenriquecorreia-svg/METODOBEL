@@ -102,6 +102,8 @@ function getAuditActionMeta(action: string): {
       return { label: '2FA Ativado', tone: 'success' };
     case 'TOTP_RECONFIGURED':
       return { label: '2FA Reconfigurado', tone: 'warning' };
+    case 'TOTP_SETUP_DENIED_ALREADY_ENABLED':
+      return { label: 'Ativação 2FA Bloqueada', tone: 'danger' };
     case 'ADMIN_RESET_2FA':
       return { label: 'Reset de 2FA (Admin)', tone: 'warning' };
     case 'REGENERATE_TEMP_PASSWORD':
@@ -341,8 +343,22 @@ export function SoberaniaFundadorTab() {
         await storageService.emergencyLockAccount(account.id);
         showToast(`Conta ${account.email} bloqueada e tokens revogados`, { variant: 'warning' });
       } else if (type === 'RESET_2FA') {
-        await storageService.sovereigntySecurityAction(account.id, 'RESET_2FA');
-        showToast(`2FA de ${account.email} resetado e sessões revogadas`, { variant: 'warning' });
+        const result = await storageService.sovereigntySecurityAction(account.id, 'RESET_2FA');
+        if (result.provisionalPassword) {
+          setCopiedCreds(false);
+          setCredentialsModal({
+            title: '2FA Resetado — Novo Primeiro Acesso Obrigatório',
+            subtitle:
+              'O Google Authenticator anterior foi removido e todas as sessões foram revogadas. A conta exigirá esta senha temporária (72h), troca obrigatória de senha e nova ativação do Authenticator.',
+            email: account.email,
+            secretLabel: 'Nova senha temporária (72h, uso único)',
+            password: result.provisionalPassword,
+          });
+        }
+        showToast(
+          `2FA de ${account.email} resetado; novo primeiro acesso obrigatório emitido`,
+          { variant: 'warning' }
+        );
       } else if (type === 'EMERGENCY_RECOVER') {
         const result = await storageService.emergencyRecoverAccount(account.id);
         setCopiedCreds(false);

@@ -1132,16 +1132,18 @@ export const storageService = {
     newPassword: string,
     currentPassword?: string
   ): Promise<{
-    authStage: 'ONBOARDING' | 'AUTHENTICATED';
+    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
     pendingSteps?: PendingAuthSteps;
-    user: User;
+    user?: User;
   }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.changePassword(newPassword, currentPassword);
       return {
         authStage: res.authStage,
         pendingSteps: res.pendingSteps,
-        user: { ...res.user, role: normalizeUserRole(res.user.role, res.user.email) },
+        user: res.user
+          ? { ...res.user, role: normalizeUserRole(res.user.role, res.user.email) }
+          : undefined,
       };
     }
 
@@ -1160,6 +1162,8 @@ export const storageService = {
     if (sameAsOld) {
       throw new Error('A nova senha deve ser diferente da senha temporária ou atual.');
     }
+
+    const wasOnboarding = db.pendingAuthSession?.stage === 'ONBOARDING';
 
     cred.passwordHash = await hashLocalPassword(newPassword);
     cred.mustChangePassword = false;
@@ -1182,7 +1186,7 @@ export const storageService = {
       detail: 'Senha pessoal atualizada.',
     });
 
-    if (!cred.totpEnabled) {
+    if (!cred.totpEnabled || !cred.totpSecret) {
       db.pendingAuthSession = {
         userId: cred.id,
         stage: 'ONBOARDING',
@@ -1200,6 +1204,19 @@ export const storageService = {
       };
     }
 
+    if (wasOnboarding) {
+      db.pendingAuthSession = {
+        userId: cred.id,
+        stage: 'TOTP_CHALLENGE',
+        attempts: 0,
+        expiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
+      };
+      writeDatabase(db);
+      return {
+        authStage: 'TOTP_CHALLENGE',
+      };
+    }
+
     writeDatabase(db);
     return {
       authStage: 'AUTHENTICATED',
@@ -1207,12 +1224,9 @@ export const storageService = {
     };
   },
 
-  async setupTotp(payload?: {
-    currentPassword?: string;
-    currentTotpCode?: string;
-  }): Promise<TotpSetupPayload> {
+  async setupTotp(): Promise<TotpSetupPayload> {
     if (isCloudflareApiConfigured()) {
-      return apiClient.setupTotp(payload);
+      return apiClient.setupTotp();
     }
 
     await delay(50);
@@ -1220,26 +1234,29 @@ export const storageService = {
     const targetId = db.pendingAuthSession?.userId || db.sessionUserId;
     const cred = db.credentials.find((c) => c.id === targetId);
     if (!cred) throw new Error('Sessão não encontrada.');
-    if (cred.mustChangePassword) {
-      throw new Error('Conclua a criação da nova senha antes de ativar o Google Authenticator.');
+
+    if (cred.totpEnabled || Boolean(cred.totpSecret)) {
+      appendLocalAuditLog(db, {
+        actorUserId: cred.id,
+        actorEmail: cred.email,
+        actorRole: cred.role,
+        action: 'TOTP_SETUP_DENIED_ALREADY_ENABLED',
+        targetUserId: cred.id,
+        targetEmail: cred.email,
+        detail: 'Tentativa bloqueada de acessar ativação inicial com Google Authenticator já ativo.',
+      });
+      writeDatabase(db);
+      throw new Error('Acesso negado: esta conta já possui Google Authenticator ativo.');
     }
 
-    if (cred.totpEnabled) {
-      if (!payload?.currentPassword || !payload?.currentTotpCode) {
-        throw new Error('Informe sua senha atual e o código atual do Google Authenticator.');
-      }
-      const passOk = await verifyLocalPassword(payload.currentPassword, cred.passwordHash);
-      if (!passOk) throw new Error('Senha atual incorreta.');
-      if (!cred.totpSecret) throw new Error('Configuração TOTP ausente.');
-      const check = await verifyTotpCodeClient(cred.totpSecret, payload.currentTotpCode, 1);
-      if (
-        !check.valid ||
-        check.matchedStep === null ||
-        (cred.totpLastStep !== undefined && check.matchedStep <= cred.totpLastStep)
-      ) {
-        throw new Error('Código atual do Google Authenticator inválido ou já utilizado.');
-      }
-      cred.totpLastStep = check.matchedStep;
+    if (db.pendingAuthSession?.stage !== 'ONBOARDING') {
+      throw new Error(
+        'Acesso negado: a ativação inicial do Google Authenticator só é permitida no primeiro acesso.'
+      );
+    }
+
+    if (cred.mustChangePassword) {
+      throw new Error('Conclua a criação da nova senha antes de ativar o Google Authenticator.');
     }
 
     const secret = generateTotpSecretClient();
@@ -1275,7 +1292,23 @@ export const storageService = {
     const db = readDatabase();
     const targetId = db.pendingAuthSession?.userId || db.sessionUserId;
     const cred = db.credentials.find((c) => c.id === targetId);
-    if (!cred || !cred.totpPendingSecret) {
+    if (!cred) throw new Error('Sessão não encontrada.');
+
+    if (cred.totpEnabled || Boolean(cred.totpSecret)) {
+      appendLocalAuditLog(db, {
+        actorUserId: cred.id,
+        actorEmail: cred.email,
+        actorRole: cred.role,
+        action: 'TOTP_SETUP_DENIED_ALREADY_ENABLED',
+        targetUserId: cred.id,
+        targetEmail: cred.email,
+        detail: 'Tentativa bloqueada de confirmar ativação inicial com Google Authenticator já ativo.',
+      });
+      writeDatabase(db);
+      throw new Error('Acesso negado: esta conta já possui Google Authenticator ativo.');
+    }
+
+    if (db.pendingAuthSession?.stage !== 'ONBOARDING' || !cred.totpPendingSecret) {
       throw new Error('Gere o QR Code do autenticador antes de validar o código.');
     }
 
@@ -1320,6 +1353,138 @@ export const storageService = {
       targetUserId: cred.id,
       targetEmail: cred.email,
       detail: 'Google Authenticator (2FA) ativado e 10 códigos de recuperação gerados.',
+    });
+
+    writeDatabase(db);
+    return {
+      user: toPublicUser(cred),
+      recoveryCodes,
+    };
+  },
+
+  async startTotpRotation(payload: {
+    currentPassword: string;
+    currentTotpCode?: string;
+    currentRecoveryCode?: string;
+    confirmed: boolean;
+  }): Promise<{
+    rotationToken: string;
+    issuer: string;
+    account: string;
+    manualSecret: string;
+    otpauthUri: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.startTotpRotation(payload);
+    }
+
+    await delay(50);
+    if (!payload.confirmed) {
+      throw new Error(
+        'Confirme que está ciente de que a troca encerrará todas as outras sessões e substituirá os códigos de recuperação.'
+      );
+    }
+    const db = readDatabase();
+    const cred = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!cred || !cred.totpEnabled || !cred.totpSecret) {
+      throw new Error('Autenticação em dois fatores não está ativa.');
+    }
+
+    const passOk = await verifyLocalPassword(payload.currentPassword, cred.passwordHash);
+    if (!passOk) throw new Error('Senha atual incorreta.');
+
+    if (payload.currentRecoveryCode) {
+      const normalized = normalizeRecoveryCodeClient(payload.currentRecoveryCode);
+      const hash = await sha256HexClient(normalized);
+      if (!(cred.recoveryCodeHashes || []).includes(hash)) {
+        throw new Error('Código de recuperação inválido ou já utilizado.');
+      }
+    } else if (payload.currentTotpCode) {
+      const check = await verifyTotpCodeClient(cred.totpSecret, payload.currentTotpCode, 1);
+      if (
+        !check.valid ||
+        check.matchedStep === null ||
+        (cred.totpLastStep !== undefined && check.matchedStep <= cred.totpLastStep)
+      ) {
+        throw new Error('Código atual do Google Authenticator inválido ou já utilizado.');
+      }
+      cred.totpLastStep = check.matchedStep;
+    } else {
+      throw new Error('Informe o código atual do Google Authenticator ou um código de recuperação.');
+    }
+
+    const secret = generateTotpSecretClient();
+    cred.totpPendingSecret = secret;
+    writeDatabase(db);
+
+    return {
+      rotationToken: `local-rot-${await sha256HexClient(`${cred.id}:${secret}`)}`,
+      issuer: 'BuffeTech',
+      account: cred.email,
+      manualSecret: secret,
+      otpauthUri: buildOtpAuthUriClient(cred.email, secret, 'BuffeTech'),
+    };
+  },
+
+  async confirmTotpRotation(
+    rotationToken: string,
+    code: string
+  ): Promise<{
+    user: User;
+    recoveryCodes: string[];
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.confirmTotpRotation(rotationToken, code);
+      const normalized: User = {
+        ...res.user,
+        role: normalizeUserRole(res.user.role, res.user.email),
+      };
+      syncCloudflareSubscriptionCache(normalized, res.subscription);
+      return {
+        user: normalized,
+        recoveryCodes: res.recoveryCodes || [],
+      };
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const cred = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!cred || !cred.totpEnabled || !cred.totpPendingSecret) {
+      throw new Error('Inicie a troca do autenticador novamente em Configurações.');
+    }
+    const expectedToken = `local-rot-${await sha256HexClient(`${cred.id}:${cred.totpPendingSecret}`)}`;
+    if (rotationToken !== expectedToken) {
+      throw new Error('Autorização de troca inválida ou expirada.');
+    }
+
+    const check = await verifyTotpCodeClient(cred.totpPendingSecret, code, 1);
+    if (!check.valid || check.matchedStep === null) {
+      throw new Error(
+        'Código incorreto ou expirado. Confira o novo Google Authenticator e digite os 6 dígitos atuais.'
+      );
+    }
+
+    const recoveryCodes = generateRecoveryCodesClient(10);
+    const recoveryHashes = await Promise.all(
+      recoveryCodes.map((rc) => sha256HexClient(normalizeRecoveryCodeClient(rc)))
+    );
+
+    cred.totpSecret = cred.totpPendingSecret;
+    cred.totpPendingSecret = undefined;
+    cred.totpEnabled = true;
+    cred.totpLastStep = check.matchedStep;
+    cred.recoveryCodeHashes = recoveryHashes;
+    cred.tokenVersion = (cred.tokenVersion || 1) + 1;
+    cred.updatedAt = new Date().toISOString();
+
+    appendLocalAuditLog(db, {
+      actorUserId: cred.id,
+      actorEmail: cred.email,
+      actorRole: cred.role,
+      action: 'TOTP_RECONFIGURED',
+      targetUserId: cred.id,
+      targetEmail: cred.email,
+      detail: `Google Authenticator trocado em Configurações; outras sessões revogadas (v${cred.tokenVersion}) e 10 novos códigos emitidos.`,
     });
 
     writeDatabase(db);
@@ -2628,11 +2793,22 @@ export const storageService = {
 
     const nowIso = new Date().toISOString();
     if (securityAction === 'RESET_2FA') {
+      const provisionalPassword = generateSecureProvisionalPassword();
+      const tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+      target.passwordHash = await hashLocalPassword(provisionalPassword);
+      target.mustChangePassword = true;
+      target.tempPasswordUsed = false;
+      target.tempPasswordExpiresAt = tempPasswordExpiresAt;
+      target.failedLoginAttempts = 0;
+      target.loginLockedUntil = undefined;
       target.totpEnabled = false;
       target.totpSecret = undefined;
       target.totpPendingSecret = undefined;
       target.totpLastStep = undefined;
       target.recoveryCodeHashes = [];
+      if (target.subscriptionStatus !== 'SUSPENSA') {
+        target.subscriptionStatus = 'PENDENTE_PRIMEIRO_ACESSO';
+      }
       target.tokenVersion = (target.tokenVersion || 1) + 1;
       target.updatedAt = nowIso;
       appendLocalAuditLog(db, {
@@ -2642,10 +2818,10 @@ export const storageService = {
         action: 'ADMIN_RESET_2FA',
         targetUserId: target.id,
         targetEmail: target.email,
-        detail: `2FA resetado e sessões revogadas (v${target.tokenVersion}).`,
+        detail: `2FA resetado com obrigação de novo primeiro acesso completo (senha temporária 72h + troca obrigatória + nova ativação 2FA). Sessões revogadas (v${target.tokenVersion}).`,
       });
       writeDatabase(db);
-      return {};
+      return { provisionalPassword, tempPasswordExpiresAt };
     }
 
     if (securityAction === 'REGENERATE_TEMP_PASSWORD') {

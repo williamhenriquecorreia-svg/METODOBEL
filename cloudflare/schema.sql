@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS users (
   totp_secret_enc TEXT,
   totp_pending_enc TEXT,
   totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+  totp_activated_at TEXT,
   totp_last_step INTEGER,
   failed_login_attempts INTEGER NOT NULL DEFAULT 0,
   login_locked_until TEXT,

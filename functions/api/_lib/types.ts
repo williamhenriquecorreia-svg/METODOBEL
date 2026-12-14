@@ -10,9 +10,15 @@ export interface D1PreparedStatement {
   run(): Promise<{ success: boolean; meta: { changes?: number; last_row_id?: number } }>;
 }
 
+export interface D1BatchResult<T = Record<string, unknown>> {
+  results?: T[];
+  success: boolean;
+  meta?: { changes?: number; last_row_id?: number; rows_written?: number };
+}
+
 export interface D1Database {
   prepare(query: string): D1PreparedStatement;
-  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<T[]>;
+  batch<T = D1BatchResult>(statements: D1PreparedStatement[]): Promise<T[]>;
 }
 
 export interface R2Object {

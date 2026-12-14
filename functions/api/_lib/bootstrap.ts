@@ -84,6 +84,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     totp_secret_enc TEXT,
     totp_pending_enc TEXT,
     totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+    totp_activated_at TEXT,
     totp_last_step INTEGER,
     failed_login_attempts INTEGER NOT NULL DEFAULT 0,
     login_locked_until TEXT,
@@ -491,6 +492,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
       const hasTotpSecret = userCols.has('totp_secret_enc');
       const hasTotpPending = userCols.has('totp_pending_enc');
       const hasTotpEnabled = userCols.has('totp_enabled');
+      const hasTotpActivatedAt = userCols.has('totp_activated_at');
       const hasTotpLastStep = userCols.has('totp_last_step');
       const hasFailedAttempts = userCols.has('failed_login_attempts');
       const hasLockedUntil = userCols.has('login_locked_until');
@@ -516,6 +518,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
           totp_secret_enc TEXT,
           totp_pending_enc TEXT,
           totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
+          totp_activated_at TEXT,
           totp_last_step INTEGER,
           failed_login_attempts INTEGER NOT NULL DEFAULT 0,
           login_locked_until TEXT,
@@ -532,7 +535,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
              id, tenant_id, name, email, password_hash, role, phone,
              company_name, company_type, city_state,
              must_change_password, temp_password_expires_at, temp_password_used, is_test,
-             totp_secret_enc, totp_pending_enc, totp_enabled, totp_last_step,
+             totp_secret_enc, totp_pending_enc, totp_enabled, totp_activated_at, totp_last_step,
              failed_login_attempts, login_locked_until, last_reset_email_sent_at,
              active_modules_json, subscription_status, plan_name,
              token_version, created_at, updated_at
@@ -560,6 +563,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
              ${hasTotpSecret ? 'totp_secret_enc' : 'NULL'},
              ${hasTotpPending ? 'totp_pending_enc' : 'NULL'},
              ${hasTotpEnabled ? 'COALESCE(totp_enabled, 0)' : '0'},
+             ${hasTotpActivatedAt ? 'totp_activated_at' : 'NULL'},
              ${hasTotpLastStep ? 'totp_last_step' : 'NULL'},
              ${hasFailedAttempts ? 'COALESCE(failed_login_attempts, 0)' : '0'},
              ${hasLockedUntil ? 'login_locked_until' : 'NULL'},
@@ -605,6 +609,7 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
       ['totp_secret_enc', 'TEXT'],
       ['totp_pending_enc', 'TEXT'],
       ['totp_enabled', 'INTEGER NOT NULL DEFAULT 0'],
+      ['totp_activated_at', 'TEXT'],
       ['totp_last_step', 'INTEGER'],
       ['failed_login_attempts', 'INTEGER NOT NULL DEFAULT 0'],
       ['login_locked_until', 'TEXT'],

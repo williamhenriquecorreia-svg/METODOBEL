@@ -3,6 +3,7 @@ import type {
   AuthStage,
   PendingAuthSteps,
   RobotProofSubmission,
+  TotpRotationStartPayload,
   TotpSetupPayload,
   User,
 } from '../types';
@@ -27,13 +28,17 @@ interface AuthContextValue {
   }>;
   completeFirstAccessPassword: (newPassword: string) => Promise<void>;
   updateAccountPassword: (currentPassword: string, newPassword: string) => Promise<void>;
-  setupTotp: (payload?: {
-    currentPassword?: string;
+  setupTotp: () => Promise<TotpSetupPayload>;
+  activateTotp: (code: string) => Promise<{ user: User; recoveryCodes: string[] }>;
+  startTotpRotation: (payload: {
+    currentPassword: string;
     currentTotpCode?: string;
-  }) => Promise<TotpSetupPayload>;
-  activateTotp: (
-    code: string,
-    options?: { stayAuthenticated?: boolean }
+    currentRecoveryCode?: string;
+    confirmed: boolean;
+  }) => Promise<TotpRotationStartPayload>;
+  confirmTotpRotation: (
+    rotationToken: string,
+    code: string
   ) => Promise<{ user: User; recoveryCodes: string[] }>;
   acknowledgeRecoveryCodes: () => void;
   verifyTotp: (payload: { code?: string; recoveryCode?: string }) => Promise<User>;
@@ -107,19 +112,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (newPassword: string) => {
       if (!user) return;
       const result = await storageService.updatePassword(user.id, newPassword);
-      setUser(result.user);
+      if (result.user) {
+        setUser(result.user);
+      }
       setPendingSteps(
         result.pendingSteps || {
           mustChangePassword: false,
-          mustSetupTotp: result.user.totpEnabled === false,
+          mustSetupTotp: result.user ? result.user.totpEnabled === false : false,
         }
       );
       setAuthStage(result.authStage);
       showToast('Nova senha definida com sucesso', {
         description:
-          result.authStage === 'ONBOARDING'
-            ? 'Agora ative o Google Authenticator para concluir seu primeiro acesso.'
-            : 'Seu acesso agora está protegido com sua senha pessoal.',
+          result.authStage === 'TOTP_CHALLENGE'
+            ? 'Informe agora o código de 6 dígitos do seu Google Authenticator já ativo.'
+            : result.authStage === 'ONBOARDING'
+              ? 'Agora ative o Google Authenticator para concluir seu primeiro acesso.'
+              : 'Seu acesso agora está protegido com sua senha pessoal.',
         variant: 'success',
       });
     },
@@ -130,7 +139,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async (currentPassword: string, newPassword: string) => {
       if (!user) return;
       const result = await storageService.updatePassword(user.id, newPassword, currentPassword);
-      setUser(result.user);
+      if (result.user) {
+        setUser(result.user);
+      }
       showToast('Senha atualizada com sucesso', {
         description: 'Suas próximas autenticações exigirão a nova senha.',
         variant: 'success',
@@ -139,35 +150,51 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     [user, showToast]
   );
 
-  const setupTotp = useCallback(
-    async (payload?: { currentPassword?: string; currentTotpCode?: string }) => {
-      return storageService.setupTotp(payload);
-    },
-    []
-  );
+  const setupTotp = useCallback(async () => {
+    return storageService.setupTotp();
+  }, []);
 
   const activateTotp = useCallback(
-    async (code: string, options?: { stayAuthenticated?: boolean }) => {
+    async (code: string) => {
       const result = await storageService.activateTotp(code);
       setUser(result.user);
       setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
       setRecoveryWarning(null);
+      setPendingRecoveryCodes(result.recoveryCodes);
+      setAuthStage('RECOVERY_CODES');
+      showToast('Google Authenticator ativado', {
+        description: 'Salve seus 10 códigos de recuperação antes de continuar.',
+        variant: 'success',
+      });
+      return result;
+    },
+    [showToast]
+  );
 
-      if (options?.stayAuthenticated) {
-        setAuthStage('AUTHENTICATED');
-        setPendingRecoveryCodes([]);
-        showToast('Google Authenticator reconfigurado', {
-          description: 'Novos códigos de recuperação foram gerados.',
-          variant: 'success',
-        });
-      } else {
-        setPendingRecoveryCodes(result.recoveryCodes);
-        setAuthStage('RECOVERY_CODES');
-        showToast('Google Authenticator ativado', {
-          description: 'Salve seus 10 códigos de recuperação antes de continuar.',
-          variant: 'success',
-        });
-      }
+  const startTotpRotation = useCallback(
+    async (payload: {
+      currentPassword: string;
+      currentTotpCode?: string;
+      currentRecoveryCode?: string;
+      confirmed: boolean;
+    }) => {
+      return storageService.startTotpRotation(payload);
+    },
+    []
+  );
+
+  const confirmTotpRotation = useCallback(
+    async (rotationToken: string, code: string) => {
+      const result = await storageService.confirmTotpRotation(rotationToken, code);
+      setUser(result.user);
+      setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
+      setRecoveryWarning(null);
+      setAuthStage('AUTHENTICATED');
+      setPendingRecoveryCodes([]);
+      showToast('Google Authenticator trocado com sucesso', {
+        description: 'Outras sessões foram encerradas e 10 novos códigos de recuperação foram gerados.',
+        variant: 'success',
+      });
       return result;
     },
     [showToast]
@@ -245,6 +272,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         updateAccountPassword,
         setupTotp,
         activateTotp,
+        startTotpRotation,
+        confirmTotpRotation,
         acknowledgeRecoveryCodes,
         verifyTotp,
         regenerateRecoveryCodes,

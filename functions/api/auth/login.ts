@@ -2,6 +2,7 @@ import {
   buildPublicUserDto,
   buildSubscriptionDto,
   DUMMY_PBKDF2_HASH,
+  hasActiveTotp,
   USER_AUTH_SELECT_COLUMNS,
   type AuthUserRow,
 } from '../_lib/auth-helpers';
@@ -78,18 +79,44 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     );
   }
 
-  if (
-    auth.claims.scope === 'onboarding' ||
-    Number(user.must_change_password) === 1 ||
-    Number(user.totp_enabled) !== 1
-  ) {
+  const mustChangePassword = Number(user.must_change_password) === 1;
+  const totpActive = hasActiveTotp(user);
+  const mustSetupTotp = !totpActive;
+
+  if (auth.claims.scope === 'onboarding') {
+    if (!mustChangePassword && totpActive) {
+      return errorJsonResponse(
+        'O Google Authenticator já está ativo nesta conta. Faça login novamente e informe o código de 6 dígitos.',
+        'TOTP_CHALLENGE_REQUIRED',
+        403,
+        request,
+        env
+      );
+    }
     return jsonResponse(
       {
         ok: true,
         authStage: 'ONBOARDING',
         pendingSteps: {
-          mustChangePassword: Boolean(user.must_change_password),
-          mustSetupTotp: Number(user.totp_enabled) !== 1,
+          mustChangePassword,
+          mustSetupTotp,
+        },
+        user: buildPublicUserDto(user, true),
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (mustChangePassword || mustSetupTotp) {
+    return jsonResponse(
+      {
+        ok: true,
+        authStage: 'ONBOARDING',
+        pendingSteps: {
+          mustChangePassword,
+          mustSetupTotp,
         },
         user: buildPublicUserDto(user, true),
       },
@@ -417,9 +444,12 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const appRole = normalizeUserRole(user.role, user.email);
   const mustChangePassword = Number(user.must_change_password) === 1;
-  const mustSetupTotp = Number(user.totp_enabled) !== 1;
+  const totpActive = hasActiveTotp(user);
+  const mustSetupTotp = !totpActive;
 
   // Step 2: Mandatory first-access / 2FA activation restricted session (15 minutes, NO tenant_id)
+  // Server-authoritative from D1: an account with active TOTP (totp_enabled = 1 AND totp_secret_enc present)
+  // NEVER enters TOTP setup on login; if password is already changed it ALWAYS falls through to TOTP_CHALLENGE.
   if (mustChangePassword || mustSetupTotp) {
     const onboardingToken = await signJwt(
       {

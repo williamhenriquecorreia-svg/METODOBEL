@@ -29,6 +29,8 @@ import { onRequestPost as changePasswordPost } from '../functions/api/auth/chang
 import { onRequestPost as totpSetupPost } from '../functions/api/auth/totp-setup';
 import { onRequestPost as totpActivatePost } from '../functions/api/auth/totp-activate';
 import { onRequestPost as totpVerifyPost } from '../functions/api/auth/totp-verify';
+import { onRequestPost as totpRotateStartPost } from '../functions/api/auth/totp-rotate-start';
+import { onRequestPost as totpRotateConfirmPost } from '../functions/api/auth/totp-rotate-confirm';
 import { onRequestPost as forgotPasswordPost } from '../functions/api/auth/forgot-password';
 import { onRequestPost as resetPasswordPost } from '../functions/api/auth/reset-password';
 import {
@@ -36,7 +38,10 @@ import {
   onRequestPost as adminUsersPost,
   onRequestPatch as adminUsersPatch,
 } from '../functions/api/admin/users';
-import { onRequestGet as sovereigntyGet } from '../functions/api/admin/sovereignty';
+import {
+  onRequestGet as sovereigntyGet,
+  onRequestPost as sovereigntyPost,
+} from '../functions/api/admin/sovereignty';
 import { onRequestGet as configDiagnosticsGet } from '../functions/api/admin/config-diagnostics';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
 
@@ -913,7 +918,7 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
     assert.equal(postResetLogin.status, 200);
     assert.equal(postResetLogin.data.authStage, 'TOTP_CHALLENGE');
 
-    // Admin resets client's 2FA (lost phone) -> clears secret + recovery codes + invalidates tokens
+    // Admin resets client's 2FA (lost phone) -> clears secret + recovery codes + invalidates tokens + forces full new first access
     const reset2faRes = await harness.call(
       adminUsersPatch,
       'https://app.buffetech.com.br/api/admin/users',
@@ -924,8 +929,11 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
       }
     );
     assert.equal(reset2faRes.status, 200);
+    const resetProvisionalPass = String(reset2faRes.data.provisionalPassword || '');
+    assert.ok(resetProvisionalPass.length >= 12);
 
-    const nextClientLogin = await harness.call(
+    // Old password must no longer work after RESET_2FA
+    const oldPassAfterReset = await harness.call(
       loginPost,
       'https://app.buffetech.com.br/api/auth/login',
       {
@@ -936,10 +944,23 @@ test('Section 7.6 + 7.8 + 7.9: 3-fail lockout + reset email cooldown + password 
         },
       }
     );
+    assert.equal(oldPassAfterReset.status, 401);
+
+    const nextClientLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'juliana@buffetjuliana.com.br',
+          password: resetProvisionalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
     assert.equal(nextClientLogin.status, 200);
     assert.equal(nextClientLogin.data.authStage, 'ONBOARDING');
     assert.deepEqual(nextClientLogin.data.pendingSteps, {
-      mustChangePassword: false,
+      mustChangePassword: true,
       mustSetupTotp: true,
     });
 
@@ -1897,3 +1918,682 @@ test('Founder-only config diagnostics: 401 unauthenticated, 403 + audit log for 
     harness.restore();
   }
 });
+
+test('2FA security regression: cross-device/incognito login always hits TOTP_CHALLENGE, direct setup/activate on active account returns HTTP 403 + audit log without altering secret', async () => {
+  const harness = createTestHarness();
+  try {
+    // 1. Brand new account first access -> temp password -> new password -> QR setup -> atomic activation
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+
+    const createRes = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: founderAuth.token,
+        body: {
+          name: 'Camila Buffet Seguro',
+          email: 'camila@buffetseguro.com.br',
+          companyName: 'Buffet Seguro Ltda',
+        },
+      }
+    );
+    assert.equal(createRes.status, 201);
+    const clientId = String((createRes.data.user as { id: string }).id);
+    const tempPass = String(createRes.data.provisionalPassword);
+    const personalPass = 'EstrelaForte#2026!';
+
+    const login1 = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        ip: '198.51.100.11',
+        userAgent: 'DeviceA-Chrome/130',
+        body: {
+          email: 'camila@buffetseguro.com.br',
+          password: tempPass,
+          robotProof: await harness.solveRobot('login', {
+            ip: '198.51.100.11',
+            userAgent: 'DeviceA-Chrome/130',
+          }),
+        },
+      }
+    );
+    assert.equal(login1.status, 200);
+    assert.equal(login1.data.authStage, 'ONBOARDING');
+    assert.deepEqual(login1.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+
+    const changePassRes = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      {
+        token: String(login1.data.token),
+        body: { newPassword: personalPass },
+      }
+    );
+    assert.equal(changePassRes.status, 200);
+    assert.equal(changePassRes.data.authStage, 'ONBOARDING');
+    assert.deepEqual(changePassRes.data.pendingSteps, {
+      mustChangePassword: false,
+      mustSetupTotp: true,
+    });
+
+    const setupRes = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      {
+        token: String(changePassRes.data.token),
+        body: {},
+      }
+    );
+    assert.equal(setupRes.status, 200);
+    const originalSecret = String(setupRes.data.manualSecret);
+
+    const stepNow = Math.floor(Date.now() / 1000 / 30);
+    const code1 = await generateTotpAtStep(originalSecret, stepNow - 1);
+    const activateRes = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: String(changePassRes.data.token),
+        body: { code: code1 },
+      }
+    );
+    assert.equal(activateRes.status, 200);
+    assert.equal(activateRes.data.authStage, 'AUTHENTICATED');
+    const fullJwtDeviceA = String(activateRes.data.token);
+    const initialRecoveryCodes = activateRes.data.recoveryCodes as string[];
+    assert.equal(initialRecoveryCodes.length, 10);
+
+    // Verify atomic D1 persistence: encrypted secret, totp_enabled=1, totp_activated_at, totp_pending_enc=NULL, 10 hashed recovery codes
+    const dbAfterActivate = await harness.db
+      .prepare(
+        `SELECT totp_secret_enc, totp_pending_enc, totp_enabled, totp_activated_at
+         FROM users WHERE id = ?`
+      )
+      .bind(clientId)
+      .first<{
+        totp_secret_enc: string | null;
+        totp_pending_enc: string | null;
+        totp_enabled: number;
+        totp_activated_at: string | null;
+      }>();
+    assert.ok(dbAfterActivate);
+    assert.equal(Number(dbAfterActivate.totp_enabled), 1);
+    assert.ok(
+      typeof dbAfterActivate.totp_secret_enc === 'string' &&
+        dbAfterActivate.totp_secret_enc.length > 20 &&
+        !dbAfterActivate.totp_secret_enc.includes(originalSecret)
+    );
+    assert.equal(dbAfterActivate.totp_pending_enc, null);
+    assert.ok(
+      typeof dbAfterActivate.totp_activated_at === 'string' &&
+        Number.isFinite(Date.parse(dbAfterActivate.totp_activated_at))
+    );
+    const rcCount = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM recovery_codes WHERE user_id = ?`)
+      .bind(clientId)
+      .first<{ cnt: number }>();
+    assert.equal(Number(rcCount?.cnt ?? 0), 10);
+
+    // 2. Login on ANOTHER device / incognito / cleared browser / alternate Pages domain -> ALWAYS TOTP_CHALLENGE, NEVER ONBOARDING/QR
+    const loginDeviceB = await harness.call(
+      loginPost,
+      'https://buffetech.pages.dev/api/auth/login',
+      {
+        ip: '203.0.113.88',
+        userAgent: 'DeviceB-Incognito-Safari/18',
+        body: {
+          email: 'camila@buffetseguro.com.br',
+          password: personalPass,
+          robotProof: await harness.solveRobot('login', {
+            ip: '203.0.113.88',
+            userAgent: 'DeviceB-Incognito-Safari/18',
+          }),
+        },
+      }
+    );
+    assert.equal(loginDeviceB.status, 200);
+    assert.equal(loginDeviceB.data.authStage, 'TOTP_CHALLENGE');
+    assert.equal('pendingSteps' in loginDeviceB.data, false);
+    assert.equal('otpauthUri' in loginDeviceB.data, false);
+    const challengeTokenDeviceB = String(loginDeviceB.data.token);
+
+    // 3. Attacker with valid login+password (holding totp_challenge OR full token) calls /api/auth/totp-setup & /api/auth/totp-activate directly -> HTTP 403, ZERO secret generated/overwritten
+    const directSetupFromChallenge = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      {
+        token: challengeTokenDeviceB,
+        body: {},
+      }
+    );
+    assert.equal(directSetupFromChallenge.status, 403);
+    assert.equal(directSetupFromChallenge.data.code, 'TOTP_ALREADY_ENABLED');
+    assert.equal('manualSecret' in directSetupFromChallenge.data, false);
+    assert.equal('otpauthUri' in directSetupFromChallenge.data, false);
+
+    const directSetupFromFull = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      {
+        token: fullJwtDeviceA,
+        body: {},
+      }
+    );
+    assert.equal(directSetupFromFull.status, 403);
+    assert.equal(directSetupFromFull.data.code, 'TOTP_ALREADY_ENABLED');
+
+    const directActivateFromChallenge = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: challengeTokenDeviceB,
+        body: { code: '123456' },
+      }
+    );
+    assert.equal(directActivateFromChallenge.status, 403);
+    assert.equal(directActivateFromChallenge.data.code, 'TOTP_ALREADY_ENABLED');
+
+    // Confirm D1 secret & pending state were NOT touched at all
+    const dbAfterAttacks = await harness.db
+      .prepare(`SELECT totp_secret_enc, totp_pending_enc, totp_enabled FROM users WHERE id = ?`)
+      .bind(clientId)
+      .first<{
+        totp_secret_enc: string | null;
+        totp_pending_enc: string | null;
+        totp_enabled: number;
+      }>();
+    assert.equal(dbAfterAttacks?.totp_secret_enc, dbAfterActivate.totp_secret_enc);
+    assert.equal(dbAfterAttacks?.totp_pending_enc, null);
+    assert.equal(Number(dbAfterAttacks?.totp_enabled), 1);
+
+    // Verify audit logs recorded every blocked attempt (who, when, role, ZERO secret leakage)
+    const deniedAuditLogs = await harness.db
+      .prepare(
+        `SELECT actor_email, actor_role, action, detail, created_at
+         FROM admin_audit_logs
+         WHERE action = 'TOTP_SETUP_DENIED_ALREADY_ENABLED' AND actor_email = ?`
+      )
+      .bind('camila@buffetseguro.com.br')
+      .all<{
+        actor_email: string;
+        actor_role: string;
+        action: string;
+        detail: string;
+        created_at: string;
+      }>();
+    assert.equal(deniedAuditLogs.results.length, 3);
+    for (const entry of deniedAuditLogs.results) {
+      assert.equal(entry.actor_role, 'client');
+      assert.ok(entry.created_at.length > 0);
+      assert.equal(entry.detail.includes(originalSecret), false);
+      assert.equal(entry.detail.includes(dbAfterActivate.totp_secret_enc || 'x'), false);
+    }
+
+    // 4. Original owner's Google Authenticator code STILL works cleanly on Device B challenge
+    const validCode2 = await generateTotpAtStep(originalSecret, stepNow);
+    const verifyDeviceB = await harness.call(
+      totpVerifyPost,
+      'https://buffetech.pages.dev/api/auth/totp-verify',
+      {
+        token: challengeTokenDeviceB,
+        body: { code: validCode2 },
+      }
+    );
+    assert.equal(verifyDeviceB.status, 200);
+    assert.equal(verifyDeviceB.data.authStage, 'AUTHENTICATED');
+  } finally {
+    harness.restore();
+  }
+});
+
+test('2FA Settings-only rotation: requires full session + current password + current TOTP or recovery code + reinforced confirmation, revokes other sessions and replaces recovery codes', async () => {
+  const harness = createTestHarness();
+  try {
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+
+    const createRes = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: founderAuth.token,
+        body: {
+          name: 'Marcos Rotacao',
+          email: 'marcos@buffetrotacao.com.br',
+          companyName: 'Buffet Rotacao',
+        },
+      }
+    );
+    assert.equal(createRes.status, 201);
+    const userId = String((createRes.data.user as { id: string }).id);
+    const tempPass = String(createRes.data.provisionalPassword);
+    const userPass = 'JardimSeguro#2026!';
+
+    // Complete first access
+    const l1 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'marcos@buffetrotacao.com.br',
+        password: tempPass,
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    const cp = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      { token: String(l1.data.token), body: { newPassword: userPass } }
+    );
+    const s1 = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      { token: String(cp.data.token), body: {} }
+    );
+    const secret1 = String(s1.data.manualSecret);
+    const stepNow = Math.floor(Date.now() / 1000 / 30);
+    const a1 = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: String(cp.data.token),
+        body: { code: await generateTotpAtStep(secret1, stepNow - 1) },
+      }
+    );
+    assert.equal(a1.status, 200);
+    const sessionA = String(a1.data.token);
+    const oldRecoveryCodes = a1.data.recoveryCodes as string[];
+
+    // Open a 2nd session on another device (session B)
+    const l2 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      ip: '198.51.100.77',
+      body: {
+        email: 'marcos@buffetrotacao.com.br',
+        password: userPass,
+        robotProof: await harness.solveRobot('login', { ip: '198.51.100.77' }),
+      },
+    });
+    assert.equal(l2.data.authStage, 'TOTP_CHALLENGE');
+    const challengeToken = String(l2.data.token);
+
+    // Rotation endpoint MUST reject non-full scope (`totp_challenge`)
+    const rotateWithChallenge = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: challengeToken,
+        body: {
+          currentPassword: userPass,
+          currentTotpCode: await generateTotpAtStep(secret1, stepNow),
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(rotateWithChallenge.status, 403);
+
+    // Complete session B via TOTP
+    const v2 = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: challengeToken,
+        body: { code: await generateTotpAtStep(secret1, stepNow) },
+      }
+    );
+    assert.equal(v2.status, 200);
+    const sessionB = String(v2.data.token);
+
+    const beforeRotateRow = await harness.db
+      .prepare(`SELECT totp_secret_enc, totp_pending_enc FROM users WHERE id = ?`)
+      .bind(userId)
+      .first<{ totp_secret_enc: string; totp_pending_enc: string | null }>();
+
+    // Missing reinforced confirmation -> 400
+    const noConfirm = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: sessionA,
+        body: {
+          currentPassword: userPass,
+          currentTotpCode: await generateTotpAtStep(secret1, stepNow + 1),
+          confirmed: false,
+        },
+      }
+    );
+    assert.equal(noConfirm.status, 400);
+
+    // Wrong current password -> 401
+    const wrongPass = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: sessionA,
+        body: {
+          currentPassword: 'WrongPassword#2026!',
+          currentTotpCode: await generateTotpAtStep(secret1, stepNow + 1),
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(wrongPass.status, 401);
+
+    // Wrong current TOTP -> 401
+    const wrongTotp = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: sessionA,
+        body: {
+          currentPassword: userPass,
+          currentTotpCode: '000000',
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(wrongTotp.status, 401);
+
+    // Confirm secret and pending secret were untouched after failed attempts
+    const afterFailedRow = await harness.db
+      .prepare(`SELECT totp_secret_enc, totp_pending_enc FROM users WHERE id = ?`)
+      .bind(userId)
+      .first<{ totp_secret_enc: string; totp_pending_enc: string | null }>();
+    assert.equal(afterFailedRow?.totp_secret_enc, beforeRotateRow?.totp_secret_enc);
+    assert.equal(afterFailedRow?.totp_pending_enc, null);
+
+    // Valid rotation #1 using currentPassword + currentTotpCode + confirmed: true
+    const rotStart1 = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: sessionA,
+        body: {
+          currentPassword: userPass,
+          currentTotpCode: await generateTotpAtStep(secret1, stepNow + 1),
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(rotStart1.status, 200);
+    const rotationToken1 = String(rotStart1.data.rotationToken);
+    const secret2 = String(rotStart1.data.manualSecret);
+    assert.notEqual(secret2, secret1);
+
+    // Confirm rotation with 6-digit code from NEW Authenticator
+    const rotConfirm1 = await harness.call(
+      totpRotateConfirmPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-confirm',
+      {
+        token: sessionA,
+        body: {
+          rotationToken: rotationToken1,
+          code: await generateTotpAtStep(secret2, stepNow - 1),
+        },
+      }
+    );
+    assert.equal(rotConfirm1.status, 200);
+    assert.equal(rotConfirm1.data.authStage, 'AUTHENTICATED');
+    const rotatedSessionA = String(rotConfirm1.data.token);
+    const newRecoveryCodes = rotConfirm1.data.recoveryCodes as string[];
+    assert.equal(newRecoveryCodes.length, 10);
+
+    // Other device session B MUST immediately be revoked (401 SESSION_REVOKED)
+    const staleSessionB = await harness.call(
+      loginGet,
+      'https://app.buffetech.com.br/api/auth/login',
+      { method: 'GET', token: sessionB }
+    );
+    assert.equal(staleSessionB.status, 401);
+    assert.equal(staleSessionB.data.code, 'SESSION_REVOKED');
+
+    // Old recovery code MUST fail on login now, while NEW recovery code or NEW Authenticator works
+    const l3 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      ip: '198.51.100.88',
+      body: {
+        email: 'marcos@buffetrotacao.com.br',
+        password: userPass,
+        robotProof: await harness.solveRobot('login', { ip: '198.51.100.88' }),
+      },
+    });
+    assert.equal(l3.data.authStage, 'TOTP_CHALLENGE');
+
+    const oldRcAttempt = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(l3.data.token),
+        body: { recoveryCode: oldRecoveryCodes[0] },
+      }
+    );
+    assert.equal(oldRcAttempt.status, 401);
+
+    const newTotpAttempt = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(l3.data.token),
+        body: { code: await generateTotpAtStep(secret2, stepNow) },
+      }
+    );
+    assert.equal(newTotpAttempt.status, 200);
+
+    // Valid rotation #2 using currentPassword + single-use currentRecoveryCode + confirmed: true
+    const rotStart2 = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: rotatedSessionA,
+        body: {
+          currentPassword: userPass,
+          currentRecoveryCode: newRecoveryCodes[0],
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(rotStart2.status, 200);
+    const secret3 = String(rotStart2.data.manualSecret);
+    const rotConfirm2 = await harness.call(
+      totpRotateConfirmPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-confirm',
+      {
+        token: rotatedSessionA,
+        body: {
+          rotationToken: String(rotStart2.data.rotationToken),
+          code: await generateTotpAtStep(secret3, stepNow),
+        },
+      }
+    );
+    assert.equal(rotConfirm2.status, 200);
+
+    // Verify audit logs recorded both TOTP_RECONFIGURED events
+    const reconfigLogs = await harness.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'TOTP_RECONFIGURED' AND actor_email = ?`
+      )
+      .bind('marcos@buffetrotacao.com.br')
+      .first<{ cnt: number }>();
+    assert.equal(Number(reconfigLogs?.cnt ?? 0), 2);
+  } finally {
+    harness.restore();
+  }
+});
+
+test('Admin 2FA reset forces full new first access for regular users and blocks master_admin from altering Founder 2FA (HTTP 403)', async () => {
+  const harness = createTestHarness();
+  try {
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const masterAuth = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+
+    const founderRowBefore = await harness.db
+      .prepare(`SELECT id, totp_secret_enc, totp_enabled FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ id: string; totp_secret_enc: string; totp_enabled: number }>();
+    assert.ok(founderRowBefore);
+
+    // master_admin trying to reset Founder's 2FA via /api/admin/users OR /api/admin/sovereignty -> HTTP 403
+    const usersForbidden = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: masterAuth.token,
+        body: { userId: founderRowBefore.id, securityAction: 'RESET_2FA' },
+      }
+    );
+    assert.equal(usersForbidden.status, 403);
+    assert.equal(usersForbidden.data.code, 'FOUNDER_IMMUTABLE');
+
+    const sovForbidden = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: masterAuth.token,
+        body: { action: 'RESET_2FA', targetUserId: founderRowBefore.id },
+      }
+    );
+    assert.equal(sovForbidden.status, 403);
+
+    const founderRowAfter = await harness.db
+      .prepare(`SELECT totp_secret_enc, totp_enabled FROM users WHERE id = ?`)
+      .bind(founderRowBefore.id)
+      .first<{ totp_secret_enc: string; totp_enabled: number }>();
+    assert.equal(founderRowAfter?.totp_secret_enc, founderRowBefore.totp_secret_enc);
+    assert.equal(Number(founderRowAfter?.totp_enabled), 1);
+
+    // Regenerating temp password on an already-2FA-enabled user MUST NOT skip 2FA after password change
+    const clientCreate = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: founderAuth.token,
+        body: {
+          name: 'Renata Buffet',
+          email: 'renata@buffetrenata.com.br',
+          companyName: 'Buffet Renata',
+        },
+      }
+    );
+    const clientId = String((clientCreate.data.user as { id: string }).id);
+    const initTempPass = String(clientCreate.data.provisionalPassword);
+
+    // Complete first access for Renata
+    const rLogin1 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'renata@buffetrenata.com.br',
+        password: initTempPass,
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    const rPass1 = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      { token: String(rLogin1.data.token), body: { newPassword: 'PalacioPrimeira#2026!' } }
+    );
+    const rSetup1 = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      { token: String(rPass1.data.token), body: {} }
+    );
+    const rSecret1 = String(rSetup1.data.manualSecret);
+    const stepNow = Math.floor(Date.now() / 1000 / 30);
+    const rAct1 = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: String(rPass1.data.token),
+        body: { code: await generateTotpAtStep(rSecret1, stepNow - 1) },
+      }
+    );
+    assert.equal(rAct1.status, 200);
+
+    // Admin regenerates ONLY temp password (2FA stays active) -> change-password must emit TOTP_CHALLENGE, never full session!
+    const regenPass = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: masterAuth.token,
+        body: { userId: clientId, securityAction: 'REGENERATE_TEMP_PASSWORD' },
+      }
+    );
+    assert.equal(regenPass.status, 200);
+    const rLoginRegen = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'renata@buffetrenata.com.br',
+          password: String(regenPass.data.provisionalPassword),
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(rLoginRegen.status, 200);
+    assert.equal(rLoginRegen.data.authStage, 'ONBOARDING');
+    assert.deepEqual(rLoginRegen.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: false,
+    });
+
+    const rChangeAfterRegen = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      {
+        token: String(rLoginRegen.data.token),
+        body: { newPassword: 'PalacioSegunda#2026!' },
+      }
+    );
+    assert.equal(rChangeAfterRegen.status, 200);
+    assert.equal(rChangeAfterRegen.data.authStage, 'TOTP_CHALLENGE');
+
+    // Now Founder runs RESET_2FA on Renata via /api/admin/sovereignty -> full new first access required
+    const sovReset = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderAuth.token,
+        body: { action: 'RESET_2FA', targetUserId: clientId },
+      }
+    );
+    assert.equal(sovReset.status, 200);
+    const newTempPass = String(sovReset.data.provisionalPassword || '');
+    assert.ok(newTempPass.length >= 12);
+
+    const rFullResetLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'renata@buffetrenata.com.br',
+          password: newTempPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(rFullResetLogin.status, 200);
+    assert.equal(rFullResetLogin.data.authStage, 'ONBOARDING');
+    assert.deepEqual(rFullResetLogin.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+  } finally {
+    harness.restore();
+  }
+});
+

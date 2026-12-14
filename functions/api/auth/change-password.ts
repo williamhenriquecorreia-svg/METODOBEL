@@ -1,11 +1,18 @@
 import {
   buildPublicUserDto,
+  hasActiveTotp,
   USER_AUTH_SELECT_COLUMNS,
   validateNewPasswordPolicy,
   type AuthUserRow,
 } from '../_lib/auth-helpers';
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
-import { hashPassword, requireAuth, signJwt, verifyPassword } from '../_lib/crypto';
+import {
+  generateSecureToken,
+  hashPassword,
+  requireAuth,
+  signJwt,
+  verifyPassword,
+} from '../_lib/crypto';
 import {
   errorJsonResponse,
   jsonResponse,
@@ -91,7 +98,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   const newHash = await hashPassword(newPassword);
-  const totpAlreadyEnabled = Number(user.totp_enabled) === 1;
+  const totpAlreadyEnabled = hasActiveTotp(user);
   const nextStatus =
     totpAlreadyEnabled && user.subscription_status === 'PENDENTE_PRIMEIRO_ACESSO'
       ? 'ATIVA'
@@ -151,6 +158,47 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
           mustSetupTotp: true,
         },
         user: buildPublicUserDto({ ...user, must_change_password: 0 }, true),
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  // Never issue a `full` session from an `onboarding` token without passing the 6-digit TOTP challenge
+  if (auth.claims.scope !== 'full') {
+    const challengeTtlSeconds = 5 * 60;
+    const challengeId = generateSecureToken('chl', 16);
+    const challengeExpiresIso = new Date(Date.now() + challengeTtlSeconds * 1000).toISOString();
+
+    await dbCheck.db
+      .prepare(
+        `INSERT INTO totp_challenges (id, user_id, attempts, expires_at)
+         VALUES (?, ?, 0, ?)`
+      )
+      .bind(challengeId, user.id, challengeExpiresIso)
+      .run();
+
+    const challengeToken = await signJwt(
+      {
+        sub: user.id,
+        scope: 'totp_challenge',
+        challenge_id: challengeId,
+        email: user.email,
+        role: appRole,
+        name: user.name,
+        token_version: nextTokenVersion,
+      },
+      env.JWT_SECRET!.trim(),
+      challengeTtlSeconds
+    );
+
+    return jsonResponse(
+      {
+        ok: true,
+        authStage: 'TOTP_CHALLENGE',
+        token: challengeToken,
+        expiresInSeconds: challengeTtlSeconds,
       },
       200,
       request,

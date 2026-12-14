@@ -17,7 +17,7 @@ import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { LocalQrCodeSvg } from '../auth/TotpSetupPage';
-import { getUserRoleLabel, type TotpSetupPayload } from '../../types';
+import { getUserRoleLabel, type TotpRotationStartPayload } from '../../types';
 import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
 import { evaluatePasswordStrength, validateNewPassword } from '../../utils/validation';
 
@@ -26,8 +26,8 @@ export function ConfiguracoesPage() {
     user,
     recoveryWarning,
     updateAccountPassword,
-    setupTotp,
-    activateTotp,
+    startTotpRotation,
+    confirmTotpRotation,
     regenerateRecoveryCodes,
     dismissRecoveryWarning,
   } = useAuth();
@@ -50,7 +50,10 @@ export function ConfiguracoesPage() {
   const [totpModalMode, setTotpModalMode] = useState<'none' | 'reconfigure' | 'regenerate'>('none');
   const [authConfirmPassword, setAuthConfirmPassword] = useState('');
   const [authCurrentTotp, setAuthCurrentTotp] = useState('');
-  const [totpSetupData, setTotpSetupData] = useState<TotpSetupPayload | null>(null);
+  const [rotationUseRecovery, setRotationUseRecovery] = useState(false);
+  const [authRecoveryCode, setAuthRecoveryCode] = useState('');
+  const [rotationConfirmed, setRotationConfirmed] = useState(false);
+  const [totpSetupData, setTotpSetupData] = useState<TotpRotationStartPayload | null>(null);
   const [newDeviceTotp, setNewDeviceTotp] = useState('');
   const [freshRecoveryCodes, setFreshRecoveryCodes] = useState<string[] | null>(null);
   const [totpBusy, setTotpBusy] = useState(false);
@@ -94,6 +97,9 @@ export function ConfiguracoesPage() {
     setTotpModalMode('none');
     setAuthConfirmPassword('');
     setAuthCurrentTotp('');
+    setRotationUseRecovery(false);
+    setAuthRecoveryCode('');
+    setRotationConfirmed(false);
     setTotpSetupData(null);
     setNewDeviceTotp('');
     setFreshRecoveryCodes(null);
@@ -109,16 +115,31 @@ export function ConfiguracoesPage() {
       setTotpError('Informe sua senha atual.');
       return;
     }
-    if (authCurrentTotp.replace(/\D/g, '').length !== 6) {
+    if (rotationUseRecovery) {
+      const cleaned = authRecoveryCode.trim().replace(/[\s-]+/g, '');
+      if (cleaned.length < 8) {
+        setTotpError('Informe um código de recuperação válido (ex.: ABCD-EFGH).');
+        return;
+      }
+    } else if (authCurrentTotp.replace(/\D/g, '').length !== 6) {
       setTotpError('Informe os 6 dígitos atuais do Google Authenticator.');
+      return;
+    }
+    if (!rotationConfirmed) {
+      setTotpError(
+        'Marque a confirmação ciente de que todas as outras sessões e códigos anteriores serão invalidados.'
+      );
       return;
     }
 
     setTotpBusy(true);
     try {
-      const payload = await setupTotp({
+      const payload = await startTotpRotation({
         currentPassword: authConfirmPassword,
-        currentTotpCode: authCurrentTotp.replace(/\D/g, ''),
+        ...(rotationUseRecovery
+          ? { currentRecoveryCode: authRecoveryCode.trim() }
+          : { currentTotpCode: authCurrentTotp.replace(/\D/g, '') }),
+        confirmed: true,
       });
       setTotpSetupData(payload);
     } catch (err) {
@@ -133,6 +154,10 @@ export function ConfiguracoesPage() {
   const handleConfirmNewAuthenticator = async (e: React.FormEvent) => {
     e.preventDefault();
     setTotpError(null);
+    if (!totpSetupData?.rotationToken) {
+      setTotpError('Solicitação expirada. Inicie a troca novamente.');
+      return;
+    }
     const digits = newDeviceTotp.replace(/\D/g, '');
     if (digits.length !== 6) {
       setTotpError('Digite os 6 dígitos gerados pelo novo Google Authenticator.');
@@ -141,7 +166,7 @@ export function ConfiguracoesPage() {
 
     setTotpBusy(true);
     try {
-      const res = await activateTotp(digits, { stayAuthenticated: true });
+      const res = await confirmTotpRotation(totpSetupData.rotationToken, digits);
       setTotpSetupData(null);
       setFreshRecoveryCodes(res.recoveryCodes);
     } catch (err) {
@@ -502,7 +527,9 @@ export function ConfiguracoesPage() {
             ? 'Os códigos anteriores foram invalidados. Salve estes 10 códigos em local seguro (exibição única).'
             : totpSetupData
               ? 'Escaneie o novo QR Code no novo aparelho e digite o código de 6 dígitos para concluir.'
-              : 'Para sua segurança, confirme sua senha atual e o código de 6 dígitos do aplicativo atual.'
+              : totpModalMode === 'reconfigure'
+                ? 'Confirme sua senha atual e o código do autenticador atual (ou um código de recuperação) para autorizar a troca.'
+                : 'Para sua segurança, confirme sua senha atual e o código de 6 dígitos do aplicativo atual.'
         }
         onClose={resetTotpModal}
       >
@@ -653,25 +680,77 @@ export function ConfiguracoesPage() {
                 className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
               />
             </div>
-            <div>
-              <label
-                htmlFor="totp-modal-code"
-                className="block text-xs font-medium text-slate-700 mb-1.5"
-              >
-                Código atual do Google Authenticator (6 dígitos)
-              </label>
-              <input
-                id="totp-modal-code"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={authCurrentTotp}
-                onChange={(e) => setAuthCurrentTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                placeholder="000000"
-                className="w-full h-10 px-3.5 rounded-lg border border-slate-300 font-mono text-base tracking-[0.3em] text-slate-900"
-              />
-            </div>
+
+            {totpModalMode === 'reconfigure' && rotationUseRecovery ? (
+              <div>
+                <label
+                  htmlFor="totp-modal-recovery"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Código de recuperação (uso único)
+                </label>
+                <input
+                  id="totp-modal-recovery"
+                  type="text"
+                  autoComplete="off"
+                  maxLength={12}
+                  value={authRecoveryCode}
+                  onChange={(e) => setAuthRecoveryCode(e.target.value.toUpperCase())}
+                  placeholder="ABCD-EFGH"
+                  className="w-full h-10 px-3.5 rounded-lg border border-slate-300 font-mono text-sm tracking-widest text-slate-900"
+                />
+              </div>
+            ) : (
+              <div>
+                <label
+                  htmlFor="totp-modal-code"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Código atual do Google Authenticator (6 dígitos)
+                </label>
+                <input
+                  id="totp-modal-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={authCurrentTotp}
+                  onChange={(e) => setAuthCurrentTotp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full h-10 px-3.5 rounded-lg border border-slate-300 font-mono text-base tracking-[0.3em] text-slate-900"
+                />
+              </div>
+            )}
+
+            {totpModalMode === 'reconfigure' && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRotationUseRecovery((prev) => !prev);
+                    setTotpError(null);
+                  }}
+                  className="text-xs font-semibold text-amber-700 hover:text-amber-800 hover:underline"
+                >
+                  {rotationUseRecovery
+                    ? 'Usar código de 6 dígitos do Google Authenticator atual'
+                    : 'Sem acesso ao aparelho atual? Usar um código de recuperação'}
+                </button>
+
+                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={rotationConfirmed}
+                    onChange={(e) => setRotationConfirmed(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                  />
+                  <span className="text-xs text-amber-950 leading-relaxed">
+                    Estou ciente de que trocar o Google Authenticator encerrará todas as outras
+                    sessões abertas e invalidará meus códigos de recuperação anteriores.
+                  </span>
+                </label>
+              </>
+            )}
 
             {totpError && (
               <p role="alert" className="text-xs text-red-600">
@@ -689,7 +768,7 @@ export function ConfiguracoesPage() {
               </button>
               <button
                 type="submit"
-                disabled={totpBusy}
+                disabled={totpBusy || (totpModalMode === 'reconfigure' && !rotationConfirmed)}
                 className="h-10 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 disabled:opacity-60 text-white text-xs font-semibold"
               >
                 {totpBusy ? 'Confirmando...' : 'Confirmar Identidade'}

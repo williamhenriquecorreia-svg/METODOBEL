@@ -1,6 +1,7 @@
 import {
   buildPublicUserDto,
   buildSubscriptionDto,
+  hasAnyConfiguredTotp,
   USER_AUTH_SELECT_COLUMNS,
   type AuthUserRow,
 } from '../_lib/auth-helpers';
@@ -31,9 +32,18 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
 
 /**
  * POST /api/auth/totp-activate
- * Confirms the first valid 6-digit code against `totp_pending_enc`, activates 2FA,
- * generates 10 single-use recovery codes (stored salted-hashed, returned once),
- * and emits a `full` JWT session.
+ * Strictly onboarding-only initial 2FA activation confirmation.
+ * Confirms the first valid 6-digit code against `totp_pending_enc` and atomically persists:
+ *   - encrypted `totp_secret_enc`
+ *   - `totp_pending_enc = NULL`
+ *   - `totp_enabled = 1`
+ *   - `totp_activated_at` timestamp
+ *   - `totp_last_step`
+ *   - `token_version = token_version + 1`
+ *   - 10 salted-hashed single-use `recovery_codes`
+ *
+ * Any attempt on an account that already has TOTP enabled/configured returns HTTP 403,
+ * touches zero secrets, and records an audit log entry.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -41,9 +51,74 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   await bootstrapDatabase(dbCheck.db, env);
 
-  const auth = await requireAuth(request, env, { allowedScopes: ['onboarding', 'full'] });
+  // Accept all authenticated scopes briefly ONLY so unauthorized attempts from `full`
+  // or `totp_challenge` sessions are detected, audit-logged, and rejected with HTTP 403.
+  const auth = await requireAuth(request, env, {
+    allowedScopes: ['onboarding', 'full', 'totp_challenge'],
+  });
   if (!auth.ok) {
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
+  }
+
+  const user = await dbCheck.db
+    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE id = ? LIMIT 1`)
+    .bind(auth.claims.sub)
+    .first<AuthUserRow>();
+
+  if (!user) {
+    return errorJsonResponse('Usuário não encontrado.', 'USER_NOT_FOUND', 404, request, env);
+  }
+
+  const appRole = normalizeUserRole(user.role, user.email);
+
+  if (hasAnyConfiguredTotp(user)) {
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'TOTP_SETUP_DENIED_ALREADY_ENABLED',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: `Tentativa bloqueada de confirmar /api/auth/totp-activate com Google Authenticator já ativo (escopo: ${auth.claims.scope}). Segredo atual preservado.`,
+    });
+
+    return errorJsonResponse(
+      'Acesso negado: esta conta já possui Google Authenticator ativo.',
+      'TOTP_ALREADY_ENABLED',
+      403,
+      request,
+      env
+    );
+  }
+
+  if (auth.claims.scope !== 'onboarding') {
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'TOTP_SETUP_DENIED_ALREADY_ENABLED',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: `Tentativa bloqueada de acessar /api/auth/totp-activate fora de sessão de primeiro acesso (escopo: ${auth.claims.scope}).`,
+    });
+
+    return errorJsonResponse(
+      'Acesso negado: a ativação inicial do Google Authenticator só é permitida no primeiro acesso.',
+      'FORBIDDEN_SESSION_SCOPE',
+      403,
+      request,
+      env
+    );
+  }
+
+  if (Number(user.must_change_password) === 1) {
+    return errorJsonResponse(
+      'Conclua a criação da nova senha antes de ativar o Google Authenticator.',
+      'PASSWORD_CHANGE_REQUIRED',
+      403,
+      request,
+      env
+    );
   }
 
   const cryptoCtx = resolveTotpEncryptionContext(env);
@@ -70,25 +145,6 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       'Informe os 6 dígitos exibidos no Google Authenticator.',
       'INVALID_TOTP_FORMAT',
       400,
-      request,
-      env
-    );
-  }
-
-  const user = await dbCheck.db
-    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE id = ? LIMIT 1`)
-    .bind(auth.claims.sub)
-    .first<AuthUserRow>();
-
-  if (!user) {
-    return errorJsonResponse('Usuário não encontrado.', 'USER_NOT_FOUND', 404, request, env);
-  }
-
-  if (Number(user.must_change_password) === 1) {
-    return errorJsonResponse(
-      'Conclua a criação da nova senha antes de ativar o Google Authenticator.',
-      'PASSWORD_CHANGE_REQUIRED',
-      403,
       request,
       env
     );
@@ -136,7 +192,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     ? await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx)
     : user.totp_pending_enc;
 
-  const wasReconfig = Number(user.totp_enabled) === 1;
+  const activatedAtIso = new Date().toISOString();
   const nextStatus =
     user.subscription_status === 'PENDENTE_PRIMEIRO_ACESSO' ? 'ATIVA' : user.subscription_status;
   const nextTokenVersion = Number(user.token_version ?? 1) + 1;
@@ -146,40 +202,82 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     recoveryCodes.map(async (rc) => {
       const codeHash = await hashSaltedToken(normalizeRecoveryCode(rc));
       return dbCheck.db
-        .prepare(`INSERT INTO recovery_codes (id, user_id, code_hash) VALUES (?, ?, ?)`)
-        .bind(generateSecureToken('rc', 9), user.id, codeHash);
+        .prepare(
+          `INSERT INTO recovery_codes (id, user_id, code_hash)
+           SELECT ?, ?, ?
+           WHERE EXISTS (
+             SELECT 1 FROM users
+             WHERE id = ? AND totp_enabled = 1 AND totp_activated_at = ?
+           )`
+        )
+        .bind(generateSecureToken('rc', 9), user.id, codeHash, user.id, activatedAtIso);
     })
   );
 
-  await dbCheck.db.batch([
+  // Atomic activation batch guarded against concurrent overwrite
+  const batchResults = await dbCheck.db.batch([
     dbCheck.db
       .prepare(
         `UPDATE users
          SET totp_secret_enc = ?,
              totp_pending_enc = NULL,
              totp_enabled = 1,
+             totp_activated_at = ?,
              totp_last_step = ?,
              subscription_status = ?,
              token_version = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-         WHERE id = ?`
+         WHERE id = ? AND totp_enabled = 0 AND (totp_secret_enc IS NULL OR TRIM(totp_secret_enc) = '')`
       )
-      .bind(finalSecretEnc, check.matchedStep, nextStatus, nextTokenVersion, user.id),
-    dbCheck.db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(user.id),
+      .bind(
+        finalSecretEnc,
+        activatedAtIso,
+        check.matchedStep,
+        nextStatus,
+        nextTokenVersion,
+        user.id
+      ),
+    dbCheck.db
+      .prepare(
+        `DELETE FROM recovery_codes
+         WHERE user_id = ?
+           AND EXISTS (
+             SELECT 1 FROM users
+             WHERE id = ? AND totp_enabled = 1 AND totp_activated_at = ?
+           )`
+      )
+      .bind(user.id, user.id, activatedAtIso),
     ...recoveryStatements,
   ]);
 
-  const appRole = normalizeUserRole(user.role, user.email);
+  if (Number(batchResults[0]?.meta?.changes ?? 0) !== 1) {
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'TOTP_SETUP_DENIED_ALREADY_ENABLED',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: 'Concorrência bloqueada em /api/auth/totp-activate: 2FA já havia sido ativado anteriormente.',
+    });
+
+    return errorJsonResponse(
+      'Acesso negado: esta conta já possui Google Authenticator ativo.',
+      'TOTP_ALREADY_ENABLED',
+      403,
+      request,
+      env
+    );
+  }
+
   await recordAdminAuditLog(dbCheck.db, {
     actorUserId: user.id,
     actorEmail: user.email,
     actorRole: appRole,
-    action: wasReconfig ? 'TOTP_RECONFIGURED' : 'TOTP_ACTIVATED',
+    action: 'TOTP_ACTIVATED',
     targetUserId: user.id,
     targetEmail: user.email,
-    detail: wasReconfig
-      ? 'Autenticador Google Authenticator reconfigurado e 10 códigos de recuperação renovados.'
-      : 'Google Authenticator (2FA) ativado e 10 códigos de recuperação gerados.',
+    detail: 'Google Authenticator (2FA) ativado de forma atômica no primeiro acesso com 10 códigos de recuperação.',
   });
 
   const fullToken = await signJwt(
@@ -198,7 +296,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const updatedUser: AuthUserRow = {
     ...user,
+    totp_secret_enc: finalSecretEnc,
+    totp_pending_enc: null,
     totp_enabled: 1,
+    totp_activated_at: activatedAtIso,
     totp_last_step: check.matchedStep,
     subscription_status: nextStatus,
     token_version: nextTokenVersion,

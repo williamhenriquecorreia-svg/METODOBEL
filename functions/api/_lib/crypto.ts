@@ -158,6 +158,7 @@ export interface AuthenticatedDbUser {
   token_version: number;
   must_change_password: number;
   totp_enabled: number;
+  totp_secret_enc: string | null;
   totp_last_step: number | null;
 }
 
@@ -313,7 +314,7 @@ export async function requireAuth(
     const dbUser = await env.DB
       .prepare(
         `SELECT id, tenant_id, email, name, role, subscription_status, token_version,
-                must_change_password, totp_enabled, totp_last_step
+                must_change_password, totp_enabled, totp_secret_enc, totp_last_step
          FROM users WHERE id = ? LIMIT 1`
       )
       .bind(claims.sub)
@@ -358,7 +359,12 @@ export async function requireAuth(
         };
       }
 
-      if (Number(dbUser.must_change_password) === 1 || Number(dbUser.totp_enabled) !== 1) {
+      if (
+        Number(dbUser.must_change_password) === 1 ||
+        Number(dbUser.totp_enabled) !== 1 ||
+        !dbUser.totp_secret_enc ||
+        !dbUser.totp_secret_enc.trim()
+      ) {
         return {
           ok: false,
           status: 403,
