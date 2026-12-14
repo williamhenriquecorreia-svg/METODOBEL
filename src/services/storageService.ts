@@ -656,22 +656,17 @@ function computeLocalCompanyCountsAndBlockers(
   return { counts, blockers };
 }
 
-function purgeExpiredLocalCompanies(
+function anonymizeLocalCompanyIds(
   db: PersistedDatabase,
-  actor?: { id: string; email: string; role: string },
-  nowMs = Date.now()
-): { purgedCount: number; purgedCompanyIds: string[] } {
-  const nowIso = new Date(nowMs).toISOString();
-  const purgedCompanyIds: string[] = [];
+  companyIds: string[],
+  nowIso: string
+): void {
+  if (companyIds.length === 0) return;
+  const purgedSet = new Set(companyIds);
 
   for (const [ownerUserId, list] of Object.entries(db.companiesByUser || {})) {
     db.companiesByUser[ownerUserId] = (list || []).map((comp) => {
-      if (!comp.deletedAt || comp.purgedAt) return comp;
-      const purgeAfterIso =
-        comp.purgeAfter || new Date(Date.parse(comp.deletedAt) + COMPANY_RETENTION_MS).toISOString();
-      if (Date.parse(purgeAfterIso) > nowMs) return comp;
-
-      purgedCompanyIds.push(comp.id);
+      if (!purgedSet.has(comp.id) || comp.purgedAt) return comp;
       const anonLabel = `Operação Anonimizada (${comp.id.slice(-6)})`;
       return {
         ...comp,
@@ -691,11 +686,6 @@ function purgeExpiredLocalCompanies(
     });
   }
 
-  if (purgedCompanyIds.length === 0) {
-    return { purgedCount: 0, purgedCompanyIds: [] };
-  }
-
-  const purgedSet = new Set(purgedCompanyIds);
   db.finalClients = (db.finalClients || []).map((c) =>
     purgedSet.has(c.companyId)
       ? {
@@ -804,6 +794,31 @@ function purgeExpiredLocalCompanies(
     );
     writeLocalModuleStorage('buffetech_equipe_v2', equipeDb);
   }
+}
+
+function purgeExpiredLocalCompanies(
+  db: PersistedDatabase,
+  actor?: { id: string; email: string; role: string },
+  nowMs = Date.now()
+): { purgedCount: number; purgedCompanyIds: string[] } {
+  const nowIso = new Date(nowMs).toISOString();
+  const purgedCompanyIds: string[] = [];
+
+  for (const list of Object.values(db.companiesByUser || {})) {
+    for (const comp of list || []) {
+      if (!comp.deletedAt || comp.purgedAt) continue;
+      const purgeAfterIso =
+        comp.purgeAfter || new Date(Date.parse(comp.deletedAt) + COMPANY_RETENTION_MS).toISOString();
+      if (Date.parse(purgeAfterIso) > nowMs) continue;
+      purgedCompanyIds.push(comp.id);
+    }
+  }
+
+  if (purgedCompanyIds.length === 0) {
+    return { purgedCount: 0, purgedCompanyIds: [] };
+  }
+
+  anonymizeLocalCompanyIds(db, purgedCompanyIds, nowIso);
 
   for (const companyId of purgedCompanyIds) {
     appendLocalAuditLog(db, {
@@ -1875,7 +1890,7 @@ export const storageService = {
     for (const [ownerUserId, list] of Object.entries(db.companiesByUser || {})) {
       const owner = db.credentials.find((c) => c.id === ownerUserId);
       for (const comp of list || []) {
-        if (!comp.deletedAt) continue;
+        if (!comp.deletedAt || comp.purgedAt) continue;
         const purgeAfter =
           comp.purgeAfter ||
           new Date(Date.parse(comp.deletedAt) + COMPANY_RETENTION_MS).toISOString();
@@ -2000,17 +2015,110 @@ export const storageService = {
     await delay(50);
     const db = readDatabase();
     const actor = db.credentials.find((c) => c.id === db.sessionUserId);
-    if (!actor || !isAdminRole(actor.role, actor.email)) {
-      throw new Error('Acesso restrito a administradores da plataforma.');
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito ao Fundador autenticado.');
     }
 
     const res = purgeExpiredLocalCompanies(db, {
       id: actor.id,
       email: actor.email,
-      role: normalizeUserRole(actor.role, actor.email),
+      role: 'founder',
     });
     if (res.purgedCount > 0) writeDatabase(db);
     return res;
+  },
+
+  async purgeCompanyImmediately(
+    companyId: string,
+    confirmation: DeleteCompanyConfirmPayload
+  ): Promise<{
+    ok: boolean;
+    alreadyPurged: boolean;
+    companyId: string;
+    purgedAt?: string;
+    message: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.purgeCompanyImmediately(companyId, confirmation);
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Acesso restrito ao Fundador autenticado.');
+    }
+
+    const found = findCompanyEntryLocal(db, companyId);
+    if (!found) {
+      throw new Error('Operação não encontrada.');
+    }
+    if (found.company.purgedAt) {
+      return {
+        ok: true,
+        alreadyPurged: true,
+        companyId: found.company.id,
+        purgedAt: found.company.purgedAt,
+        message: 'Esta operação já foi expurgada definitivamente.',
+      };
+    }
+    if (!found.company.deletedAt) {
+      throw new Error('Esta operação não está na janela de restauração para expurgo imediato.');
+    }
+
+    const displayName = getCompanyDisplayName(found.company);
+    const typed = (confirmation.typedCompanyName || '').trim();
+    if (!typed || typed !== displayName.trim()) {
+      throw new Error('O nome digitado não confere exatamente com o nome da operação.');
+    }
+
+    if (confirmation.acknowledged !== true) {
+      throw new Error('Confirme a ciência de que esta exclusão é definitiva e irreversível.');
+    }
+
+    const totpCode = (confirmation.totpCode || '').replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(totpCode)) {
+      throw new Error('Informe o código de 6 dígitos do Google Authenticator.');
+    }
+    if (!actor.totpEnabled || !actor.totpSecret) {
+      throw new Error('Ative o Google Authenticator na sua conta antes de executar o expurgo definitivo.');
+    }
+
+    const totpCheck = await verifyTotpCodeClient(actor.totpSecret, totpCode, 1);
+    if (!totpCheck.valid || totpCheck.matchedStep === null) {
+      throw new Error('Código do Google Authenticator incorreto ou expirado.');
+    }
+    if (actor.totpLastStep !== undefined && totpCheck.matchedStep <= actor.totpLastStep) {
+      throw new Error(
+        'Este código do Google Authenticator já foi utilizado. Aguarde o próximo código de 30 segundos.'
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const owner = db.credentials.find((c) => c.id === found.ownerUserId);
+    anonymizeLocalCompanyIds(db, [found.company.id], nowIso);
+
+    actor.totpLastStep = totpCheck.matchedStep;
+    actor.updatedAt = nowIso;
+
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: 'founder',
+      action: 'COMPANY_IMMEDIATE_PURGED',
+      targetUserId: found.company.id,
+      targetEmail: null,
+      detail: `Expurgo imediato (antes do prazo de 30 dias) executado pelo Fundador para operação ${found.company.id} (tenant ${owner?.tenantId || ''}) em ${nowIso}; prazo normal seria ${found.company.purgeAfter || 'N/A'}. Dados pessoais removidos/anonimizados e registros fiscais mínimos preservados.`,
+    });
+
+    writeDatabase(db);
+    return {
+      ok: true,
+      alreadyPurged: false,
+      companyId: found.company.id,
+      purgedAt: nowIso,
+      message: 'Operação expurgada e anonimizada definitivamente antes do prazo de 30 dias.',
+    };
   },
 
   // --- Shared Base: Final Clients (scoped by companyId) ---
@@ -2212,7 +2320,6 @@ export const storageService = {
   async getMentorClientsWithStatus(): Promise<{
     clients: ClientAccount[];
     emailDeliveryStatus?: EmailDeliveryStatusSummary;
-    configDiagnostics?: AdminConfigDiagnostics;
   }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.listAdminUsersWithStatus();
@@ -2221,7 +2328,6 @@ export const storageService = {
           .filter((u) => normalizeUserRole(u.role, u.email) === 'client')
           .map(mapRemoteAdminUserToClientAccount),
         emailDeliveryStatus: res.emailDeliveryStatus,
-        configDiagnostics: res.configDiagnostics,
       };
     }
     await delay(40);
@@ -2246,6 +2352,21 @@ export const storageService = {
         recentEvents: events.slice(0, 10),
       },
     };
+  },
+
+  async getConfigDiagnostics(): Promise<AdminConfigDiagnostics | null> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.getConfigDiagnostics();
+    }
+
+    await delay(30);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      return null;
+    }
+    const sov = await this.getFounderSovereignty();
+    return sov.configDiagnostics || null;
   },
 
   async getMentorClients(): Promise<ClientAccount[]> {

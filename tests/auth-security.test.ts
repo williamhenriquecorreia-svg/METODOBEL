@@ -37,6 +37,7 @@ import {
   onRequestPatch as adminUsersPatch,
 } from '../functions/api/admin/users';
 import { onRequestGet as sovereigntyGet } from '../functions/api/admin/sovereignty';
+import { onRequestGet as configDiagnosticsGet } from '../functions/api/admin/config-diagnostics';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
 
 const require = createRequire(import.meta.url);
@@ -1728,6 +1729,170 @@ test('Zero-manual-config TOTP: HKDF derivation from JWT_SECRET, safe migration t
     assert.equal(forgotRes.status, 200);
     const lastEmail = harness.sentEmails.at(-1);
     assert.ok(lastEmail?.html.includes('https://custom-preview.buffetech.pages.dev/redefinir-senha?token='));
+  } finally {
+    harness.restore();
+  }
+});
+
+test('Founder-only config diagnostics: 401 unauthenticated, 403 + audit log for client/master_admin, zero leak in /api/admin/users & auth, master_admin ops intact', async () => {
+  const harness = createTestHarness({ withEmailApiKey: true });
+  try {
+    const founderAuth = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const masterAuth = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+
+    // Provision a client and complete first access
+    const createClientRes = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: masterAuth.token,
+        body: {
+          name: 'Cliente Diagnóstico',
+          email: 'cliente.diag@buffetech.com.br',
+          companyName: 'Buffet Diagnóstico',
+          companyType: 'PJ',
+          cityState: 'São Paulo/SP',
+          planName: 'BuffeTech Pro',
+          enabledAddons: ['financeiro'],
+        },
+      }
+    );
+    assert.equal(createClientRes.status, 201);
+    const clientTempPass = String(createClientRes.data.provisionalPassword);
+    const clientId = String((createClientRes.data.user as { id: string }).id);
+    const clientAuth = await activateAdminWithTotp(
+      harness,
+      'cliente.diag@buffetech.com.br',
+      clientTempPass
+    );
+
+    // 1. Unauthenticated -> HTTP 401
+    const unauthRes = await harness.call(
+      configDiagnosticsGet,
+      'https://app.buffetech.com.br/api/admin/config-diagnostics',
+      { method: 'GET' }
+    );
+    assert.equal(unauthRes.status, 401);
+    assert.equal('configDiagnostics' in unauthRes.data, false);
+
+    // 2. Client -> HTTP 403 generic, zero config payload, audit log recorded
+    const clientRes = await harness.call(
+      configDiagnosticsGet,
+      'https://app.buffetech.com.br/api/admin/config-diagnostics',
+      { method: 'GET', token: clientAuth.token }
+    );
+    assert.equal(clientRes.status, 403);
+    assert.equal(clientRes.data.code, 'FOUNDER_ONLY');
+    assert.equal('configDiagnostics' in clientRes.data, false);
+    assert.equal('items' in clientRes.data, false);
+    assert.equal('initialPasswordVars' in clientRes.data, false);
+
+    // 3. Master Admin -> HTTP 403 generic on both config-diagnostics and sovereignty, audit log recorded
+    const masterDiagRes = await harness.call(
+      configDiagnosticsGet,
+      'https://app.buffetech.com.br/api/admin/config-diagnostics',
+      { method: 'GET', token: masterAuth.token }
+    );
+    assert.equal(masterDiagRes.status, 403);
+    assert.equal(masterDiagRes.data.code, 'FOUNDER_ONLY');
+    assert.equal('configDiagnostics' in masterDiagRes.data, false);
+    assert.equal('items' in masterDiagRes.data, false);
+    assert.equal('initialPasswordVars' in masterDiagRes.data, false);
+    assert.equal(JSON.stringify(masterDiagRes.data).includes('JWT_SECRET'), false);
+    assert.equal(JSON.stringify(masterDiagRes.data).includes('TOTP_ENCRYPTION_KEY'), false);
+
+    const masterSovRes = await harness.call(
+      sovereigntyGet,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { method: 'GET', token: masterAuth.token }
+    );
+    assert.equal(masterSovRes.status, 403);
+    assert.equal('configDiagnostics' in masterSovRes.data, false);
+
+    // 4. Master Admin STILL works normally on /api/admin/users (GET + PATCH) with ZERO configDiagnostics leak
+    const masterUsersRes = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: masterAuth.token }
+    );
+    assert.equal(masterUsersRes.status, 200);
+    assert.equal('configDiagnostics' in masterUsersRes.data, false);
+    assert.ok(Array.isArray(masterUsersRes.data.users));
+
+    const masterPatchRes = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: masterAuth.token,
+        body: { userId: clientId, enabledAddons: ['financeiro', 'juridico'] },
+      }
+    );
+    assert.equal(masterPatchRes.status, 200);
+
+    // Founder on /api/admin/users also does not embed configDiagnostics (dedicated endpoint only)
+    const founderUsersRes = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: founderAuth.token }
+    );
+    assert.equal(founderUsersRes.status, 200);
+    assert.equal('configDiagnostics' in founderUsersRes.data, false);
+
+    // 5. Audit logs recorded ONLY for denied access attempts (client + master_admin)
+    const deniedLogsBeforeFounder = await harness.db
+      .prepare(
+        `SELECT actor_email, actor_role, action, detail FROM admin_audit_logs WHERE action = 'CONFIG_DIAGNOSTICS_ACCESS_DENIED' ORDER BY created_at ASC`
+      )
+      .all<{ actor_email: string; actor_role: string; action: string; detail: string }>();
+    assert.equal((deniedLogsBeforeFounder.results || []).length, 2);
+    assert.ok(
+      deniedLogsBeforeFounder.results.some(
+        (l) => l.actor_email === 'cliente.diag@buffetech.com.br' && l.actor_role === 'client'
+      )
+    );
+    assert.ok(
+      deniedLogsBeforeFounder.results.some(
+        (l) => l.actor_email === 'adm.mestre@buffetech.com.br' && l.actor_role === 'master_admin'
+      )
+    );
+
+    // 6. Founder GET /api/admin/config-diagnostics -> HTTP 200 with status only (no secrets, no denied log spam)
+    const founderDiagRes = await harness.call(
+      configDiagnosticsGet,
+      'https://app.buffetech.com.br/api/admin/config-diagnostics',
+      { method: 'GET', token: founderAuth.token }
+    );
+    assert.equal(founderDiagRes.status, 200);
+    const diag = founderDiagRes.data.configDiagnostics as {
+      items: Array<{ key: string; status: string }>;
+      initialPasswordVars: Array<{ key: string }>;
+    };
+    assert.ok(Array.isArray(diag.items));
+    assert.ok(diag.items.some((i) => i.key === 'JWT_SECRET' && i.status === 'CONFIGURED'));
+    assert.equal(
+      JSON.stringify(founderDiagRes.data).includes(harness.env.JWT_SECRET || ''),
+      false
+    );
+    assert.equal(
+      JSON.stringify(founderDiagRes.data).includes(harness.env.TOTP_ENCRYPTION_KEY || ''),
+      false
+    );
+
+    const deniedLogsAfterFounder = await harness.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'CONFIG_DIAGNOSTICS_ACCESS_DENIED'`
+      )
+      .first<{ cnt: number }>();
+    assert.equal(Number(deniedLogsAfterFounder?.cnt ?? 0), 2);
   } finally {
     harness.restore();
   }

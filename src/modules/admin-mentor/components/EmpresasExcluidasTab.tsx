@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   Loader2,
   RefreshCw,
@@ -15,7 +16,7 @@ import { useAuth } from '../../../contexts/AuthContext';
 import { useToast } from '../../../contexts/ToastContext';
 import { useWorkspace } from '../../../contexts/WorkspaceContext';
 import { storageService } from '../../../services/storageService';
-import { isAdminRole, type DeletedCompanyAdminRecord } from '../../../types';
+import { isAdminRole, isFounderRole, type DeletedCompanyAdminRecord } from '../../../types';
 
 function formatPtBrDateTime(iso: string): string {
   const date = new Date(iso);
@@ -29,12 +30,25 @@ function formatPtBrDateTime(iso: string): string {
   }).format(date);
 }
 
+function computeDaysSinceDeleted(deletedAtIso: string): number {
+  const deletedMs = Date.parse(deletedAtIso);
+  if (!Number.isFinite(deletedMs)) return 0;
+  return Math.max(0, Math.floor((Date.now() - deletedMs) / (24 * 60 * 60 * 1000)));
+}
+
+function formatDaysAgoLabel(days: number): string {
+  if (days === 0) return 'hoje (0 dias)';
+  if (days === 1) return 'há 1 dia';
+  return `há ${days} dias`;
+}
+
 export function EmpresasExcluidasTab() {
   const { user } = useAuth();
   const { showToast } = useToast();
   const { activeCompany } = useWorkspace();
 
   const isAdmin = isAdminRole(user?.role, user?.email);
+  const isFounder = isFounderRole(user?.role, user?.email);
 
   const [records, setRecords] = useState<DeletedCompanyAdminRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -42,6 +56,15 @@ export function EmpresasExcluidasTab() {
   const [purging, setPurging] = useState(false);
   const [restoringTarget, setRestoringTarget] = useState<DeletedCompanyAdminRecord | null>(null);
   const [restoringBusy, setRestoringBusy] = useState(false);
+
+  // Founder-only immediate purge modal state
+  const [immediatePurgeTarget, setImmediatePurgeTarget] =
+    useState<DeletedCompanyAdminRecord | null>(null);
+  const [purgeTypedName, setPurgeTypedName] = useState('');
+  const [purgeAcknowledged, setPurgeAcknowledged] = useState(false);
+  const [purgeTotpCode, setPurgeTotpCode] = useState('');
+  const [purgeError, setPurgeError] = useState<string | null>(null);
+  const [purgingNow, setPurgingNow] = useState(false);
 
   const loadRecords = useCallback(async () => {
     if (!isAdmin) {
@@ -112,6 +135,7 @@ export function EmpresasExcluidasTab() {
   };
 
   const handleRunPurge = async () => {
+    if (!isFounder) return;
     setPurging(true);
     try {
       const res = await storageService.purgeExpiredDeletedCompanies();
@@ -129,6 +153,81 @@ export function EmpresasExcluidasTab() {
       );
     } finally {
       setPurging(false);
+    }
+  };
+
+  const openImmediatePurgeModal = (rec: DeletedCompanyAdminRecord) => {
+    if (!isFounder) return;
+    setImmediatePurgeTarget(rec);
+    setPurgeTypedName('');
+    setPurgeAcknowledged(false);
+    setPurgeTotpCode('');
+    setPurgeError(null);
+  };
+
+  const closeImmediatePurgeModal = () => {
+    if (purgingNow) return;
+    setImmediatePurgeTarget(null);
+    setPurgeTypedName('');
+    setPurgeAcknowledged(false);
+    setPurgeTotpCode('');
+    setPurgeError(null);
+  };
+
+  const normalizedTypedName = purgeTypedName.trim();
+  const normalizedExpectedName = immediatePurgeTarget?.displayName.trim() || '';
+  const nameMatches = Boolean(
+    immediatePurgeTarget && normalizedTypedName && normalizedTypedName === normalizedExpectedName
+  );
+  const cleanedTotp = purgeTotpCode.replace(/\s+/g, '');
+  const totpValidFormat = /^\d{6}$/.test(cleanedTotp);
+  const canConfirmImmediatePurge = Boolean(
+    isFounder &&
+      immediatePurgeTarget &&
+      purgeAcknowledged &&
+      nameMatches &&
+      totpValidFormat &&
+      !purgingNow
+  );
+
+  const handleConfirmImmediatePurge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isFounder || !immediatePurgeTarget || !canConfirmImmediatePurge) return;
+
+    const target = immediatePurgeTarget;
+    setPurgeError(null);
+    setPurgingNow(true);
+    try {
+      const res = await storageService.purgeCompanyImmediately(target.id, {
+        typedCompanyName: purgeTypedName.trim(),
+        acknowledged: purgeAcknowledged,
+        totpCode: cleanedTotp,
+      });
+
+      // Remove card immediately from UI list
+      setRecords((prev) => prev.filter((item) => item.id !== target.id));
+      setImmediatePurgeTarget(null);
+      setPurgeTypedName('');
+      setPurgeAcknowledged(false);
+      setPurgeTotpCode('');
+
+      showToast(
+        res.message || 'Operação expurgada e anonimizada definitivamente.',
+        {
+          description: `"${target.displayName}" foi removida definitivamente e não pode mais ser restaurada.`,
+          variant: 'success',
+        }
+      );
+
+      await loadRecords();
+    } catch (err) {
+      setPurgeError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível concluir o expurgo definitivo desta operação.'
+      );
+    } finally {
+      setPurgingNow(false);
     }
   };
 
@@ -158,19 +257,21 @@ export function EmpresasExcluidasTab() {
             Atualizar
           </button>
 
-          <button
-            type="button"
-            onClick={handleRunPurge}
-            disabled={purging || loading}
-            className="h-10 px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-50 text-red-800 text-xs font-semibold inline-flex items-center gap-1.5"
-          >
-            {purging ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-            ) : (
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            Executar Expurgo (&gt; 30 dias)
-          </button>
+          {isFounder && (
+            <button
+              type="button"
+              onClick={handleRunPurge}
+              disabled={purging || loading}
+              className="h-10 px-4 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 disabled:opacity-50 text-red-800 text-xs font-semibold inline-flex items-center gap-1.5"
+            >
+              {purging ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              Executar Expurgo (&gt; 30 dias)
+            </button>
+          )}
         </div>
       </section>
 
@@ -234,15 +335,28 @@ export function EmpresasExcluidasTab() {
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  disabled={rec.isExpired || Boolean(rec.purgedAt)}
-                  onClick={() => setRestoringTarget(rec)}
-                  className="w-full h-10 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                  Restaurar Operação
-                </button>
+                <div className="flex flex-col gap-2">
+                  <button
+                    type="button"
+                    disabled={rec.isExpired || Boolean(rec.purgedAt)}
+                    onClick={() => setRestoringTarget(rec)}
+                    className="w-full h-10 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                    Restaurar Operação
+                  </button>
+
+                  {isFounder && !rec.purgedAt && (
+                    <button
+                      type="button"
+                      onClick={() => openImmediatePurgeModal(rec)}
+                      className="w-full h-10 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      Excluir Definitivamente Agora
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </div>
@@ -311,15 +425,28 @@ export function EmpresasExcluidasTab() {
                       </td>
 
                       <td className="py-4 px-6 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={!canRestore}
-                          onClick={() => setRestoringTarget(rec)}
-                          className="h-9 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
-                          Restaurar
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            disabled={!canRestore}
+                            onClick={() => setRestoringTarget(rec)}
+                            className="h-9 px-3 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-900 text-xs font-semibold inline-flex items-center gap-1.5"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                            Restaurar Operação
+                          </button>
+
+                          {isFounder && !rec.purgedAt && (
+                            <button
+                              type="button"
+                              onClick={() => openImmediatePurgeModal(rec)}
+                              className="h-9 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              Excluir Definitivamente Agora
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -381,6 +508,153 @@ export function EmpresasExcluidasTab() {
               </button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Founder-Only Immediate Purge Confirmation Modal (3 simultaneous locks) */}
+      <Modal
+        open={Boolean(immediatePurgeTarget) && isFounder}
+        title="Excluir Definitivamente Agora"
+        description={
+          immediatePurgeTarget
+            ? `Encerrar janela de restauração e anonimizar "${immediatePurgeTarget.displayName}"`
+            : ''
+        }
+        onClose={closeImmediatePurgeModal}
+      >
+        {immediatePurgeTarget && isFounder && (
+          <form onSubmit={handleConfirmImmediatePurge} className="space-y-4" noValidate>
+            {/* Operation highlight + timing metadata */}
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-2">
+              <div>
+                <p className="text-[11px] font-medium text-slate-500">
+                  Operação selecionada para expurgo imediato
+                </p>
+                <p className="text-base font-semibold text-slate-950 mt-0.5">
+                  {immediatePurgeTarget.displayName}
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-200/80 text-xs text-slate-600">
+                <p>
+                  Excluída{' '}
+                  <strong className="text-slate-900">
+                    {formatDaysAgoLabel(computeDaysSinceDeleted(immediatePurgeTarget.deletedAt))}
+                  </strong>
+                </p>
+                <p>
+                  Expurgo automático seria em{' '}
+                  <strong className="font-mono tabular-nums text-slate-900">
+                    {formatPtBrDateTime(immediatePurgeTarget.purgeAfter)}
+                  </strong>
+                </p>
+              </div>
+            </div>
+
+            {/* Irreversible warning */}
+            <div
+              role="alert"
+              className="rounded-xl border border-red-300 bg-red-50 p-3.5 flex items-start gap-2.5 text-xs text-red-900 leading-relaxed"
+            >
+              <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+              <p>
+                Esta ação encerra a janela de restauração agora. A operação e seus dados pessoais
+                serão anonimizados/excluídos definitivamente e não poderão ser restaurados, nem pelo
+                fundador.
+              </p>
+            </div>
+
+            {/* Lock 1: Irreversibility checkbox */}
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-white cursor-pointer text-xs text-slate-800">
+              <input
+                type="checkbox"
+                checked={purgeAcknowledged}
+                onChange={(e) => setPurgeAcknowledged(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-red-600 focus:ring-red-500"
+              />
+              <span>Estou ciente de que esta exclusão é definitiva e irreversível</span>
+            </label>
+
+            {/* Lock 2: Exact operation name */}
+            <div>
+              <label
+                htmlFor="immediate-purge-typed-name"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Digite exatamente o nome da operação:{' '}
+                <span className="font-semibold text-slate-950">
+                  {immediatePurgeTarget.displayName}
+                </span>
+              </label>
+              <input
+                id="immediate-purge-typed-name"
+                type="text"
+                autoComplete="off"
+                value={purgeTypedName}
+                onChange={(e) => setPurgeTypedName(e.target.value)}
+                placeholder={immediatePurgeTarget.displayName}
+                className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+              />
+            </div>
+
+            {/* Lock 3: Google Authenticator 6-digit TOTP */}
+            <div>
+              <label
+                htmlFor="immediate-purge-totp"
+                className="block text-xs font-medium text-slate-700 mb-1.5"
+              >
+                Código atual do Google Authenticator (6 dígitos)
+              </label>
+              <input
+                id="immediate-purge-totp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={purgeTotpCode}
+                onChange={(e) => setPurgeTotpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                placeholder="000000"
+                className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm font-mono tracking-widest text-slate-900"
+              />
+            </div>
+
+            {purgeError && (
+              <div
+                role="alert"
+                className="p-3 rounded-lg bg-red-50 border border-red-200 text-xs text-red-700"
+              >
+                {purgeError}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-200 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5">
+              <button
+                type="button"
+                autoFocus
+                disabled={purgingNow}
+                onClick={closeImmediatePurgeModal}
+                className="h-10 px-5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={!canConfirmImmediatePurge}
+                className="h-10 px-5 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                {purgingNow ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    Expurgando...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Excluir Definitivamente
+                  </>
+                )}
+              </button>
+            </div>
+          </form>
         )}
       </Modal>
     </div>

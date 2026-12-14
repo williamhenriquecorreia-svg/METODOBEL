@@ -12,6 +12,7 @@ import {
 } from './totp';
 import {
   isAdminRole,
+  isFounderRole,
   isTeamMemberRole,
   normalizeUserRole,
   type D1Database,
@@ -559,6 +560,97 @@ export async function executeSoftDeleteCompany(params: {
 }
 
 /**
+ * Shared PII anonymization & purge routine reused identically by both:
+ *  - Post-30-day scheduled/bulk expiration purge
+ *  - Founder-only immediate purge before the 30-day window expires
+ */
+async function anonymizeAndPurgeCompanyRow(
+  db: D1Database,
+  row: { id: string; tenant_id: string },
+  nowIso: string
+): Promise<boolean> {
+  const anonCompanyLabel = `Operação Anonimizada (${row.id.slice(-6)})`;
+  const results = await db.batch<{ meta?: { changes?: number } }>([
+    db
+      .prepare(
+        `UPDATE companies
+         SET legal_name = ?,
+             trade_name = NULL,
+             document = 'ANONIMIZADO',
+             whatsapp = 'ANONIMIZADO',
+             city_state = 'ANONIMIZADO',
+             pix_key = NULL,
+             active = 0,
+             purged_at = ?,
+             updated_at = ?
+         WHERE id = ? AND tenant_id = ? AND purged_at IS NULL`
+      )
+      .bind(anonCompanyLabel, nowIso, nowIso, row.id, row.tenant_id),
+    db
+      .prepare(
+        `UPDATE clients
+         SET name = 'Cliente Anonimizado',
+             document = NULL,
+             whatsapp = 'ANONIMIZADO',
+             email = NULL,
+             notes = NULL,
+             updated_at = ?
+         WHERE company_id = ? AND tenant_id = ?`
+      )
+      .bind(nowIso, row.id, row.tenant_id),
+    db
+      .prepare(
+        `UPDATE contracts
+         SET title = 'Contrato Arquivado',
+             content_html = '[Conteúdo anonimizado após 30 dias da exclusão da operação]',
+             signer_name = NULL,
+             signer_cpf = NULL,
+             signature_image_base64 = NULL,
+             sign_token = NULL,
+             updated_at = ?
+         WHERE company_id = ? AND tenant_id = ?`
+      )
+      .bind(nowIso, row.id, row.tenant_id),
+    db
+      .prepare(
+        `UPDATE charges
+         SET description = 'Registro fiscal preservado',
+             payment_link = NULL,
+             pix_copy_paste = NULL,
+             boleto_barcode = NULL,
+             updated_at = ?
+         WHERE company_id = ? AND tenant_id = ?`
+      )
+      .bind(nowIso, row.id, row.tenant_id),
+    db
+      .prepare(
+        `UPDATE events
+         SET title = 'Evento Arquivado',
+             location = 'ANONIMIZADO',
+             guests_json = '[]',
+             portal_token = NULL,
+             updated_at = ?
+         WHERE company_id = ? AND tenant_id = ?`
+      )
+      .bind(nowIso, row.id, row.tenant_id),
+    db
+      .prepare(`DELETE FROM proposals WHERE company_id = ? AND tenant_id = ?`)
+      .bind(row.id, row.tenant_id),
+    db
+      .prepare(`DELETE FROM freelancers WHERE company_id = ? AND tenant_id = ?`)
+      .bind(row.id, row.tenant_id),
+    db
+      .prepare(`DELETE FROM expenses WHERE company_id = ? AND tenant_id = ?`)
+      .bind(row.id, row.tenant_id),
+    db
+      .prepare(`DELETE FROM inventory_items WHERE company_id = ? AND tenant_id = ?`)
+      .bind(row.id, row.tenant_id),
+  ]);
+
+  return Number(results[0]?.meta?.changes ?? 0) > 0;
+}
+
+/**
  * Permanently purges / anonymizes PII from companies whose 30-day soft-delete window expired,
  * preserving minimal non-PII fiscal records (`charges` amounts/status/dates and `contracts`
  * code/status/hash without signer PII) to avoid breaking fiscal/accounting integrity.
@@ -593,83 +685,8 @@ export async function purgeExpiredDeletedCompanies(
   const purgedCompanyIds: string[] = [];
 
   for (const row of expiredRows) {
-    const anonCompanyLabel = `Operação Anonimizada (${row.id.slice(-6)})`;
-    await db.batch([
-      db
-        .prepare(
-          `UPDATE companies
-           SET legal_name = ?,
-               trade_name = NULL,
-               document = 'ANONIMIZADO',
-               whatsapp = 'ANONIMIZADO',
-               city_state = 'ANONIMIZADO',
-               pix_key = NULL,
-               active = 0,
-               purged_at = ?,
-               updated_at = ?
-           WHERE id = ? AND tenant_id = ? AND purged_at IS NULL`
-        )
-        .bind(anonCompanyLabel, nowIso, nowIso, row.id, row.tenant_id),
-      db
-        .prepare(
-          `UPDATE clients
-           SET name = 'Cliente Anonimizado',
-               document = NULL,
-               whatsapp = 'ANONIMIZADO',
-               email = NULL,
-               notes = NULL,
-               updated_at = ?
-           WHERE company_id = ? AND tenant_id = ?`
-        )
-        .bind(nowIso, row.id, row.tenant_id),
-      db
-        .prepare(
-          `UPDATE contracts
-           SET title = 'Contrato Arquivado',
-               content_html = '[Conteúdo anonimizado após 30 dias da exclusão da operação]',
-               signer_name = NULL,
-               signer_cpf = NULL,
-               signature_image_base64 = NULL,
-               sign_token = NULL,
-               updated_at = ?
-           WHERE company_id = ? AND tenant_id = ?`
-        )
-        .bind(nowIso, row.id, row.tenant_id),
-      db
-        .prepare(
-          `UPDATE charges
-           SET description = 'Registro fiscal preservado',
-               payment_link = NULL,
-               pix_copy_paste = NULL,
-               boleto_barcode = NULL,
-               updated_at = ?
-           WHERE company_id = ? AND tenant_id = ?`
-        )
-        .bind(nowIso, row.id, row.tenant_id),
-      db
-        .prepare(
-          `UPDATE events
-           SET title = 'Evento Arquivado',
-               location = 'ANONIMIZADO',
-               guests_json = '[]',
-               portal_token = NULL,
-               updated_at = ?
-           WHERE company_id = ? AND tenant_id = ?`
-        )
-        .bind(nowIso, row.id, row.tenant_id),
-      db
-        .prepare(`DELETE FROM proposals WHERE company_id = ? AND tenant_id = ?`)
-        .bind(row.id, row.tenant_id),
-      db
-        .prepare(`DELETE FROM freelancers WHERE company_id = ? AND tenant_id = ?`)
-        .bind(row.id, row.tenant_id),
-      db
-        .prepare(`DELETE FROM expenses WHERE company_id = ? AND tenant_id = ?`)
-        .bind(row.id, row.tenant_id),
-      db
-        .prepare(`DELETE FROM inventory_items WHERE company_id = ? AND tenant_id = ?`)
-        .bind(row.id, row.tenant_id),
-    ]);
+    const purged = await anonymizeAndPurgeCompanyRow(db, row, nowIso);
+    if (!purged) continue;
 
     await recordAdminAuditLog(db, {
       actorUserId: actor?.id || 'system-retention-purge',
@@ -690,6 +707,232 @@ export async function purgeExpiredDeletedCompanies(
   };
 }
 
+export type ImmediatePurgeOutcome =
+  | {
+      ok: true;
+      alreadyPurged: boolean;
+      companyId: string;
+      purgedAt: string;
+      message: string;
+    }
+  | {
+      ok: false;
+      status: number;
+      code: string;
+      error: string;
+    };
+
+/**
+ * Founder-only immediate purge before the 30-day retention window expires.
+ * Validation order:
+ *  1. Verified founder session & live D1 founder role (HTTP 403 otherwise)
+ *  2. Operation exists (HTTP 404), idempotency if already purged (HTTP 200), and is in restoration window (HTTP 409 if active)
+ *  3. Exact typed operation name match (HTTP 400)
+ *  4. Explicit irreversibility acknowledgement checkbox (HTTP 400)
+ *  5. Valid, non-reused 6-digit Google Authenticator TOTP code (HTTP 400/401/403/503)
+ * Reuses the exact same `anonymizeAndPurgeCompanyRow` routine used after 30 days.
+ */
+export async function executeImmediatePurgeCompanyForFounder(params: {
+  db: D1Database;
+  env: Env;
+  actor: ActorAuthRow;
+  companyId: string;
+  body: {
+    typedCompanyName?: unknown;
+    acknowledged?: unknown;
+    totpCode?: unknown;
+  };
+  nowMs?: number;
+}): Promise<ImmediatePurgeOutcome> {
+  const { db, env, actor, companyId, body } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (!isFounderRole(actor.role, actor.email)) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'FOUNDER_ONLY',
+      error: 'Acesso restrito ao Fundador autenticado.',
+    };
+  }
+
+  const company = await db
+    .prepare(
+      `SELECT id, tenant_id, owner_id, type, legal_name, trade_name, document, tax_regime,
+              whatsapp, city_state, pix_key, active, deleted_at, deleted_by, purge_after, purged_at,
+              created_at, updated_at
+       FROM companies WHERE id = ? LIMIT 1`
+    )
+    .bind(companyId)
+    .first<CompanyDbRow>();
+
+  if (!company) {
+    return {
+      ok: false,
+      status: 404,
+      code: 'COMPANY_NOT_FOUND',
+      error: 'Operação não encontrada.',
+    };
+  }
+
+  if (company.purged_at) {
+    return {
+      ok: true,
+      alreadyPurged: true,
+      companyId: company.id,
+      purgedAt: company.purged_at,
+      message: 'Esta operação já foi expurgada definitivamente.',
+    };
+  }
+
+  if (!company.deleted_at) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'COMPANY_NOT_IN_RESTORATION_WINDOW',
+      error: 'Esta operação não está na janela de restauração para expurgo imediato.',
+    };
+  }
+
+  const displayName = getCompanyDisplayNameFromRow(company);
+  const typedName = typeof body.typedCompanyName === 'string' ? body.typedCompanyName.trim() : '';
+  if (!typedName || typedName !== displayName.trim()) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'COMPANY_NAME_MISMATCH',
+      error: 'O nome digitado não confere exatamente com o nome da operação.',
+    };
+  }
+
+  if (body.acknowledged !== true) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'ACKNOWLEDGEMENT_REQUIRED',
+      error: 'Confirme a ciência de que esta exclusão é definitiva e irreversível.',
+    };
+  }
+
+  const totpCode = typeof body.totpCode === 'string' ? body.totpCode.replace(/\s+/g, '') : '';
+  if (!/^\d{6}$/.test(totpCode)) {
+    return {
+      ok: false,
+      status: 400,
+      code: 'INVALID_TOTP_FORMAT',
+      error: 'Informe o código de 6 dígitos do Google Authenticator.',
+    };
+  }
+
+  if (Number(actor.totp_enabled) !== 1 || !actor.totp_secret_enc) {
+    return {
+      ok: false,
+      status: 403,
+      code: 'TOTP_NOT_ENABLED',
+      error: 'Ative o Google Authenticator na sua conta antes de executar o expurgo definitivo.',
+    };
+  }
+
+  const cryptoCtx = resolveTotpEncryptionContext(env);
+  if (!cryptoCtx) {
+    return {
+      ok: false,
+      status: 503,
+      code: 'TOTP_CRYPTO_UNAVAILABLE',
+      error: 'Não foi possível validar o Google Authenticator no momento. Tente novamente em instantes.',
+    };
+  }
+
+  let decrypted: Awaited<ReturnType<typeof decryptTotpSecretWithContext>>;
+  try {
+    decrypted = await decryptTotpSecretWithContext(actor.totp_secret_enc, cryptoCtx);
+  } catch {
+    return {
+      ok: false,
+      status: 503,
+      code: 'TOTP_DECRYPTION_FAILED',
+      error: 'Não foi possível validar a verificação em dois fatores.',
+    };
+  }
+
+  const totpCheck = await verifyTotpCode(decrypted.secret, totpCode, 1, nowMs);
+  if (!totpCheck.valid || totpCheck.matchedStep === null) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'INVALID_TOTP_CODE',
+      error: 'Código do Google Authenticator incorreto ou expirado.',
+    };
+  }
+
+  if (actor.totp_last_step !== null && totpCheck.matchedStep <= Number(actor.totp_last_step)) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'TOTP_CODE_REUSED',
+      error: 'Este código do Google Authenticator já foi utilizado. Aguarde o próximo código de 30 segundos.',
+    };
+  }
+
+  const migratedSecretEnc = decrypted.needsMigration
+    ? await encryptTotpSecretWithContext(decrypted.secret, cryptoCtx)
+    : null;
+
+  const purgedNow = await anonymizeAndPurgeCompanyRow(
+    db,
+    { id: company.id, tenant_id: company.tenant_id },
+    nowIso
+  );
+
+  if (!purgedNow) {
+    const raced = await db
+      .prepare(`SELECT purged_at FROM companies WHERE id = ? LIMIT 1`)
+      .bind(company.id)
+      .first<{ purged_at: string | null }>();
+    return {
+      ok: true,
+      alreadyPurged: true,
+      companyId: company.id,
+      purgedAt: raced?.purged_at || nowIso,
+      message: 'Esta operação já foi expurgada definitivamente.',
+    };
+  }
+
+  if (migratedSecretEnc) {
+    await db
+      .prepare(
+        `UPDATE users SET totp_last_step = ?, totp_secret_enc = ?, updated_at = ? WHERE id = ?`
+      )
+      .bind(totpCheck.matchedStep, migratedSecretEnc, nowIso, actor.id)
+      .run();
+  } else {
+    await db
+      .prepare(`UPDATE users SET totp_last_step = ?, updated_at = ? WHERE id = ?`)
+      .bind(totpCheck.matchedStep, nowIso, actor.id)
+      .run();
+  }
+
+  // Record audit log WITHOUT passwords, TOTP codes, or complete personal data
+  await recordAdminAuditLog(db, {
+    actorUserId: actor.id,
+    actorEmail: actor.email,
+    actorRole: 'founder',
+    action: 'COMPANY_IMMEDIATE_PURGED',
+    targetUserId: company.id,
+    targetEmail: null,
+    detail: `Expurgo imediato (antes do prazo de 30 dias) executado pelo Fundador para operação ${company.id} (tenant ${company.tenant_id}) em ${nowIso}; prazo normal seria ${company.purge_after || 'N/A'}. Dados pessoais removidos/anonimizados e registros fiscais mínimos preservados.`,
+  });
+
+  return {
+    ok: true,
+    alreadyPurged: false,
+    companyId: company.id,
+    purgedAt: nowIso,
+    message: 'Operação expurgada e anonimizada definitivamente antes do prazo de 30 dias.',
+  };
+}
+
 export async function listDeletedCompaniesForAdmin(
   db: D1Database,
   nowMs = Date.now()
@@ -702,6 +945,7 @@ export async function listDeletedCompaniesForAdmin(
        FROM companies c
        LEFT JOIN users u ON u.id = c.owner_id
        WHERE c.deleted_at IS NOT NULL
+         AND c.purged_at IS NULL
        ORDER BY c.deleted_at DESC`
     )
     .all<{

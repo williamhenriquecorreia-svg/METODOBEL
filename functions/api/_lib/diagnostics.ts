@@ -46,7 +46,7 @@ function hasEnvValue(value: unknown, minLength = 1): boolean {
 }
 
 /**
- * Builds an administrator-only environment configuration diagnostic.
+ * Builds a founder-only environment configuration diagnostic.
  * Strictly returns ONLY boolean/status flags, operational mode labels, and setup instructions —
  * NEVER returns secret values, prefixes, hashes, or internal env payloads.
  */

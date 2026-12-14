@@ -120,6 +120,10 @@ function getAuditActionMeta(action: string): {
       return { label: 'Operação Restaurada', tone: 'success' };
     case 'COMPANY_PURGED':
       return { label: 'Expurgo Pós-30 Dias', tone: 'warning' };
+    case 'COMPANY_IMMEDIATE_PURGED':
+      return { label: 'Expurgo Imediato (Fundador)', tone: 'danger' };
+    case 'CONFIG_DIAGNOSTICS_ACCESS_DENIED':
+      return { label: 'Acesso Negado (Diagnóstico)', tone: 'danger' };
     default:
       return { label: action, tone: 'neutral' };
   }
@@ -483,7 +487,7 @@ export function SoberaniaFundadorTab() {
         </div>
       ) : (
         <>
-          {/* Environment Configuration Diagnostics (Founder/Master Admin only, zero secrets) */}
+          {/* Environment Configuration Diagnostics (Founder-only, zero secrets) */}
           <ConfigDiagnosticsPanel diagnostics={snapshot?.configDiagnostics} />
 
           {/* Master Admins Management */}

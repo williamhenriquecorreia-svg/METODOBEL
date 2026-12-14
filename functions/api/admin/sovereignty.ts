@@ -92,7 +92,8 @@ async function requireFounderActor(request: Request, env: Env) {
       created_at: string;
     }>();
 
-  if (!actor || !isFounderRole(actor.role, actor.email)) {
+  const jwtRole = normalizeUserRole(auth.claims.role, auth.claims.email);
+  if (jwtRole !== 'founder' || !actor || !isFounderRole(actor.role, actor.email)) {
     return {
       ok: false as const,
       response: errorJsonResponse(

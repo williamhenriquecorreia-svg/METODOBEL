@@ -134,20 +134,21 @@ export function TorreMentorModule() {
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [clientsStatus, finData, catData] = await Promise.all([
+      const [clientsStatus, finData, catData, diagData] = await Promise.all([
         storageService.getMentorClientsWithStatus(),
         financeService.getPlatformFinanceMetrics(),
         storageService.getMentorshipCatalog(),
+        isFounder ? storageService.getConfigDiagnostics().catch(() => null) : Promise.resolve(null),
       ]);
       setClients(clientsStatus.clients);
       setEmailDeliveryStatus(clientsStatus.emailDeliveryStatus || null);
-      setConfigDiagnostics(clientsStatus.configDiagnostics || null);
+      setConfigDiagnostics(isFounder ? diagData : null);
       setFinanceMetrics(finData);
       setCatalog(catData);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [isFounder]);
 
   useEffect(() => {
     loadAll();
@@ -493,7 +494,9 @@ export function TorreMentorModule() {
             onInspectClient={setInspectClient}
             onToggleSuspension={handleToggleSuspension}
           />
-          <ConfigDiagnosticsPanel diagnostics={configDiagnostics} />
+          {isFounder && configDiagnostics && (
+            <ConfigDiagnosticsPanel diagnostics={configDiagnostics} />
+          )}
         </div>
       ) : activeTab === 'conteudo' ? (
         <GestorMentoriaTab

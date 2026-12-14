@@ -34,6 +34,7 @@ import {
 import { onRequestGet as companyPreviewGet } from '../functions/api/companies/[id]/deletion-preview';
 import { onRequestGet as adminDeletedListGet } from '../functions/api/admin/deleted-companies';
 import { onRequestPost as adminDeletedRestorePost } from '../functions/api/admin/deleted-companies/[id]/restore';
+import { onRequestPost as adminDeletedPurgeNowPost } from '../functions/api/admin/deleted-companies/[id]/purge-now';
 import { onRequestPost as adminDeletedPurgePost } from '../functions/api/admin/deleted-companies/purge';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
 import { onRequestGet as publicPortalGet } from '../functions/api/public/portal';
@@ -1159,6 +1160,506 @@ test('Company Deletion Tests 1-8: blockers (409), 3-lock + anti-replay (400/401)
       serializedLogs.includes(forbiddenSecretOrPii),
       false,
       `Audit logs must never leak sensitive data: ${forbiddenSecretOrPii}`
+    );
+  }
+});
+
+test('Founder-only Immediate Purge (before 30 days) + Bulk Purge RBAC + Master Admin 30d restore preserved', async () => {
+  const h = createHarness();
+  const founder = await activateAccountWithTotp(
+    h,
+    'willian.correia@buffetech.com.br',
+    'TestFounderInit#2026!'
+  );
+  const masterAdmin = await activateAccountWithTotp(
+    h,
+    'adm.mestre@buffetech.com.br',
+    'TestMasterInit#2026!'
+  );
+  const tenant = await provisionClientUser(h, masterAdmin.token, {
+    name: 'João Banquete',
+    email: 'joao@banquetesilva.com.br',
+    companyName: 'Banquete Silva',
+  });
+
+  // Create active company and a company to soft-delete (deleted 2 days ago, 28 days remaining)
+  const activeComp = await createCompanyApi(h, tenant.token, {
+    tradeName: 'Banquete Matriz Ativa',
+    legalName: 'Banquete Silva Matriz Ltda',
+    cnpj: '21.333.444/0001-55',
+  });
+  const targetComp = await createCompanyApi(h, tenant.token, {
+    tradeName: 'Banquete Espaço Jardim',
+    legalName: 'Banquete Espaço Jardim Eventos Ltda',
+    cnpj: '31.444.555/0001-66',
+    pixKey: 'pix-secreta-jardim@banquete.com.br',
+  });
+  const restorableComp = await createCompanyApi(h, tenant.token, {
+    tradeName: 'Banquete Restaurável',
+    legalName: 'Banquete Restaurável Ltda',
+    cnpj: '41.555.666/0001-77',
+  });
+
+  const nowIso = new Date().toISOString();
+  const pastDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+  // Seed PII + fiscal history on targetComp so we verify exact same anonymization routine as post-30d purge
+  await h.db
+    .prepare(
+      `INSERT INTO clients (id, tenant_id, owner_id, company_id, name, document, whatsapp, email, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      'cli-imm-1',
+      tenant.tenantId,
+      tenant.userId,
+      targetComp.id,
+      'Noiva Juliana',
+      '444.555.666-77',
+      '(11) 96666-5555',
+      'juliana.noiva@example.com',
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  await h.db
+    .prepare(
+      `INSERT INTO events (id, tenant_id, owner_id, company_id, client_id, title, event_type, event_date, guests_count, location, estimated_value, status, portal_token, guests_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      'evt-imm-1',
+      tenant.tenantId,
+      tenant.userId,
+      targetComp.id,
+      'cli-imm-1',
+      'Casamento Juliana & Marcos',
+      'Casamento',
+      pastDate,
+      220,
+      'Espaço Jardim - Rua Secreta, 100',
+      45000,
+      'CONCLUIDO',
+      'portal-imm-1',
+      '[{"name":"Convidado VIP"}]',
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  await h.db
+    .prepare(
+      `INSERT INTO charges (id, tenant_id, owner_id, company_id, client_id, event_id, description, method, amount_gross, split_fee, amount_net, due_date, status, payment_link, pix_copy_paste, paid_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      'chg-imm-1',
+      tenant.tenantId,
+      tenant.userId,
+      targetComp.id,
+      'cli-imm-1',
+      'evt-imm-1',
+      'Parcela final casamento Juliana',
+      'PIX',
+      45000,
+      900,
+      44100,
+      pastDate,
+      'PAGO',
+      'https://pay.example.com/imm-1',
+      '00020101021226PIXSECRET',
+      nowIso,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  await h.db
+    .prepare(
+      `INSERT INTO contracts (id, tenant_id, owner_id, company_id, client_id, event_id, code, title, content_html, status, sign_token, signer_name, signer_cpf, signature_image_base64, signature_hash, signed_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      'ctr-imm-1',
+      tenant.tenantId,
+      tenant.userId,
+      targetComp.id,
+      'cli-imm-1',
+      'evt-imm-1',
+      'CTR-IMM-2026',
+      'Contrato Banquete Jardim - Noiva Juliana',
+      '<p>CPF 444.555.666-77 Assinado</p>',
+      'ASSINADO',
+      'sign-imm-1',
+      'Juliana Noiva',
+      '444.555.666-77',
+      'data:image/png;base64,iVBORw0KGgo=',
+      'sha256-imm-fiscal-hash',
+      nowIso,
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  await h.db
+    .prepare(
+      `INSERT INTO proposals (id, tenant_id, owner_id, company_id, code, lead_name, client_whatsapp, event_type, event_date, total_amount, status, public_token, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      'prop-imm-1',
+      tenant.tenantId,
+      tenant.userId,
+      targetComp.id,
+      'PROP-IMM-1',
+      'Juliana',
+      '(11) 96666-5555',
+      'Casamento',
+      pastDate,
+      45000,
+      'APROVADA',
+      'prop-imm-tok',
+      nowIso,
+      nowIso
+    )
+    .run();
+
+  // Align totp_last_step for tenant & founder so multiple monotonic codes work within same test run
+  const baseStep = Math.floor(Date.now() / 1000 / 30);
+  await h.db
+    .prepare('UPDATE users SET totp_last_step = ? WHERE id IN (?, ?)')
+    .bind(baseStep - 4, tenant.userId, founder.userId)
+    .run();
+
+  // Soft-delete targetComp and restorableComp
+  const delTarget = await h.call(
+    companyDelete,
+    `https://app.buffetech.com.br/api/companies/${targetComp.id}`,
+    {
+      method: 'DELETE',
+      token: tenant.token,
+      params: { id: targetComp.id },
+      body: {
+        typedCompanyName: 'Banquete Espaço Jardim',
+        acknowledged: true,
+        totpCode: await generateTotpAtStep(tenant.totpSecret, baseStep - 1),
+      },
+    }
+  );
+  assert.equal(delTarget.status, 200);
+
+  const delRestorable = await h.call(
+    companyDelete,
+    `https://app.buffetech.com.br/api/companies/${restorableComp.id}`,
+    {
+      method: 'DELETE',
+      token: tenant.token,
+      params: { id: restorableComp.id },
+      body: {
+        typedCompanyName: 'Banquete Restaurável',
+        acknowledged: true,
+        totpCode: await generateTotpAtStep(tenant.totpSecret, baseStep),
+      },
+    }
+  );
+  assert.equal(delRestorable.status, 200);
+
+  // Set targetComp deleted 2 days ago (28 days remaining inside 30-day window)
+  const twoDaysAgoIso = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString();
+  const twentyEightDaysLaterIso = new Date(Date.now() + 28 * 24 * 60 * 60 * 1000).toISOString();
+  await h.db
+    .prepare('UPDATE companies SET deleted_at = ?, purge_after = ? WHERE id = ?')
+    .bind(twoDaysAgoIso, twentyEightDaysLaterIso, targetComp.id)
+    .run();
+
+  const founderTotpStep0 = await generateTotpAtStep(founder.totpSecret, baseStep);
+
+  // 1. Unauthenticated -> HTTP 401 on purge-now and bulk purge
+  const unauthPurgeNow = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Banquete Espaço Jardim', acknowledged: true, totpCode: founderTotpStep0 },
+    }
+  );
+  assert.equal(unauthPurgeNow.status, 401);
+
+  const unauthBulkPurge = await h.call(
+    adminDeletedPurgePost,
+    'https://app.buffetech.com.br/api/admin/deleted-companies/purge',
+    { body: {} }
+  );
+  assert.equal(unauthBulkPurge.status, 401);
+
+  // 2. Client -> HTTP 403 on purge-now and bulk purge
+  const clientPurgeNow = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: tenant.token,
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Banquete Espaço Jardim', acknowledged: true, totpCode: founderTotpStep0 },
+    }
+  );
+  assert.equal(clientPurgeNow.status, 403);
+
+  const clientBulkPurge = await h.call(
+    adminDeletedPurgePost,
+    'https://app.buffetech.com.br/api/admin/deleted-companies/purge',
+    { token: tenant.token, body: {} }
+  );
+  assert.equal(clientBulkPurge.status, 403);
+
+  // 3. Master Admin -> HTTP 403 on purge-now and bulk purge; operation stays deleted & restorable!
+  const masterTotpStep0 = await generateTotpAtStep(masterAdmin.totpSecret, baseStep);
+  const masterPurgeNow = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: masterAdmin.token,
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Banquete Espaço Jardim', acknowledged: true, totpCode: masterTotpStep0 },
+    }
+  );
+  assert.equal(masterPurgeNow.status, 403);
+  assert.equal(masterPurgeNow.data.code, 'FOUNDER_ONLY');
+
+  const masterBulkPurge = await h.call(
+    adminDeletedPurgePost,
+    'https://app.buffetech.com.br/api/admin/deleted-companies/purge',
+    { token: masterAdmin.token, body: {} }
+  );
+  assert.equal(masterBulkPurge.status, 403);
+  assert.equal(masterBulkPurge.data.code, 'FOUNDER_ONLY');
+
+  // Master Admin STILL preserves ability to restore restorableComp within 30 days
+  const masterRestoreRes = await h.call(
+    adminDeletedRestorePost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${restorableComp.id}/restore`,
+    { token: masterAdmin.token, params: { id: restorableComp.id }, body: {} }
+  );
+  assert.equal(masterRestoreRes.status, 200);
+  assert.equal(masterRestoreRes.data.alreadyActive, false);
+
+  // 4. Founder validation checks on purge-now (active op 409, mismatched name 400, missing ack 400, wrong TOTP 401)
+  const activeOpPurge = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${activeComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: activeComp.id },
+      body: { typedCompanyName: 'Banquete Matriz Ativa', acknowledged: true, totpCode: founderTotpStep0 },
+    }
+  );
+  assert.equal(activeOpPurge.status, 409);
+
+  const wrongNamePurge = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Nome Errado', acknowledged: true, totpCode: founderTotpStep0 },
+    }
+  );
+  assert.equal(wrongNamePurge.status, 400);
+
+  const noAckPurge = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Banquete Espaço Jardim', acknowledged: false, totpCode: founderTotpStep0 },
+    }
+  );
+  assert.equal(noAckPurge.status, 400);
+
+  const wrongTotpPurge = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: { typedCompanyName: 'Banquete Espaço Jardim', acknowledged: true, totpCode: '000000' },
+    }
+  );
+  assert.equal(wrongTotpPurge.status, 401);
+
+  // Verify targetComp was NOT purged during failed validations
+  const stillDeleted = await h.db
+    .prepare('SELECT purged_at FROM companies WHERE id = ?')
+    .bind(targetComp.id)
+    .first<{ purged_at: string | null }>();
+  assert.equal(stillDeleted?.purged_at, null);
+
+  // 5. TOTP anti-replay check: consume baseStep - 1, then try reusing baseStep - 1 -> 401
+  const founderStepMinus1 = await generateTotpAtStep(founder.totpSecret, baseStep - 1);
+  // Simulate founder having used baseStep - 1 right before this call
+  await h.db
+    .prepare('UPDATE users SET totp_last_step = ? WHERE id = ?')
+    .bind(baseStep - 1, founder.userId)
+    .run();
+
+  const replayTotpPurge = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: {
+        typedCompanyName: 'Banquete Espaço Jardim',
+        acknowledged: true,
+        totpCode: founderStepMinus1,
+      },
+    }
+  );
+  assert.equal(replayTotpPurge.status, 401);
+  assert.equal(replayTotpPurge.data.code, 'TOTP_CODE_REUSED');
+
+  // 6. Founder executes valid immediate purge before 30-day window expires -> HTTP 200
+  const okPurgeNow = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: {
+        typedCompanyName: 'Banquete Espaço Jardim',
+        acknowledged: true,
+        totpCode: founderTotpStep0,
+      },
+    }
+  );
+  assert.equal(okPurgeNow.status, 200);
+  assert.equal(okPurgeNow.data.alreadyPurged, false);
+  assert.ok(okPurgeNow.data.purgedAt);
+
+  // Idempotent repeat call -> HTTP 200 alreadyPurged: true
+  const repeatPurgeNow = await h.call(
+    adminDeletedPurgeNowPost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/purge-now`,
+    {
+      token: founder.token,
+      params: { id: targetComp.id },
+      body: {
+        typedCompanyName: 'Banquete Espaço Jardim',
+        acknowledged: true,
+        totpCode: founderTotpStep0,
+      },
+    }
+  );
+  assert.equal(repeatPurgeNow.status, 200);
+  assert.equal(repeatPurgeNow.data.alreadyPurged, true);
+
+  // Verify identical anonymization + minimal fiscal preservation
+  const purgedCompRow = await h.db
+    .prepare('SELECT legal_name, trade_name, document, whatsapp, pix_key, purged_at FROM companies WHERE id = ?')
+    .bind(targetComp.id)
+    .first<Record<string, string | null>>();
+  assert.equal(purgedCompRow?.document, 'ANONIMIZADO');
+  assert.equal(purgedCompRow?.whatsapp, 'ANONIMIZADO');
+  assert.equal(purgedCompRow?.pix_key, null);
+  assert.equal(purgedCompRow?.trade_name, null);
+  assert.ok(purgedCompRow?.purged_at);
+
+  const purgedCliRow = await h.db
+    .prepare('SELECT name, document, whatsapp, email FROM clients WHERE id = ?')
+    .bind('cli-imm-1')
+    .first<Record<string, string | null>>();
+  assert.equal(purgedCliRow?.name, 'Cliente Anonimizado');
+  assert.equal(purgedCliRow?.document, null);
+  assert.equal(purgedCliRow?.email, null);
+
+  const preservedChg = await h.db
+    .prepare('SELECT amount_gross, split_fee, amount_net, status, payment_link, pix_copy_paste FROM charges WHERE id = ?')
+    .bind('chg-imm-1')
+    .first<Record<string, unknown>>();
+  assert.equal(preservedChg?.amount_gross, 45000);
+  assert.equal(preservedChg?.split_fee, 900);
+  assert.equal(preservedChg?.amount_net, 44100);
+  assert.equal(preservedChg?.status, 'PAGO');
+  assert.equal(preservedChg?.payment_link, null);
+  assert.equal(preservedChg?.pix_copy_paste, null);
+
+  const preservedCtr = await h.db
+    .prepare('SELECT code, status, signature_hash, signer_name, signer_cpf, signature_image_base64 FROM contracts WHERE id = ?')
+    .bind('ctr-imm-1')
+    .first<Record<string, string | null>>();
+  assert.equal(preservedCtr?.code, 'CTR-IMM-2026');
+  assert.equal(preservedCtr?.status, 'ASSINADO');
+  assert.equal(preservedCtr?.signature_hash, 'sha256-imm-fiscal-hash');
+  assert.equal(preservedCtr?.signer_name, null);
+  assert.equal(preservedCtr?.signer_cpf, null);
+  assert.equal(preservedCtr?.signature_image_base64, null);
+
+  const remProps = await h.db
+    .prepare('SELECT COUNT(*) AS cnt FROM proposals WHERE company_id = ?')
+    .bind(targetComp.id)
+    .first<{ cnt: number }>();
+  assert.equal(Number(remProps?.cnt ?? 0), 0);
+
+  // Disappears from deleted list and active list, and restore returns 409 even for Founder
+  const deletedListAfter = await h.call(
+    adminDeletedListGet,
+    'https://app.buffetech.com.br/api/admin/deleted-companies',
+    { method: 'GET', token: founder.token }
+  );
+  assert.equal(deletedListAfter.status, 200);
+  const listedDeletedIds = (deletedListAfter.data.deletedCompanies as Array<{ id: string }>).map(
+    (r) => r.id
+  );
+  assert.equal(listedDeletedIds.includes(targetComp.id), false);
+
+  const clientListAfter = await h.call(companiesGet, 'https://app.buffetech.com.br/api/companies', {
+    method: 'GET',
+    token: tenant.token,
+  });
+  const clientActiveIds = (clientListAfter.data.companies as Array<{ id: string }>).map((c) => c.id);
+  assert.equal(clientActiveIds.includes(targetComp.id), false);
+  assert.equal(clientActiveIds.includes(activeComp.id), true);
+
+  const founderRestoreAfter = await h.call(
+    adminDeletedRestorePost,
+    `https://app.buffetech.com.br/api/admin/deleted-companies/${targetComp.id}/restore`,
+    { token: founder.token, params: { id: targetComp.id }, body: {} }
+  );
+  assert.equal(founderRestoreAfter.status, 409);
+
+  // 7. Audit log records COMPANY_IMMEDIATE_PURGED with founder & pre-deadline info, zero PII/TOTP/passwords
+  const sovAfter = await h.call(sovereigntyGet, 'https://app.buffetech.com.br/api/admin/sovereignty', {
+    method: 'GET',
+    token: founder.token,
+  });
+  assert.equal(sovAfter.status, 200);
+  const immLogs = (
+    sovAfter.data.auditLogs as Array<{
+      action: string;
+      actorEmail: string;
+      targetUserId: string | null;
+      detail: string;
+    }>
+  ).filter((l) => l.action === 'COMPANY_IMMEDIATE_PURGED' && l.targetUserId === targetComp.id);
+  assert.equal(immLogs.length, 1);
+  assert.equal(immLogs[0].actorEmail, 'willian.correia@buffetech.com.br');
+  assert.match(immLogs[0].detail, /antes do prazo de 30 dias/i);
+
+  const serializedImmLogs = JSON.stringify(immLogs);
+  for (const forbidden of [
+    '31.444.555/0001-66',
+    '444.555.666-77',
+    'pix-secreta-jardim@banquete.com.br',
+    'juliana.noiva@example.com',
+    founderTotpStep0,
+    founder.totpSecret,
+    'TestFounderInit#2026!',
+  ]) {
+    assert.equal(
+      serializedImmLogs.includes(forbidden),
+      false,
+      `Immediate purge audit log leaked sensitive data: ${forbidden}`
     );
   }
 });

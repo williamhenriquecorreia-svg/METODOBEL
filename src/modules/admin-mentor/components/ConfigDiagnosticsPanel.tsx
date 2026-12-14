@@ -1,14 +1,16 @@
 import React from 'react';
 import { CheckCircle2, Info, ServerCog, ShieldAlert } from 'lucide-react';
 import { StatusBadge } from '../../../components/ui';
-import type { AdminConfigDiagnostics } from '../../../types';
+import { useAuth } from '../../../contexts/AuthContext';
+import { isFounderRole, type AdminConfigDiagnostics } from '../../../types';
 
 interface ConfigDiagnosticsPanelProps {
   diagnostics?: AdminConfigDiagnostics | null;
 }
 
 export function ConfigDiagnosticsPanel({ diagnostics }: ConfigDiagnosticsPanelProps) {
-  if (!diagnostics) return null;
+  const { user } = useAuth();
+  if (!isFounderRole(user?.role, user?.email) || !diagnostics) return null;
 
   const { items, initialPasswordVars, summary } = diagnostics;
   const removableVars = initialPasswordVars.filter((v) => v.canRemove);
@@ -24,7 +26,7 @@ export function ConfigDiagnosticsPanel({ diagnostics }: ConfigDiagnosticsPanelPr
               Diagnóstico de Configuração do Ambiente (Cloudflare Pages)
             </h3>
             <p className="text-xs text-slate-500">
-              Visível apenas para Fundador e Admin Mestre autenticados. Exibe somente o status
+              Visível apenas para o Fundador autenticado. Exibe somente o status
               (&quot;configurado&quot; ou &quot;pendente&quot;), sem expor nenhum valor ou segredo.
             </p>
           </div>

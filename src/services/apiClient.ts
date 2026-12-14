@@ -417,21 +417,26 @@ export const apiClient = {
   async listAdminUsersWithStatus(): Promise<{
     users: RemoteAdminUser[];
     emailDeliveryStatus?: EmailDeliveryStatusSummary;
-    configDiagnostics?: AdminConfigDiagnostics;
   }> {
     const res = await apiRequest<{
       ok: boolean;
       users: RemoteAdminUser[];
       emailDeliveryStatus?: EmailDeliveryStatusSummary;
-      configDiagnostics?: AdminConfigDiagnostics;
     }>('/admin/users', {
       method: 'GET',
     });
     return {
       users: res.users || [],
       emailDeliveryStatus: res.emailDeliveryStatus,
-      configDiagnostics: res.configDiagnostics,
     };
+  },
+
+  async getConfigDiagnostics(): Promise<AdminConfigDiagnostics> {
+    const res = await apiRequest<{ ok: boolean; configDiagnostics: AdminConfigDiagnostics }>(
+      '/admin/config-diagnostics',
+      { method: 'GET' }
+    );
+    return res.configDiagnostics;
   },
 
   async listAdminUsers(): Promise<RemoteAdminUser[]> {
@@ -755,6 +760,22 @@ export const apiClient = {
     return apiRequest('/admin/deleted-companies/purge', {
       method: 'POST',
       body: {},
+    });
+  },
+
+  async purgeCompanyImmediately(
+    companyId: string,
+    payload: DeleteCompanyConfirmPayload
+  ): Promise<{
+    ok: boolean;
+    alreadyPurged: boolean;
+    companyId: string;
+    purgedAt?: string;
+    message: string;
+  }> {
+    return apiRequest(`/admin/deleted-companies/${encodeURIComponent(companyId)}/purge-now`, {
+      method: 'POST',
+      body: payload,
     });
   },
 };
