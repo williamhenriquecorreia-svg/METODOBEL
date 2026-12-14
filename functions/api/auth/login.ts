@@ -224,7 +224,13 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const acctBucket = `login_acct_fail:${await sha256Hex(email)}`;
 
   const user = await dbCheck.db
-    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE email = ? LIMIT 1`)
+    .prepare(
+      `SELECT ${USER_AUTH_SELECT_COLUMNS}
+       FROM users
+       WHERE LOWER(TRIM(email)) = ?
+       ORDER BY totp_enabled DESC, created_at ASC
+       LIMIT 1`
+    )
     .bind(email)
     .first<AuthUserRow>();
 

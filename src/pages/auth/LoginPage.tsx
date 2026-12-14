@@ -5,7 +5,12 @@ import { BrandLogo } from '../../components/ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
-import { ApiClientError, GENERIC_API_UNAVAILABLE_MESSAGE } from '../../services/apiClient';
+import {
+  ApiClientError,
+  GENERIC_API_UNAVAILABLE_MESSAGE,
+  isCloudflareApiConfigured,
+} from '../../services/apiClient';
+import { PREVIEW_ENVIRONMENT_WARNING } from '../../components/common/PreviewEnvironmentBanner';
 import { LOGIN_BANNER_URL } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
 import type { RobotProofSubmission } from '../../types';
@@ -280,6 +285,18 @@ export function LoginPage() {
                   Use o e-mail e a senha temporária fornecidos pela equipe {BRAND_CONFIG.name} ou sua
                   senha pessoal com Google Authenticator.
                 </p>
+                {!isCloudflareApiConfigured() && (
+                  <div
+                    role="status"
+                    className="mt-4 p-3 rounded-lg bg-amber-50 border border-amber-300 text-xs text-amber-950 leading-relaxed"
+                  >
+                    <p className="font-semibold">{PREVIEW_ENVIRONMENT_WARNING}</p>
+                    <p className="mt-0.5 text-amber-900">
+                      Este login usa apenas uma base isolada de demonstração no seu navegador e não
+                      valida nem altera sua conta real de produção.
+                    </p>
+                  </div>
+                )}
               </div>
 
               <form onSubmit={handleSubmit} className="space-y-4" noValidate>

@@ -13,8 +13,14 @@
  * 100% Edge-Native — zero Node.js module imports.
  */
 
-import { generateSecureToken, hashPassword } from './crypto';
+import { generateSecureToken, hashPassword, verifyPassword } from './crypto';
 import { DEFAULT_MASTER_ADMIN_EMAIL, FOUNDER_EMAIL, type D1Database, type Env } from './types';
+
+function isValidPbkdf2HashFormat(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const parts = value.split('$');
+  return parts.length === 4 && parts[0] === 'pbkdf2_sha256' && Boolean(parts[2]) && Boolean(parts[3]);
+}
 
 export const FOUNDER_BOOTSTRAP_CONFIG = {
   id: 'usr-admin-william',
@@ -445,6 +451,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
 
 let cachedBootstrapPromise: Promise<void> | null = null;
 let cachedDbInstance: D1Database | null = null;
+let cachedInitialAdminEnvValue: string | null = null;
 
 async function getTableColumns(db: D1Database, tableName: string): Promise<Set<string>> {
   try {
@@ -749,29 +756,49 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
   await cleanupLegacyDemoRecords(db);
 
   // 5. Guarantee Founder account (`willian.correia@buffetech.com.br`) idempotently.
-  //    - Existing account (with first access completed OR pending): NEVER reads or overwrites password/2FA/recovery via INITIAL_ADMIN_PASSWORD.
+  //    - Completed first access (`must_change_password = 0` AND `totp_enabled = 1` AND `totp_secret_enc` present):
+  //      INITIAL_ADMIN_PASSWORD is 100% IGNORED — never read, compared, or written.
+  //    - Incomplete first access awaiting initial password (`must_change_password = 1` AND `totp_enabled = 0`,
+  //      or legacy non-PBKDF2 hash with `totp_enabled = 0`): if INITIAL_ADMIN_PASSWORD is present and does not
+  //      match the stored hash (or temp flag is spent), align idempotently with audit log.
   //    - Missing account + INITIAL_ADMIN_PASSWORD set: one-time provision with mandatory password change & 2FA.
-  //    - Missing account + INITIAL_ADMIN_PASSWORD absent: do NOT invent/seed known passwords; app boots normally and reports pending setup in diagnostics.
-  const existingFounder = await db
+  //    - Missing account + INITIAL_ADMIN_PASSWORD absent: do NOT invent/seed known passwords; report pending in diagnostics.
+  const founderCandidates = await db
     .prepare(
-      `SELECT id, role, tenant_id, must_change_password, totp_enabled
-       FROM users WHERE LOWER(email) = ? LIMIT 1`
+      `SELECT id, email, role, tenant_id, password_hash, must_change_password,
+              temp_password_used, temp_password_expires_at, totp_enabled, totp_secret_enc
+       FROM users
+       WHERE LOWER(TRIM(email)) = ?
+       ORDER BY totp_enabled DESC, CASE WHEN id = ? THEN 0 ELSE 1 END, created_at ASC`
     )
-    .bind(FOUNDER_EMAIL)
-    .first<{
+    .bind(FOUNDER_EMAIL, FOUNDER_BOOTSTRAP_CONFIG.id)
+    .all<{
       id: string;
+      email: string;
       role: string;
       tenant_id: string;
+      password_hash: string;
       must_change_password: number;
+      temp_password_used: number;
+      temp_password_expires_at: string | null;
       totp_enabled: number;
+      totp_secret_enc: string | null;
     }>();
 
+  const existingFounder = (founderCandidates.results || [])[0] ?? null;
+
   if (existingFounder) {
-    if (existingFounder.role !== 'founder' || !existingFounder.tenant_id) {
+    const founderNeedsMetadataFix =
+      existingFounder.role !== 'founder' ||
+      !existingFounder.tenant_id ||
+      existingFounder.email !== FOUNDER_EMAIL;
+
+    if (founderNeedsMetadataFix) {
       await db
         .prepare(
           `UPDATE users
-           SET role = 'founder',
+           SET email = ?,
+               role = 'founder',
                tenant_id = COALESCE(NULLIF(tenant_id, ''), ?),
                subscription_status = 'ATIVA',
                active_modules_json = ?,
@@ -779,11 +806,79 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
            WHERE id = ?`
         )
         .bind(
+          FOUNDER_EMAIL,
           FOUNDER_BOOTSTRAP_CONFIG.tenantId,
           FOUNDER_BOOTSTRAP_CONFIG.activeModulesJson,
           existingFounder.id
         )
         .run();
+    }
+
+    const founderFirstAccessCompleted =
+      Number(existingFounder.must_change_password) === 0 &&
+      Number(existingFounder.totp_enabled) === 1 &&
+      Boolean(existingFounder.totp_secret_enc && existingFounder.totp_secret_enc.trim().length > 0);
+
+    if (!founderFirstAccessCompleted) {
+      const hasValidHash = isValidPbkdf2HashFormat(existingFounder.password_hash);
+      const awaitingInitialPassword =
+        (Number(existingFounder.must_change_password) === 1 &&
+          Number(existingFounder.totp_enabled) === 0) ||
+        (Number(existingFounder.totp_enabled) === 0 && !hasValidHash);
+
+      if (awaitingInitialPassword) {
+        const customInitialPassword =
+          typeof env?.INITIAL_ADMIN_PASSWORD === 'string'
+            ? env.INITIAL_ADMIN_PASSWORD.trim()
+            : '';
+
+        if (customInitialPassword) {
+          const passwordAlreadyAligned =
+            hasValidHash &&
+            (await verifyPassword(customInitialPassword, existingFounder.password_hash));
+          const needsInitialSync =
+            !passwordAlreadyAligned ||
+            Number(existingFounder.must_change_password) !== 1 ||
+            Number(existingFounder.temp_password_used) !== 0 ||
+            Boolean(existingFounder.temp_password_expires_at);
+
+          if (needsInitialSync) {
+            const alignedHash = await hashPassword(customInitialPassword);
+            const updateResult = await db
+              .prepare(
+                `UPDATE users
+                 SET password_hash = ?,
+                     must_change_password = 1,
+                     temp_password_used = 0,
+                     temp_password_expires_at = NULL,
+                     failed_login_attempts = 0,
+                     login_locked_until = NULL,
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?
+                   AND totp_enabled = 0`
+              )
+              .bind(alignedHash, existingFounder.id)
+              .run();
+
+            if (Number(updateResult.meta?.changes ?? 1) > 0) {
+              await recordAdminAuditLog(db, {
+                actorUserId: 'system-bootstrap',
+                actorEmail: 'system@buffetech.com.br',
+                actorRole: 'founder',
+                action: 'FOUNDER_INITIAL_PASSWORD_ALIGNED',
+                targetUserId: existingFounder.id,
+                targetEmail: FOUNDER_EMAIL,
+                detail:
+                  'Senha inicial da conta fundadora alinhada de forma idempotente com INITIAL_ADMIN_PASSWORD enquanto o primeiro acesso permanece incompleto.',
+              });
+            }
+          }
+        } else if (!hasValidHash) {
+          console.warn(
+            '[BuffeTech Bootstrap] Conta fundadora incompleta sem senha inicial válida e INITIAL_ADMIN_PASSWORD ausente.'
+          );
+        }
+      }
     }
   } else {
     const customInitialPassword =
@@ -824,7 +919,7 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
   const existingMasterAdmin = await db
     .prepare(
       `SELECT id, must_change_password, totp_enabled
-       FROM users WHERE LOWER(email) = ? LIMIT 1`
+       FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`
     )
     .bind(MASTER_ADMIN_BOOTSTRAP_CONFIG.email)
     .first<{ id: string; must_change_password: number; totp_enabled: number }>();
@@ -881,14 +976,23 @@ async function runBootstrap(db: D1Database, env?: Env): Promise<void> {
  * purges legacy demo records (`TESTE LTDA`), and guarantees the `founder` account.
  */
 export async function bootstrapDatabase(db: D1Database, env?: Env): Promise<void> {
-  if (cachedBootstrapPromise && cachedDbInstance === db) {
+  const currentInitialAdminEnvValue =
+    typeof env?.INITIAL_ADMIN_PASSWORD === 'string' ? env.INITIAL_ADMIN_PASSWORD.trim() : '';
+
+  if (
+    cachedBootstrapPromise &&
+    cachedDbInstance === db &&
+    cachedInitialAdminEnvValue === currentInitialAdminEnvValue
+  ) {
     return cachedBootstrapPromise;
   }
 
   cachedDbInstance = db;
+  cachedInitialAdminEnvValue = currentInitialAdminEnvValue;
   cachedBootstrapPromise = runBootstrap(db, env).catch((err) => {
     cachedBootstrapPromise = null;
     cachedDbInstance = null;
+    cachedInitialAdminEnvValue = null;
     throw err;
   });
 
@@ -970,4 +1074,5 @@ export async function recordEmailDeliveryStatus(
 export function resetBootstrapCacheForTests(): void {
   cachedBootstrapPromise = null;
   cachedDbInstance = null;
+  cachedInitialAdminEnvValue = null;
 }

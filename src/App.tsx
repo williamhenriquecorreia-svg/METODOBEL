@@ -4,6 +4,7 @@
  */
 
 import { useEffect, useState } from 'react';
+import { PreviewEnvironmentBanner } from './components/common/PreviewEnvironmentBanner';
 import { ToastContainer } from './components/common/ToastContainer';
 import { AppShell } from './components/layout/AppShell';
 import { BrandLogo } from './components/ui/BrandLogo';
@@ -213,6 +214,7 @@ export default function App() {
   if (passwordResetToken) {
     return (
       <ToastProvider>
+        <PreviewEnvironmentBanner />
         <ResetPasswordPage token={passwordResetToken} />
         <ToastContainer />
       </ToastProvider>
@@ -222,6 +224,7 @@ export default function App() {
   if (publicSignToken) {
     return (
       <ToastProvider>
+        <PreviewEnvironmentBanner />
         <PublicSignPage token={publicSignToken} />
         <ToastContainer />
       </ToastProvider>
@@ -231,6 +234,7 @@ export default function App() {
   if (publicProposalToken) {
     return (
       <ToastProvider>
+        <PreviewEnvironmentBanner />
         <PublicProposalPage token={publicProposalToken} />
         <ToastContainer />
       </ToastProvider>
@@ -240,6 +244,7 @@ export default function App() {
   if (publicPortalToken) {
     return (
       <ToastProvider>
+        <PreviewEnvironmentBanner />
         <PublicClientPortalPage token={publicPortalToken} />
         <ToastContainer />
       </ToastProvider>
@@ -250,6 +255,7 @@ export default function App() {
     <ToastProvider>
       <AuthProvider>
         <WorkspaceProvider>
+          <PreviewEnvironmentBanner />
           <WorkspaceRouter />
           <ToastContainer />
         </WorkspaceProvider>

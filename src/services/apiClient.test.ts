@@ -16,6 +16,10 @@ import {
 } from './apiClient';
 import { storageService } from './storageService';
 import { sanitizePublicAuthError } from '../utils/validation';
+import {
+  PREVIEW_ENVIRONMENT_WARNING,
+  shouldShowPreviewBanner,
+} from '../components/common/PreviewEnvironmentBanner';
 
 test('apiClient detects Cloudflare API vs local preview fallback accurately', () => {
   assert.equal(isCloudflareApiConfigured(''), false);
@@ -279,3 +283,30 @@ test('sanitizePublicAuthError scrubs HTTP status codes, Method Not Allowed, rout
     assert.doesNotMatch(clean, /405|404|500|method not allowed|\/api\/|failed to fetch|json/i);
   }
 });
+
+test('Preview banner displays on AI Studio/localhost preview and stays hidden on metodobel.pages.dev / production domains', () => {
+  assert.equal(
+    PREVIEW_ENVIRONMENT_WARNING,
+    'Ambiente de teste/preview — dados e login não são os de produção'
+  );
+
+  // Preview hosts -> local mode -> banner MUST be shown
+  for (const previewHost of [
+    'localhost',
+    '127.0.0.1',
+    'ais-dev-6gx2hpkjaxkxaogje24ewl-729548647175.us-east1.run.app',
+    'ais-pre-6gx2hpkjaxkxaogje24ewl-729548647175.us-east1.run.app',
+  ]) {
+    const resolvedBase = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: previewHost });
+    assert.equal(resolvedBase, '');
+    assert.equal(shouldShowPreviewBanner(resolvedBase), true);
+  }
+
+  // Published domains (including metodobel.pages.dev) -> real /api -> banner MUST NOT be shown
+  for (const prodHost of ['metodobel.pages.dev', 'app.buffetech.com.br', 'buffetech.pages.dev']) {
+    const resolvedBase = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: prodHost });
+    assert.equal(resolvedBase, '/api');
+    assert.equal(shouldShowPreviewBanner(resolvedBase), false);
+  }
+});
+

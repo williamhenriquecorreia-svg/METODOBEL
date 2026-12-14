@@ -11,6 +11,8 @@ import {
   bootstrapDatabase,
   resetBootstrapCacheForTests,
 } from '../functions/api/_lib/bootstrap';
+import { hashPassword } from '../functions/api/_lib/crypto';
+import { buildAdminConfigDiagnostics } from '../functions/api/_lib/diagnostics';
 import {
   ROBOT_BASE_DIFFICULTY,
   type RobotChallengeAction,
@@ -2925,5 +2927,251 @@ test('20. Automated auth route contract audit: all 12 frontend auth calls match 
     );
   }
 });
+
+test('21. Founder D1 bootstrap alignment (incomplete vs completed), uppercase/spaced email normalization, identical generic public errors, and missing-env diagnostics', async () => {
+  const harness = createTestHarness();
+  try {
+    // A. Empty D1 + INITIAL_ADMIN_PASSWORD present -> creates Founder once in incomplete first-access state
+    await bootstrapDatabase(harness.db, harness.env);
+    const createdRows = await harness.db
+      .prepare(
+        `SELECT id, email, role, tenant_id, password_hash, must_change_password, totp_enabled
+         FROM users WHERE LOWER(TRIM(email)) = ?`
+      )
+      .bind('willian.correia@buffetech.com.br')
+      .all<{
+        id: string;
+        email: string;
+        role: string;
+        tenant_id: string;
+        password_hash: string;
+        must_change_password: number;
+        totp_enabled: number;
+      }>();
+    assert.equal(createdRows.results.length, 1);
+    assert.equal(createdRows.results[0].role, 'founder');
+    assert.equal(createdRows.results[0].must_change_password, 1);
+    assert.equal(createdRows.results[0].totp_enabled, 0);
+
+    // Repeating bootstrap before first access with SAME INITIAL_ADMIN_PASSWORD is strictly idempotent (0 alignment writes/logs)
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, harness.env);
+    const initialAlignLogs = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'FOUNDER_INITIAL_PASSWORD_ALIGNED'`)
+      .first<{ cnt: number }>();
+    assert.equal(initialAlignLogs?.cnt, 0);
+
+    // B. Simulate incomplete founder account with stale/misaligned PBKDF2 hash (e.g. old INITIAL_ADMIN_PASSWORD)
+    const staleHash = await hashPassword('OldStalePassword#2025!');
+    await harness.db
+      .prepare(
+        `UPDATE users SET password_hash = ?, must_change_password = 1, totp_enabled = 0, email = '  WILLIAN.CORREIA@BuffeTech.com.br  '
+         WHERE id = ?`
+      )
+      .bind(staleHash, createdRows.results[0].id)
+      .run();
+
+    // Update current INITIAL_ADMIN_PASSWORD and run bootstrap -> aligns idempotently with audit log (zero secret leak)
+    const updatedInitialPassword = 'CurrentProdInitial#2026!';
+    harness.env.INITIAL_ADMIN_PASSWORD = updatedInitialPassword;
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, harness.env);
+
+    const alignLogsAfterSync = await harness.db
+      .prepare(
+        `SELECT action, detail, target_email FROM admin_audit_logs
+         WHERE action = 'FOUNDER_INITIAL_PASSWORD_ALIGNED'`
+      )
+      .all<{ action: string; detail: string; target_email: string }>();
+    assert.equal(alignLogsAfterSync.results.length, 1);
+    assert.equal(alignLogsAfterSync.results[0].target_email, 'willian.correia@buffetech.com.br');
+    assert.doesNotMatch(alignLogsAfterSync.results[0].detail, /CurrentProdInitial|pbkdf2/i);
+
+    // Running bootstrap again with the same INITIAL_ADMIN_PASSWORD MUST NOT rewrite hash or add a second audit log
+    const hashAfterFirstSync = await harness.db
+      .prepare(`SELECT email, password_hash FROM users WHERE id = ?`)
+      .bind(createdRows.results[0].id)
+      .first<{ email: string; password_hash: string }>();
+    assert.equal(hashAfterFirstSync?.email, 'willian.correia@buffetech.com.br');
+
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, harness.env);
+    const hashAfterSecondRun = await harness.db
+      .prepare(`SELECT password_hash FROM users WHERE id = ?`)
+      .bind(createdRows.results[0].id)
+      .first<{ password_hash: string }>();
+    assert.equal(hashAfterSecondRun?.password_hash, hashAfterFirstSync?.password_hash);
+
+    const alignLogCountAfterRepeat = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'FOUNDER_INITIAL_PASSWORD_ALIGNED'`)
+      .first<{ cnt: number }>();
+    assert.equal(alignLogCountAfterRepeat?.cnt, 1);
+
+    // C. Nonexistent email and wrong password MUST return identical generic public message & HTTP 401
+    const unknownEmailRes = await harness.call(
+      loginPost,
+      'https://metodobel.pages.dev/api/auth/login',
+      {
+        ip: '198.51.100.70',
+        body: {
+          email: 'nao.existe@buffetech.com.br',
+          password: 'QualquerSenha#2026!',
+          robotProof: await harness.solveRobot('login', { ip: '198.51.100.70' }),
+        },
+      }
+    );
+    const wrongPassRes = await harness.call(
+      loginPost,
+      'https://metodobel.pages.dev/api/auth/login',
+      {
+        ip: '198.51.100.71',
+        body: {
+          email: '  WILLIAN.CORREIA@BuffeTech.com.br  ',
+          password: 'SenhaErrada#2026!',
+          robotProof: await harness.solveRobot('login', { ip: '198.51.100.71' }),
+        },
+      }
+    );
+    assert.equal(unknownEmailRes.status, 401);
+    assert.equal(wrongPassRes.status, 401);
+    assert.equal(unknownEmailRes.data.code, 'INVALID_CREDENTIALS');
+    assert.equal(wrongPassRes.data.code, 'INVALID_CREDENTIALS');
+    assert.equal(unknownEmailRes.data.error, wrongPassRes.data.error);
+    assert.equal(unknownEmailRes.data.error, 'E-mail ou senha incorretos.');
+
+    // D. Login with uppercase + surrounding spaces using aligned initial password -> enters restricted ONBOARDING
+    const firstLogin = await harness.call(loginPost, 'https://metodobel.pages.dev/api/auth/login', {
+      ip: '198.51.100.72',
+      body: {
+        email: '  WILLIAN.CORREIA@BuffeTech.com.br  ',
+        password: updatedInitialPassword,
+        robotProof: await harness.solveRobot('login', { ip: '198.51.100.72' }),
+      },
+    });
+    assert.equal(firstLogin.status, 200);
+    assert.equal(firstLogin.data.authStage, 'ONBOARDING');
+    assert.deepEqual(firstLogin.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+
+    // Complete password change + Google Authenticator activation
+    const personalPassword = 'FounderPersonalFinal#2026!';
+    const chgRes = await harness.call(
+      changePasswordPost,
+      'https://metodobel.pages.dev/api/auth/change-password',
+      { token: String(firstLogin.data.token), body: { newPassword: personalPassword } }
+    );
+    assert.equal(chgRes.status, 200);
+    assert.equal(chgRes.data.authStage, 'ONBOARDING');
+
+    const setupRes = await harness.call(
+      totpSetupPost,
+      'https://metodobel.pages.dev/api/auth/totp-setup',
+      { token: String(chgRes.data.token), body: {} }
+    );
+    assert.equal(setupRes.status, 200);
+    const founderTotpSecret = String(setupRes.data.manualSecret);
+
+    const stepAct = Math.floor(Date.now() / 1000 / 30);
+    const actRes = await harness.call(
+      totpActivatePost,
+      'https://metodobel.pages.dev/api/auth/totp-activate',
+      {
+        token: String(chgRes.data.token),
+        body: { code: await generateTotpAtStep(founderTotpSecret, stepAct) },
+      }
+    );
+    assert.equal(actRes.status, 200);
+    assert.equal(actRes.data.authStage, 'AUTHENTICATED');
+
+    const completedSnapshotBefore = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_enabled, totp_secret_enc
+         FROM users WHERE id = ?`
+      )
+      .bind(createdRows.results[0].id)
+      .first();
+
+    // E. After first access is COMPLETED: changing INITIAL_ADMIN_PASSWORD + redeploy MUST be 100% ignored
+    harness.env.INITIAL_ADMIN_PASSWORD = 'AttemptedOverrideAfterCompletion#999!';
+    resetBootstrapCacheForTests();
+    await bootstrapDatabase(harness.db, harness.env);
+
+    const completedSnapshotAfter = await harness.db
+      .prepare(
+        `SELECT password_hash, must_change_password, totp_enabled, totp_secret_enc
+         FROM users WHERE id = ?`
+      )
+      .bind(createdRows.results[0].id)
+      .first();
+    assert.deepEqual(completedSnapshotAfter, completedSnapshotBefore);
+
+    // Audit log count must NOT have increased after completion
+    const alignLogCountAfterComplete = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'FOUNDER_INITIAL_PASSWORD_ALIGNED'`)
+      .first<{ cnt: number }>();
+    assert.equal(alignLogCountAfterComplete?.cnt, 1);
+
+    // Next login on another device / incognito with uppercase+spaces & personal password -> TOTP_CHALLENGE -> 6-digit code
+    const secondDeviceLogin = await harness.call(
+      loginPost,
+      'https://metodobel.pages.dev/api/auth/login',
+      {
+        ip: '203.0.113.99',
+        userAgent: 'OtherDevice-Incognito/1.0',
+        body: {
+          email: '  Willian.Correia@BUFFETECH.COM.BR ',
+          password: personalPassword,
+          robotProof: await harness.solveRobot('login', {
+            ip: '203.0.113.99',
+            userAgent: 'OtherDevice-Incognito/1.0',
+          }),
+        },
+      }
+    );
+    assert.equal(secondDeviceLogin.status, 200);
+    assert.equal(secondDeviceLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    const secondDeviceVerify = await harness.call(
+      totpVerifyPost,
+      'https://metodobel.pages.dev/api/auth/totp-verify',
+      {
+        ip: '203.0.113.99',
+        token: String(secondDeviceLogin.data.token),
+        body: { code: await generateTotpAtStep(founderTotpSecret, stepAct + 1) },
+      }
+    );
+    assert.equal(secondDeviceVerify.status, 200);
+    assert.equal(secondDeviceVerify.data.authStage, 'AUTHENTICATED');
+
+    // F. Missing INITIAL_ADMIN_PASSWORD on empty D1: does NOT invent any password and reports pending in diagnostics
+    const emptyHarness = createTestHarness();
+    try {
+      delete emptyHarness.env.INITIAL_ADMIN_PASSWORD;
+      delete emptyHarness.env.INITIAL_MASTER_ADMIN_PASSWORD;
+      await bootstrapDatabase(emptyHarness.db, emptyHarness.env);
+
+      const founderCount = await emptyHarness.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE LOWER(TRIM(email)) = ?`)
+        .bind('willian.correia@buffetech.com.br')
+        .first<{ cnt: number }>();
+      assert.equal(founderCount?.cnt, 0);
+
+      const diag = await buildAdminConfigDiagnostics(emptyHarness.db, emptyHarness.env);
+      const founderVarDiag = diag.initialPasswordVars.find(
+        (v) => v.key === 'INITIAL_ADMIN_PASSWORD'
+      );
+      assert.equal(founderVarDiag?.accountExists, false);
+      assert.equal(founderVarDiag?.varPresent, false);
+      assert.equal(founderVarDiag?.needsSetupToCreateAccount, true);
+    } finally {
+      emptyHarness.restore();
+    }
+  } finally {
+    harness.restore();
+  }
+});
+
 
 

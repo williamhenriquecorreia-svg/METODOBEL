@@ -154,35 +154,75 @@ export async function buildAdminConfigDiagnostics(
     },
   ];
 
+  const isValidPbkdf2Hash = (hash: unknown): boolean => {
+    if (typeof hash !== 'string') return false;
+    const parts = hash.split('$');
+    return parts.length === 4 && parts[0] === 'pbkdf2_sha256' && Boolean(parts[2]) && Boolean(parts[3]);
+  };
+
   const [founderRow, masterRow] = await Promise.all([
     db
       .prepare(
-        `SELECT id, must_change_password, totp_enabled
-         FROM users WHERE LOWER(email) = ? LIMIT 1`
+        `SELECT id, password_hash, must_change_password, temp_password_used, totp_enabled, totp_secret_enc
+         FROM users
+         WHERE LOWER(TRIM(email)) = ?
+         ORDER BY totp_enabled DESC, created_at ASC
+         LIMIT 1`
       )
       .bind(FOUNDER_EMAIL)
-      .first<{ id: string; must_change_password: number; totp_enabled: number }>(),
+      .first<{
+        id: string;
+        password_hash: string;
+        must_change_password: number;
+        temp_password_used: number;
+        totp_enabled: number;
+        totp_secret_enc: string | null;
+      }>(),
     db
       .prepare(
-        `SELECT id, must_change_password, totp_enabled
-         FROM users WHERE LOWER(email) = ? LIMIT 1`
+        `SELECT id, password_hash, must_change_password, temp_password_used, totp_enabled, totp_secret_enc
+         FROM users
+         WHERE LOWER(TRIM(email)) = ?
+         ORDER BY totp_enabled DESC, created_at ASC
+         LIMIT 1`
       )
       .bind(DEFAULT_MASTER_ADMIN_EMAIL)
-      .first<{ id: string; must_change_password: number; totp_enabled: number }>(),
+      .first<{
+        id: string;
+        password_hash: string;
+        must_change_password: number;
+        temp_password_used: number;
+        totp_enabled: number;
+        totp_secret_enc: string | null;
+      }>(),
   ]);
 
   const founderPresent = hasEnvValue(env?.INITIAL_ADMIN_PASSWORD);
   const founderCompleted = Boolean(
     founderRow &&
       Number(founderRow.must_change_password) === 0 &&
-      Number(founderRow.totp_enabled) === 1
+      Number(founderRow.totp_enabled) === 1 &&
+      founderRow.totp_secret_enc &&
+      founderRow.totp_secret_enc.trim().length > 0
+  );
+  const founderHasValidInitialHash = Boolean(
+    founderRow &&
+      isValidPbkdf2Hash(founderRow.password_hash) &&
+      !(Number(founderRow.must_change_password) === 1 && Number(founderRow.temp_password_used) === 1)
   );
 
   const masterPresent = hasEnvValue(env?.INITIAL_MASTER_ADMIN_PASSWORD);
   const masterCompleted = Boolean(
     masterRow &&
       Number(masterRow.must_change_password) === 0 &&
-      Number(masterRow.totp_enabled) === 1
+      Number(masterRow.totp_enabled) === 1 &&
+      masterRow.totp_secret_enc &&
+      masterRow.totp_secret_enc.trim().length > 0
+  );
+  const masterHasValidInitialHash = Boolean(
+    masterRow &&
+      isValidPbkdf2Hash(masterRow.password_hash) &&
+      !(Number(masterRow.must_change_password) === 1 && Number(masterRow.temp_password_used) === 1)
   );
 
   const initialPasswordVars: InitialPasswordVarDiagnostic[] = [
@@ -194,7 +234,8 @@ export async function buildAdminConfigDiagnostics(
       accountExists: Boolean(founderRow),
       firstAccessCompleted: founderCompleted,
       canRemove: founderPresent && founderCompleted,
-      needsSetupToCreateAccount: !founderRow && !founderPresent,
+      needsSetupToCreateAccount:
+        (!founderRow || (!founderCompleted && !founderHasValidInitialHash)) && !founderPresent,
     },
     {
       key: 'INITIAL_MASTER_ADMIN_PASSWORD',
@@ -204,7 +245,8 @@ export async function buildAdminConfigDiagnostics(
       accountExists: Boolean(masterRow),
       firstAccessCompleted: masterCompleted,
       canRemove: masterPresent && masterCompleted,
-      needsSetupToCreateAccount: !masterRow && !masterPresent,
+      needsSetupToCreateAccount:
+        (!masterRow || (!masterCompleted && !masterHasValidInitialHash)) && !masterPresent,
     },
   ];
 

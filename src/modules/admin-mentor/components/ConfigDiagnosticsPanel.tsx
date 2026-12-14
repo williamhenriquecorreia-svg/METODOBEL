@@ -71,19 +71,19 @@ export function ConfigDiagnosticsPanel({ diagnostics }: ConfigDiagnosticsPanelPr
           <ShieldAlert className="w-4 h-4 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1 leading-relaxed">
             <p className="font-semibold">
-              Conta administrativa ainda não provisionada:{' '}
+              Pendência de provisionamento inicial:{' '}
               <span className="font-mono">
                 {missingAccountVars.map((v) => v.targetEmail).join(', ')}
               </span>
             </p>
             <p>
-              Nenhuma senha padrão foi criada automaticamente. Se precisar provisionar essa conta do
-              zero, defina{' '}
+              A conta ainda não existe ou está com primeiro acesso incompleto sem senha inicial
+              válida, e nenhuma senha padrão foi inventada. Defina{' '}
               <span className="font-mono font-semibold">
                 {missingAccountVars.map((v) => v.key).join(' / ')}
               </span>{' '}
-              em Cloudflare Pages → Settings → Variables and Secrets, faça novo deploy e conclua o
-              primeiro acesso.
+              em Cloudflare Pages → Settings → Variables and Secrets (Production), faça novo deploy
+              e conclua o primeiro acesso.
             </p>
           </div>
         </div>
