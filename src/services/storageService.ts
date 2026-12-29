@@ -3109,6 +3109,7 @@ export const storageService = {
     email: string;
     phone?: string;
     isTest?: boolean;
+    confirmed?: boolean;
     totpCode?: string;
   }): Promise<{ provisionalPassword: string; tempPasswordExpiresAt?: string }> {
     if (isCloudflareApiConfigured()) {
@@ -3117,7 +3118,8 @@ export const storageService = {
         name: input.name,
         email: input.email,
         phone: input.phone,
-        isTest: input.isTest,
+        isTest: false,
+        confirmed: input.confirmed ?? true,
         totpCode: input.totpCode,
       });
       return {
@@ -3229,11 +3231,16 @@ export const storageService = {
     writeDatabase(db);
   },
 
-  async deleteMasterAdmin(targetUserId: string, totpCode?: string): Promise<void> {
+  async deleteMasterAdmin(
+    targetUserId: string,
+    totpCode?: string,
+    confirmed = true
+  ): Promise<void> {
     if (isCloudflareApiConfigured()) {
       await apiClient.postFounderSovereigntyAction({
         action: 'DELETE_MASTER_ADMIN',
         targetUserId,
+        confirmed,
         totpCode,
       });
       return;
@@ -3316,7 +3323,8 @@ export const storageService = {
   async sovereigntySecurityAction(
     targetUserId: string,
     action: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK',
-    totpCode?: string
+    totpCode?: string,
+    confirmed?: boolean
   ): Promise<{
     provisionalPassword?: string;
     tempPasswordExpiresAt?: string;
@@ -3327,10 +3335,14 @@ export const storageService = {
       return apiClient.postFounderSovereigntyAction({
         action,
         targetUserId,
+        ...(confirmed !== undefined ? { confirmed } : {}),
         totpCode,
       });
     }
-    return this.adminSecurityAction(targetUserId, action);
+    return this.adminSecurityAction(
+      targetUserId,
+      action === 'REGENERATE_TEMP_PASSWORD' ? 'RESET_2FA' : action
+    );
   },
 
   async emergencyRecoverAccount(

@@ -154,6 +154,8 @@ function getAuditActionMeta(action: string): {
       return { label: 'Login Admin Teste', tone: 'neutral' };
     case 'TEST_ADMINS_ACCESS_DENIED':
       return { label: 'Acesso Negado (Admin Teste)', tone: 'danger' };
+    case 'SOVEREIGNTY_ACCESS_DENIED':
+      return { label: 'Acesso Negado (Soberania)', tone: 'danger' };
     default:
       return { label: action, tone: 'neutral' };
   }
@@ -170,16 +172,18 @@ export function SoberaniaFundadorTab() {
   const [error, setError] = useState<string | null>(null);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
 
-  // Create Master Admin modal
+  const DEFAULT_MASTER_ADMIN_EMAIL = 'adm2.adm@buffetech.com.br';
+
+  // Create Master Admin modal (real full master_admin, never test)
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [masterName, setMasterName] = useState('');
-  const [masterEmail, setMasterEmail] = useState('');
+  const [masterEmail, setMasterEmail] = useState(DEFAULT_MASTER_ADMIN_EMAIL);
   const [masterPhone, setMasterPhone] = useState('');
-  const [masterIsTest, setMasterIsTest] = useState(false);
+  const [createConfirmed, setCreateConfirmed] = useState(false);
   const [createStepUpTotp, setCreateStepUpTotp] = useState('');
-  const [showCreateStepUp, setShowCreateStepUp] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creatingMaster, setCreatingMaster] = useState(false);
+  const [inventoryRefreshKey, setInventoryRefreshKey] = useState(0);
 
   // Generated credentials / recovery credentials / one-time reset link modal
   const [credentialsModal, setCredentialsModal] = useState<{
@@ -193,9 +197,17 @@ export function SoberaniaFundadorTab() {
 
   // Inline confirmation modal (no window.confirm)
   const [confirmModal, setConfirmModal] = useState<{
-    type: 'DELETE_MASTER' | 'EMERGENCY_LOCK' | 'EMERGENCY_RECOVER' | 'RESET_2FA';
+    type:
+      | 'DELETE_MASTER'
+      | 'EMERGENCY_LOCK'
+      | 'EMERGENCY_RECOVER'
+      | 'RESET_2FA'
+      | 'REGENERATE_TEMP_PASSWORD'
+      | 'TOGGLE_MASTER';
     account: AdminAccountSummary;
     reason: string;
+    confirmed?: boolean;
+    typedEmail?: string;
     totpCode?: string;
     requireTotp?: boolean;
   } | null>(null);
@@ -257,6 +269,16 @@ export function SoberaniaFundadorTab() {
     );
   }
 
+  const openCreateMasterModal = () => {
+    setCreateError(null);
+    setMasterName('');
+    setMasterEmail(DEFAULT_MASTER_ADMIN_EMAIL);
+    setMasterPhone('');
+    setCreateConfirmed(false);
+    setCreateStepUpTotp('');
+    setCreateModalOpen(true);
+  };
+
   const handleCreateMasterAdmin = async (e: React.FormEvent) => {
     e.preventDefault();
     setCreateError(null);
@@ -268,10 +290,14 @@ export function SoberaniaFundadorTab() {
       setCreateError('Informe um e-mail válido.');
       return;
     }
+    if (!createConfirmed) {
+      setCreateError('Marque a confirmação reforçada antes de criar o master_admin.');
+      return;
+    }
 
     const cleanCreateTotp = createStepUpTotp.replace(/\D/g, '');
-    if (showCreateStepUp && cleanCreateTotp.length !== 6) {
-      setCreateError('Informe o código atual de 6 dígitos do Google Authenticator.');
+    if (cleanCreateTotp.length !== 6) {
+      setCreateError('Informe o código atual de 6 dígitos do Google Authenticator do Fundador.');
       return;
     }
 
@@ -282,33 +308,31 @@ export function SoberaniaFundadorTab() {
         name: masterName.trim(),
         email: submittedEmail,
         phone: masterPhone.trim() || undefined,
-        isTest: masterIsTest,
-        totpCode: cleanCreateTotp.length === 6 ? cleanCreateTotp : undefined,
+        isTest: false,
+        confirmed: true,
+        totpCode: cleanCreateTotp,
       });
       setCreateModalOpen(false);
       setMasterName('');
-      setMasterEmail('');
+      setMasterEmail(DEFAULT_MASTER_ADMIN_EMAIL);
       setMasterPhone('');
-      setMasterIsTest(false);
+      setCreateConfirmed(false);
       setCreateStepUpTotp('');
-      setShowCreateStepUp(false);
       setCopiedCreds(false);
       setCredentialsModal({
-        title: 'Novo Admin Mestre Provisionado',
+        title: 'Novo master_admin completo provisionado',
         subtitle:
-          'Envie esta senha temporária (válida por 72h, uso único) por canal seguro. O primeiro acesso exigirá troca de senha e ativação do Google Authenticator.',
+          'Envie esta senha temporária (válida por 72h, uso único) por canal seguro. Esta é a única exibição. O primeiro acesso exigirá troca de senha (12+ caracteres) e ativação do próprio Google Authenticator.',
         email: submittedEmail,
-        secretLabel: 'Senha temporária (72h)',
+        secretLabel: 'Senha temporária (72h, uso único)',
         password: result.provisionalPassword,
       });
-      showToast('Admin Mestre criado com sucesso', { variant: 'success' });
+      showToast('master_admin criado com sucesso', { variant: 'success' });
       await loadSnapshot();
+      setInventoryRefreshKey((k) => k + 1);
     } catch (err) {
-      if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
-        setShowCreateStepUp(true);
-      }
       setCreateError(
-        err instanceof Error ? err.message : 'Não foi possível criar o Admin Mestre.'
+        err instanceof Error ? err.message : 'Não foi possível criar o master_admin.'
       );
     } finally {
       setCreatingMaster(false);
@@ -322,12 +346,23 @@ export function SoberaniaFundadorTab() {
       await storageService.toggleMasterAdminStatus(account.id);
       showToast(
         nextStatus === 'SUSPENSA'
-          ? `Admin Mestre ${account.name} suspenso e sessões revogadas`
+          ? `Admin Mestre ${account.name} desativado e sessões revogadas`
           : `Admin Mestre ${account.name} reativado`,
         { variant: nextStatus === 'SUSPENSA' ? 'warning' : 'success' }
       );
       await loadSnapshot();
+      setInventoryRefreshKey((k) => k + 1);
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
+        setConfirmModal({
+          type: 'TOGGLE_MASTER',
+          account,
+          reason: '',
+          totpCode: '',
+          requireTotp: true,
+        });
+        return;
+      }
       showToast(
         err instanceof Error ? err.message : 'Falha ao atualizar status do Admin Mestre.',
         { variant: 'error' }
@@ -378,9 +413,22 @@ export function SoberaniaFundadorTab() {
   const handleConfirmAction = async () => {
     if (!confirmModal) return;
     const { type, account } = confirmModal;
+    const needsStrictConfirm = type === 'DELETE_MASTER' || type === 'REGENERATE_TEMP_PASSWORD';
+    if (type === 'DELETE_MASTER') {
+      if ((confirmModal.typedEmail || '').trim().toLowerCase() !== account.email.toLowerCase()) {
+        showToast('Digite exatamente o e-mail do Admin Mestre para confirmar a exclusão.', {
+          variant: 'error',
+        });
+        return;
+      }
+    }
+    if (needsStrictConfirm && !confirmModal.confirmed) {
+      showToast('Marque a confirmação reforçada antes de continuar.', { variant: 'error' });
+      return;
+    }
     const cleanTotp = (confirmModal.totpCode || '').replace(/\D/g, '');
-    if (confirmModal.requireTotp && cleanTotp.length !== 6) {
-      showToast('Informe o código atual de 6 dígitos do Google Authenticator.', {
+    if ((confirmModal.requireTotp || needsStrictConfirm) && cleanTotp.length !== 6) {
+      showToast('Informe o código atual de 6 dígitos do Google Authenticator do Fundador.', {
         variant: 'error',
       });
       return;
@@ -389,8 +437,36 @@ export function SoberaniaFundadorTab() {
     setBusyActionId(account.id);
     try {
       if (type === 'DELETE_MASTER') {
-        await storageService.deleteMasterAdmin(account.id, totpArg);
+        await storageService.deleteMasterAdmin(account.id, totpArg, true);
         showToast(`Admin Mestre ${account.email} removido permanentemente`, { variant: 'info' });
+      } else if (type === 'TOGGLE_MASTER') {
+        const nextStatus = account.subscriptionStatus === 'SUSPENSA' ? 'ATIVA' : 'SUSPENSA';
+        await storageService.toggleMasterAdminStatus(account.id, totpArg);
+        showToast(
+          nextStatus === 'SUSPENSA'
+            ? `Admin Mestre ${account.name} desativado e sessões revogadas`
+            : `Admin Mestre ${account.name} reativado`,
+          { variant: nextStatus === 'SUSPENSA' ? 'warning' : 'success' }
+        );
+      } else if (type === 'REGENERATE_TEMP_PASSWORD') {
+        const result = await storageService.sovereigntySecurityAction(
+          account.id,
+          'REGENERATE_TEMP_PASSWORD',
+          totpArg,
+          true
+        );
+        if (result.provisionalPassword) {
+          setCopiedCreds(false);
+          setCredentialsModal({
+            title: 'Nova Senha Temporária Gerada (72h)',
+            subtitle:
+              'Sessões, dispositivos confiáveis, Google Authenticator e códigos de recuperação anteriores foram revogados. A conta passará pelo primeiro acesso completo novamente.',
+            email: account.email,
+            secretLabel: 'Nova senha temporária (72h, uso único)',
+            password: result.provisionalPassword,
+          });
+        }
+        showToast(`Nova senha temporária emitida para ${account.email}`, { variant: 'warning' });
       } else if (type === 'EMERGENCY_LOCK') {
         await storageService.emergencyLockAccount(account.id, totpArg);
         showToast(`Conta ${account.email} bloqueada e tokens revogados`, { variant: 'warning' });
@@ -432,6 +508,7 @@ export function SoberaniaFundadorTab() {
       }
       setConfirmModal(null);
       await loadSnapshot();
+      setInventoryRefreshKey((k) => k + 1);
     } catch (err) {
       if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
         setConfirmModal((prev) => (prev ? { ...prev, requireTotp: true } : null));
@@ -490,14 +567,11 @@ export function SoberaniaFundadorTab() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                setCreateError(null);
-                setCreateModalOpen(true);
-              }}
+              onClick={openCreateMasterModal}
               className="h-10 px-4 rounded-lg bg-amber-500 hover:bg-amber-600 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
-              Criar Novo Admin Mestre
+              Criar master_admin
             </button>
           </div>
         </div>
@@ -566,7 +640,11 @@ export function SoberaniaFundadorTab() {
           <ConfigDiagnosticsPanel diagnostics={snapshot?.configDiagnostics} />
 
           {/* Founder-only Test Admin Users & Admin Inventory */}
-          <TestAdminsPanel onChanged={loadSnapshot} />
+          <TestAdminsPanel
+            refreshKey={inventoryRefreshKey}
+            onChanged={loadSnapshot}
+            onOpenCreateMasterAdmin={openCreateMasterModal}
+          />
 
           {/* Master Admins Management */}
           <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -637,15 +715,18 @@ export function SoberaniaFundadorTab() {
                           disabled={isBusy}
                           onClick={() =>
                             setConfirmModal({
-                              type: 'RESET_2FA',
+                              type: 'REGENERATE_TEMP_PASSWORD',
                               account: admin,
                               reason: '',
+                              confirmed: false,
+                              totpCode: '',
+                              requireTotp: true,
                             })
                           }
                           className="h-9 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
                         >
-                          <ShieldOff className="w-3.5 h-3.5" aria-hidden="true" />
-                          Resetar 2FA
+                          <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                          Nova senha
                         </button>
                         <button
                           type="button"
@@ -665,7 +746,7 @@ export function SoberaniaFundadorTab() {
                           ) : (
                             <>
                               <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                              Suspender
+                              Desativar
                             </>
                           )}
                         </button>
@@ -677,6 +758,10 @@ export function SoberaniaFundadorTab() {
                               type: 'DELETE_MASTER',
                               account: admin,
                               reason: '',
+                              typedEmail: '',
+                              confirmed: false,
+                              totpCode: '',
+                              requireTotp: true,
                             })
                           }
                           className="h-9 px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
@@ -910,8 +995,8 @@ export function SoberaniaFundadorTab() {
       {/* Create Master Admin Modal */}
       <Modal
         open={createModalOpen}
-        title="Criar Novo Administrador Mestre"
-        description="Provisiona uma conta com perfil master_admin em tenant isolado. Este perfil não pode alterar nem excluir o Fundador."
+        title="Criar master_admin"
+        description="Provisiona uma conta master_admin completa (sem marca de teste e sem validade). Mantém intactas as travas exclusivas do Fundador (imunidade, diagnóstico de ambiente e expurgo imediato)."
         onClose={() => setCreateModalOpen(false)}
       >
         <form onSubmit={handleCreateMasterAdmin} className="space-y-4" noValidate>
@@ -920,14 +1005,14 @@ export function SoberaniaFundadorTab() {
               htmlFor="master-admin-name"
               className="block text-xs font-medium text-slate-700 mb-1.5"
             >
-              Nome Completo
+              Nome completo
             </label>
             <input
               id="master-admin-name"
               type="text"
               value={masterName}
               onChange={(e) => setMasterName(e.target.value)}
-              placeholder="Ex: Juliana Mendes"
+              placeholder="Ex: Administrador 2 BuffeTech"
               className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
             />
           </div>
@@ -937,15 +1022,15 @@ export function SoberaniaFundadorTab() {
               htmlFor="master-admin-email"
               className="block text-xs font-medium text-slate-700 mb-1.5"
             >
-              E-mail Corporativo
+              E-mail corporativo (editável)
             </label>
             <input
               id="master-admin-email"
               type="email"
               value={masterEmail}
               onChange={(e) => setMasterEmail(e.target.value)}
-              placeholder="gestor@buffetech.com.br"
-              className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+              placeholder="adm2.adm@buffetech.com.br"
+              className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900 font-mono"
             />
           </div>
 
@@ -966,41 +1051,40 @@ export function SoberaniaFundadorTab() {
             />
           </div>
 
-          <label className="flex items-start gap-2.5 p-3 rounded-lg border border-slate-200 bg-slate-50/70 cursor-pointer text-xs text-slate-700">
+          <label className="flex items-start gap-2.5 p-3 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer text-xs text-amber-950">
             <input
               type="checkbox"
-              checked={masterIsTest}
-              onChange={(e) => setMasterIsTest(e.target.checked)}
-              className="mt-0.5 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+              checked={createConfirmed}
+              onChange={(e) => setCreateConfirmed(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600 focus:ring-amber-500"
             />
             <span>
-              Marcar como conta de teste individual (<span className="font-mono">is_test</span>).
+              Confirmo a criação deste novo <span className="font-mono font-semibold">master_admin</span> completo,
+              com senha temporária única (72h) gerada pelo servidor e obrigatoriedade de troca de senha e Google Authenticator próprio no primeiro acesso.
             </span>
           </label>
 
-          {showCreateStepUp && (
-            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
-              <label
-                htmlFor="master-admin-create-totp"
-                className="block text-xs font-semibold text-amber-950"
-              >
-                Código atual do Google Authenticator do Fundador (6 dígitos)
-              </label>
-              <input
-                id="master-admin-create-totp"
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                value={createStepUpTotp}
-                onChange={(e) =>
-                  setCreateStepUpTotp(e.target.value.replace(/\D/g, '').slice(0, 6))
-                }
-                placeholder="000000"
-                className="w-full h-10 px-3.5 rounded-lg border border-amber-300 bg-white font-mono text-base tracking-[0.3em]"
-              />
-            </div>
-          )}
+          <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+            <label
+              htmlFor="master-admin-create-totp"
+              className="block text-xs font-semibold text-amber-950"
+            >
+              Código atual do Google Authenticator do Fundador (6 dígitos)
+            </label>
+            <input
+              id="master-admin-create-totp"
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              maxLength={6}
+              value={createStepUpTotp}
+              onChange={(e) =>
+                setCreateStepUpTotp(e.target.value.replace(/\D/g, '').slice(0, 6))
+              }
+              placeholder="000000"
+              className="w-full h-10 px-3.5 rounded-lg border border-amber-300 bg-white font-mono text-base tracking-[0.3em]"
+            />
+          </div>
 
           {createError && (
             <div
@@ -1021,10 +1105,10 @@ export function SoberaniaFundadorTab() {
             </button>
             <button
               type="submit"
-              disabled={creatingMaster}
+              disabled={creatingMaster || !createConfirmed}
               className="h-10 px-5 rounded-lg bg-zinc-950 hover:bg-zinc-800 disabled:opacity-60 text-amber-400 text-xs font-semibold"
             >
-              {creatingMaster ? 'Provisionando...' : 'Criar Admin Mestre'}
+              {creatingMaster ? 'Provisionando...' : 'Criar master_admin'}
             </button>
           </div>
         </form>
@@ -1083,17 +1167,23 @@ export function SoberaniaFundadorTab() {
         )}
       </Modal>
 
-      {/* Emergency / Deletion / 2FA Reset Confirmation Modal */}
+      {/* Emergency / Deletion / 2FA Reset / Temp Password Confirmation Modal */}
       <Modal
         open={Boolean(confirmModal)}
         title={
           confirmModal?.type === 'DELETE_MASTER'
             ? 'Confirmar Exclusão de Admin Mestre'
-            : confirmModal?.type === 'EMERGENCY_LOCK'
-              ? 'Confirmar Bloqueio de Emergência'
-              : confirmModal?.type === 'RESET_2FA'
-                ? 'Confirmar Reset de 2FA (Google Authenticator)'
-                : 'Confirmar Recuperação de Emergência'
+            : confirmModal?.type === 'TOGGLE_MASTER'
+              ? confirmModal.account.subscriptionStatus === 'SUSPENSA'
+                ? 'Confirmar Reativação de Admin Mestre'
+                : 'Confirmar Desativação de Admin Mestre'
+              : confirmModal?.type === 'REGENERATE_TEMP_PASSWORD'
+                ? 'Gerar Nova Senha Temporária (Admin Mestre)'
+                : confirmModal?.type === 'EMERGENCY_LOCK'
+                  ? 'Confirmar Bloqueio de Emergência'
+                  : confirmModal?.type === 'RESET_2FA'
+                    ? 'Confirmar Reset de 2FA (Google Authenticator)'
+                    : 'Confirmar Recuperação de Emergência'
         }
         description={
           confirmModal
@@ -1106,13 +1196,69 @@ export function SoberaniaFundadorTab() {
           <div className="space-y-4">
             <p className="text-xs text-slate-600 leading-relaxed">
               {confirmModal.type === 'DELETE_MASTER'
-                ? 'Esta ação remove permanentemente o acesso deste Administrador Mestre e registra o evento no log de auditoria.'
-                : confirmModal.type === 'EMERGENCY_LOCK'
-                  ? 'A conta será suspensa imediatamente e todas as sessões JWT ativas serão revogadas pelo servidor.'
-                  : confirmModal.type === 'RESET_2FA'
-                    ? 'O segredo TOTP e os códigos de recuperação atuais serão removidos e todas as sessões ativas serão encerradas. No próximo login, o usuário deverá configurar um novo Google Authenticator.'
-                    : 'A conta será reativada, todas as sessões antigas serão encerradas e uma nova senha temporária (72h) será gerada com troca obrigatória.'}
+                ? 'Esta ação remove permanentemente este Administrador Mestre, revoga todos os dispositivos confiáveis e registra o evento no log de auditoria.'
+                : confirmModal.type === 'TOGGLE_MASTER'
+                  ? confirmModal.account.subscriptionStatus === 'SUSPENSA'
+                    ? 'Informe o código atual de 6 dígitos do Google Authenticator do Fundador para reativar este Administrador Mestre.'
+                    : 'Informe o código atual de 6 dígitos do Google Authenticator do Fundador para desativar este Administrador Mestre e revogar todas as sessões e dispositivos confiáveis.'
+                  : confirmModal.type === 'REGENERATE_TEMP_PASSWORD'
+                    ? 'Todas as sessões ativas, dispositivos confiáveis, Google Authenticator e códigos de recuperação anteriores serão invalidados e uma nova senha temporária de 72h será emitida, forçando novo primeiro acesso completo.'
+                    : confirmModal.type === 'EMERGENCY_LOCK'
+                      ? 'A conta será suspensa imediatamente e todas as sessões JWT ativas serão revogadas pelo servidor.'
+                      : confirmModal.type === 'RESET_2FA'
+                        ? 'O segredo TOTP e os códigos de recuperação atuais serão removidos e todas as sessões ativas serão encerradas. No próximo login, o usuário deverá configurar um novo Google Authenticator.'
+                        : 'A conta será reativada, todas as sessões antigas serão encerradas e uma nova senha temporária (72h) será gerada com troca obrigatória.'}
             </p>
+
+            {confirmModal.type === 'DELETE_MASTER' && (
+              <div>
+                <label
+                  htmlFor="confirm-delete-master-email"
+                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                >
+                  Digite o e-mail do Admin Mestre para confirmar ({confirmModal.account.email})
+                </label>
+                <input
+                  id="confirm-delete-master-email"
+                  type="email"
+                  value={confirmModal.typedEmail || ''}
+                  onChange={(e) =>
+                    setConfirmModal((prev) =>
+                      prev ? { ...prev, typedEmail: e.target.value } : null
+                    )
+                  }
+                  placeholder={confirmModal.account.email}
+                  className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+                />
+              </div>
+            )}
+
+            {(confirmModal.type === 'DELETE_MASTER' ||
+              confirmModal.type === 'REGENERATE_TEMP_PASSWORD') && (
+              <label
+                className={`flex items-start gap-2.5 p-3 rounded-xl border cursor-pointer text-xs ${
+                  confirmModal.type === 'DELETE_MASTER'
+                    ? 'bg-red-50 border-red-200 text-red-900'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  checked={Boolean(confirmModal.confirmed)}
+                  onChange={(e) =>
+                    setConfirmModal((prev) =>
+                      prev ? { ...prev, confirmed: e.target.checked } : null
+                    )
+                  }
+                  className="mt-0.5 h-4 w-4 rounded"
+                />
+                <span>
+                  {confirmModal.type === 'DELETE_MASTER'
+                    ? 'Estou ciente de que a exclusão deste master_admin é permanente e irreversível.'
+                    : 'Confirmo a revogação de sessões, dispositivos confiáveis e Authenticator atual deste master_admin.'}
+                </span>
+              </label>
+            )}
 
             {confirmModal.type === 'EMERGENCY_LOCK' && (
               <div>
@@ -1135,7 +1281,9 @@ export function SoberaniaFundadorTab() {
               </div>
             )}
 
-            {confirmModal.requireTotp && (
+            {(confirmModal.requireTotp ||
+              confirmModal.type === 'DELETE_MASTER' ||
+              confirmModal.type === 'REGENERATE_TEMP_PASSWORD') && (
               <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
                 <label
                   htmlFor="confirm-modal-stepup-totp"
@@ -1173,23 +1321,35 @@ export function SoberaniaFundadorTab() {
               </button>
               <button
                 type="button"
-                disabled={busyActionId === confirmModal.account.id}
+                disabled={
+                  busyActionId === confirmModal.account.id ||
+                  ((confirmModal.type === 'DELETE_MASTER' ||
+                    confirmModal.type === 'REGENERATE_TEMP_PASSWORD') &&
+                    !confirmModal.confirmed)
+                }
                 onClick={handleConfirmAction}
                 className={`h-10 px-5 rounded-lg text-xs font-semibold text-white disabled:opacity-60 ${
                   confirmModal.type === 'EMERGENCY_RECOVER'
                     ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : confirmModal.type === 'RESET_2FA'
+                    : confirmModal.type === 'RESET_2FA' ||
+                        confirmModal.type === 'REGENERATE_TEMP_PASSWORD'
                       ? 'bg-amber-600 hover:bg-amber-700'
                       : 'bg-red-600 hover:bg-red-700'
                 }`}
               >
                 {confirmModal.type === 'DELETE_MASTER'
                   ? 'Excluir Permanentemente'
-                  : confirmModal.type === 'EMERGENCY_LOCK'
-                    ? 'Confirmar Bloqueio'
-                    : confirmModal.type === 'RESET_2FA'
-                      ? 'Confirmar Reset de 2FA'
-                      : 'Gerar Senha de Recuperação'}
+                  : confirmModal.type === 'TOGGLE_MASTER'
+                    ? confirmModal.account.subscriptionStatus === 'SUSPENSA'
+                      ? 'Confirmar Reativação'
+                      : 'Confirmar Desativação'
+                    : confirmModal.type === 'REGENERATE_TEMP_PASSWORD'
+                      ? 'Gerar Nova Senha'
+                      : confirmModal.type === 'EMERGENCY_LOCK'
+                        ? 'Confirmar Bloqueio'
+                        : confirmModal.type === 'RESET_2FA'
+                          ? 'Confirmar Reset de 2FA'
+                          : 'Gerar Senha de Recuperação'}
               </button>
             </div>
           </div>

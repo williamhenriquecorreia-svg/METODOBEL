@@ -752,6 +752,7 @@ export const apiClient = {
     phone?: string;
     targetUserId?: string;
     isTest?: boolean;
+    confirmed?: boolean;
     totpCode?: string;
   }): Promise<{
     ok: boolean;

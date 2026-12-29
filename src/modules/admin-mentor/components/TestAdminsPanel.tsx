@@ -78,9 +78,15 @@ function getTestStatusBadge(status: TestAdminStatus) {
 
 interface TestAdminsPanelProps {
   onChanged?: () => void;
+  refreshKey?: number;
+  onOpenCreateMasterAdmin?: () => void;
 }
 
-export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
+export function TestAdminsPanel({
+  onChanged,
+  refreshKey = 0,
+  onOpenCreateMasterAdmin,
+}: TestAdminsPanelProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
 
@@ -128,6 +134,7 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
     userId: string;
     email: string;
     name: string;
+    isTest: boolean;
     confirmed: boolean;
     totpCode: string;
     error: string | null;
@@ -173,7 +180,7 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
 
   useEffect(() => {
     loadInventory();
-  }, [loadInventory]);
+  }, [loadInventory, refreshKey]);
 
   if (!isFounder) {
     return null;
@@ -358,21 +365,28 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
 
     setBusyId(regenModal.userId);
     try {
-      const res = await storageService.manageTestAdmin({
-        userId: regenModal.userId,
-        action: 'REGENERATE_TEMP_PASSWORD',
-        confirmed: true,
-        totpCode: cleanTotp,
-      });
+      const res = regenModal.isTest
+        ? await storageService.manageTestAdmin({
+            userId: regenModal.userId,
+            action: 'REGENERATE_TEMP_PASSWORD',
+            confirmed: true,
+            totpCode: cleanTotp,
+          })
+        : await storageService.sovereigntySecurityAction(
+            regenModal.userId,
+            'REGENERATE_TEMP_PASSWORD',
+            cleanTotp,
+            true
+          );
       const targetEmail = regenModal.email;
+      const targetLabel = regenModal.isTest ? 'desta conta teste' : 'deste Admin Mestre';
       setRegenModal(null);
       setDuplicateTestAdmin(null);
       setCreateError(null);
       setCopiedIssued(false);
       setIssuedModal({
         title: 'Nova senha temporária gerada',
-        subtitle:
-          'Todas as sessões antigas, dispositivos confiáveis e o Google Authenticator anterior desta conta teste foram invalidados. Ela passará pelo primeiro acesso novamente.',
+        subtitle: `Todas as sessões antigas, dispositivos confiáveis, códigos de recuperação e o Google Authenticator anterior ${targetLabel} foram invalidados. A conta passará pelo primeiro acesso completo novamente.`,
         email: targetEmail,
         password: res.provisionalPassword || '',
         expiresAt: res.tempPasswordExpiresAt,
@@ -397,10 +411,14 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
   const handleConfirmDelete = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!deleteModal) return;
+    const isTestTarget = deleteModal.account.isTest;
     if (deleteModal.typedEmail.trim().toLowerCase() !== deleteModal.account.email.toLowerCase()) {
       setDeleteModal((prev) =>
         prev
-          ? { ...prev, error: 'Digite exatamente o e-mail da conta teste para confirmar.' }
+          ? {
+              ...prev,
+              error: `Digite exatamente o e-mail ${isTestTarget ? 'da conta teste' : 'do Admin Mestre'} para confirmar.`,
+            }
           : null
       );
       return;
@@ -426,14 +444,19 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
 
     setBusyId(deleteModal.account.id);
     try {
-      await storageService.deleteTestAdmin({
-        userId: deleteModal.account.id,
-        confirmed: true,
-        totpCode: cleanTotp,
-      });
-      showToast(`Usuário teste ${deleteModal.account.email} excluído permanentemente`, {
-        variant: 'info',
-      });
+      if (isTestTarget) {
+        await storageService.deleteTestAdmin({
+          userId: deleteModal.account.id,
+          confirmed: true,
+          totpCode: cleanTotp,
+        });
+      } else {
+        await storageService.deleteMasterAdmin(deleteModal.account.id, cleanTotp, true);
+      }
+      showToast(
+        `${isTestTarget ? 'Usuário teste' : 'Admin Mestre'} ${deleteModal.account.email} excluído permanentemente`,
+        { variant: 'info' }
+      );
       setDeleteModal(null);
       await refreshAll();
     } catch (err) {
@@ -441,7 +464,10 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
         prev
           ? {
               ...prev,
-              error: err instanceof Error ? err.message : 'Não foi possível excluir a conta teste.',
+              error:
+                err instanceof Error
+                  ? err.message
+                  : `Não foi possível excluir ${isTestTarget ? 'a conta teste' : 'o Admin Mestre'}.`,
             }
           : null
       );
@@ -602,6 +628,7 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                       userId: duplicateTestAdmin.userId,
                       email: duplicateTestAdmin.email,
                       name: duplicateTestAdmin.email,
+                      isTest: true,
                       confirmed: false,
                       totpCode: '',
                       error: null,
@@ -745,6 +772,7 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                           userId: acc.id,
                           email: acc.email,
                           name: acc.name,
+                          isTest: true,
                           confirmed: false,
                           totpCode: '',
                           error: null,
@@ -791,14 +819,27 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                 Inventário de administradores
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Visão completa de todas as contas com perfil administrador (exceto o Fundador),
-                permitindo auditar contas esquecidas e desativar acessos rapidamente.
+                Visão completa e gestão de todas as contas com perfil administrador (exceto o
+                Fundador): desativar/reativar, emitir nova senha temporária e excluir
+                definitivamente.
               </p>
             </div>
           </div>
-          <span className="font-mono tabular-nums text-xs font-semibold text-slate-600">
-            {adminInventory.length} conta(s)
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <span className="font-mono tabular-nums text-xs font-semibold text-slate-600">
+              {adminInventory.length} conta(s)
+            </span>
+            {onOpenCreateMasterAdmin && (
+              <button
+                type="button"
+                onClick={onOpenCreateMasterAdmin}
+                className="h-9 px-3.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-zinc-950 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                Criar master_admin
+              </button>
+            )}
+          </div>
         </div>
 
         {adminInventory.length === 0 ? (
@@ -813,15 +854,17 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                   <th className="py-3 px-6">Nome &amp; E-mail</th>
                   <th className="py-3 px-4">Tipo</th>
                   <th className="py-3 px-4">Criado em</th>
-                  <th className="py-3 px-4">Último acesso</th>
+                  <th className="py-3 px-4">Último login</th>
+                  <th className="py-3 px-4">Primeiro acesso</th>
                   <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-6 text-right">Ação</th>
+                  <th className="py-3 px-6 text-right">Ações</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-xs">
                 {adminInventory.map((acc) => {
                   const badge = getTestStatusBadge(acc.status);
                   const isSuspended = acc.subscriptionStatus === 'SUSPENSA';
+                  const firstAccessDone = !acc.mustChangePassword && acc.totpEnabled;
                   const isBusy = busyId === acc.id;
                   return (
                     <tr key={acc.id} className="hover:bg-slate-50/70">
@@ -847,33 +890,84 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                         {formatDateTimePt(acc.lastLoginAt)}
                       </td>
                       <td className="py-3.5 px-4 whitespace-nowrap">
+                        {firstAccessDone ? (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700">
+                            Concluído (2FA ativo)
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                            Pendente ({acc.mustChangePassword ? 'senha + 2FA' : '2FA'})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
                         <StatusBadge label={badge.label} tone={badge.tone} />
                       </td>
                       <td className="py-3.5 px-6 text-right whitespace-nowrap">
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() =>
-                            handleToggleAccount(acc, isSuspended ? 'REACTIVATE' : 'DEACTIVATE')
-                          }
-                          className={`h-8 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 ${
-                            isSuspended
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                              : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
-                          }`}
-                        >
-                          {isSuspended ? (
-                            <>
-                              <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
-                              Reativar
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-                              Desativar
-                            </>
-                          )}
-                        </button>
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              handleToggleAccount(acc, isSuspended ? 'REACTIVATE' : 'DEACTIVATE')
+                            }
+                            className={`h-8 px-2.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50 ${
+                              isSuspended
+                                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                            }`}
+                          >
+                            {isSuspended ? (
+                              <>
+                                <Unlock className="w-3.5 h-3.5" aria-hidden="true" />
+                                Reativar
+                              </>
+                            ) : (
+                              <>
+                                <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                                Desativar
+                              </>
+                            )}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setRegenModal({
+                                userId: acc.id,
+                                email: acc.email,
+                                name: acc.name,
+                                isTest: acc.isTest,
+                                confirmed: false,
+                                totpCode: '',
+                                error: null,
+                              })
+                            }
+                            className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
+                            Nova senha
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setDeleteModal({
+                                account: acc,
+                                typedEmail: '',
+                                confirmed: false,
+                                totpCode: '',
+                                error: null,
+                              })
+                            }
+                            className="h-8 px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1 disabled:opacity-50"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            Excluir
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1029,15 +1123,20 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
       <Modal
         open={Boolean(regenModal)}
         title="Gerar nova senha temporária"
-        description={regenModal ? `Conta teste: ${regenModal.email}` : ''}
+        description={
+          regenModal
+            ? `${regenModal.isTest ? 'Conta teste' : 'Admin Mestre'}: ${regenModal.email}`
+            : ''
+        }
         onClose={() => setRegenModal(null)}
       >
         {regenModal && (
           <form onSubmit={handleConfirmRegen} className="space-y-4" noValidate>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Esta ação revoga todas as sessões ativas e dispositivos confiáveis da conta teste,
-              remove o Google Authenticator anterior e emite uma nova senha temporária de 72h,
-              forçando um novo primeiro acesso completo.
+              Esta ação revoga todas as sessões ativas e dispositivos confiáveis{' '}
+              {regenModal.isTest ? 'da conta teste' : 'deste Admin Mestre'}, remove o Google
+              Authenticator e códigos de recuperação anteriores e emite uma nova senha temporária de
+              72h, forçando um novo primeiro acesso completo.
             </p>
 
             <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
@@ -1050,7 +1149,9 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                 className="mt-0.5 h-4 w-4 rounded border-amber-400 text-amber-600"
               />
               <span className="text-xs text-amber-950 leading-relaxed">
-                Confirmo que desejo redefinir esta conta teste e invalidar seu acesso atual.
+                Confirmo que desejo redefinir{' '}
+                {regenModal.isTest ? 'esta conta teste' : 'este Admin Mestre'} e invalidar seu
+                acesso, dispositivos confiáveis e Authenticator atuais.
               </span>
             </label>
 
@@ -1106,10 +1207,14 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
         )}
       </Modal>
 
-      {/* Delete Test Admin Modal (ALWAYS requires typed email + confirmation + Founder TOTP) */}
+      {/* Delete Admin Modal (ALWAYS requires typed email + confirmation + Founder TOTP) */}
       <Modal
         open={Boolean(deleteModal)}
-        title="Excluir usuário teste administrador"
+        title={
+          deleteModal?.account.isTest
+            ? 'Excluir usuário teste administrador'
+            : 'Excluir master_admin definitivamente'
+        }
         description={
           deleteModal ? `${deleteModal.account.name} (${deleteModal.account.email})` : ''
         }
@@ -1118,8 +1223,9 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
         {deleteModal && (
           <form onSubmit={handleConfirmDelete} className="space-y-4" noValidate>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Esta ação exclui permanentemente a conta teste, revoga todos os dispositivos
-              confiáveis e registra o evento no log de auditoria.
+              Esta ação exclui permanentemente{' '}
+              {deleteModal.account.isTest ? 'a conta teste' : 'este Admin Mestre'}, revoga todos os
+              dispositivos confiáveis e registra o evento no log de auditoria.
             </p>
 
             <div>
@@ -1127,7 +1233,8 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                 htmlFor="delete-test-email"
                 className="block text-xs font-medium text-slate-700 mb-1.5"
               >
-                Digite o e-mail da conta teste para confirmar ({deleteModal.account.email})
+                Digite o e-mail {deleteModal.account.isTest ? 'da conta teste' : 'do Admin Mestre'}{' '}
+                para confirmar ({deleteModal.account.email})
               </label>
               <input
                 id="delete-test-email"
@@ -1153,7 +1260,9 @@ export function TestAdminsPanel({ onChanged }: TestAdminsPanelProps) {
                 className="mt-0.5 h-4 w-4 rounded border-red-400 text-red-600"
               />
               <span className="text-xs text-red-900 leading-relaxed">
-                Estou ciente de que a exclusão desta conta teste é permanente e irreversível.
+                Estou ciente de que a exclusão{' '}
+                {deleteModal.account.isTest ? 'desta conta teste' : 'deste master_admin'} é
+                permanente e irreversível.
               </span>
             </label>
 

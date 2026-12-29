@@ -90,10 +90,22 @@ async function requireFounderActor(request: Request, env: Env) {
 
   const jwtRole = normalizeUserRole(auth.claims.role, auth.claims.email);
   if (jwtRole !== 'founder' || !actor || !isFounderRole(actor.role, actor.email)) {
+    const actorRole = actor
+      ? normalizeUserRole(actor.role, actor.email)
+      : jwtRole;
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: actor?.id || auth.claims.sub,
+      actorEmail: actor?.email || auth.claims.email,
+      actorRole,
+      action: 'SOVEREIGNTY_ACCESS_DENIED',
+      targetUserId: actor?.id || auth.claims.sub,
+      targetEmail: actor?.email || auth.claims.email,
+      detail: `Acesso bloqueado (HTTP 403) a /api/admin/sovereignty (${request.method}) para perfil ${actorRole}.`,
+    });
     return {
       ok: false as const,
       response: errorJsonResponse(
-        'Acesso exclusivo do Fundador (Soberania do Fundador).',
+        'Acesso restrito ao Fundador da plataforma.',
         'FOUNDER_ONLY',
         403,
         request,
@@ -247,6 +259,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     phone?: unknown;
     targetUserId?: unknown;
     isTest?: unknown;
+    confirmed?: unknown;
     totpCode?: unknown;
   };
   try {
@@ -256,17 +269,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   const action = typeof body.action === 'string' ? body.action.trim().toUpperCase() : '';
+  const providedTotp =
+    typeof body.totpCode === 'string' ? body.totpCode.replace(/\s+/g, '') : '';
 
-  const sensitiveActions = new Set([
+  // Actions that ALWAYS require both reinforced confirmation + fresh Founder 6-digit TOTP (even within 10m window)
+  const strictConfirmedActions = new Set([
     'CREATE_MASTER_ADMIN',
-    'TOGGLE_MASTER_STATUS',
     'DELETE_MASTER_ADMIN',
+    'REGENERATE_TEMP_PASSWORD',
+  ]);
+  // Standard step-up actions (require fresh TOTP on trusted-device sessions or after 10m)
+  const standardStepUpActions = new Set([
+    'TOGGLE_MASTER_STATUS',
     'EMERGENCY_LOCK',
     'EMERGENCY_RECOVER',
-    'REGENERATE_TEMP_PASSWORD',
     'RESET_2FA',
   ]);
-  if (sensitiveActions.has(action)) {
+
+  if (standardStepUpActions.has(action)) {
     const stepUp = await requireStepUpTotp(db, env, claims, founder, body.totpCode, {
       actionLabel: action,
     });
@@ -276,10 +296,30 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   if (action === 'CREATE_MASTER_ADMIN') {
+    if (!providedTotp) {
+      return errorJsonResponse(
+        'Informe o código atual de 6 dígitos do Google Authenticator do Fundador para criar um novo master_admin.',
+        'TOTP_STEP_UP_REQUIRED',
+        403,
+        request,
+        env
+      );
+    }
+    if (body.confirmed !== true) {
+      return errorJsonResponse(
+        'Confirme explicitamente a criação do novo master_admin completo.',
+        'CONFIRMATION_REQUIRED',
+        400,
+        request,
+        env
+      );
+    }
+
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
     const phone = typeof body.phone === 'string' ? body.phone.trim().slice(0, 32) : null;
-    const isTest = body.isTest === true ? 1 : 0;
+    // Real full master_admin accounts created via Sovereignty NEVER carry test flags or expiration
+    const isTest = 0;
 
     if (name.length < 2 || name.length > 120) {
       return errorJsonResponse('Nome do Admin Mestre inválido.', 'INVALID_NAME', 400, request, env);
@@ -289,18 +329,26 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     }
 
     const existing = await db
-      .prepare(`SELECT id FROM users WHERE email = ? LIMIT 1`)
+      .prepare(`SELECT id FROM users WHERE LOWER(TRIM(email)) = ? LIMIT 1`)
       .bind(email)
       .first<{ id: string }>();
 
     if (existing) {
       return errorJsonResponse(
-        'Já existe uma conta cadastrada com este e-mail.',
+        'Já existe uma conta cadastrada com este e-mail. Nenhum dado foi sobrescrito.',
         'USER_ALREADY_EXISTS',
         409,
         request,
         env
       );
+    }
+
+    const stepUp = await requireStepUpTotp(db, env, claims, founder, providedTotp, {
+      alwaysRequireCode: true,
+      actionLabel: 'criar master_admin completo',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
     }
 
     const userId = generateSecureToken('adm', 9);
@@ -314,9 +362,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .prepare(
         `INSERT INTO users (
            id, tenant_id, name, email, password_hash, role, phone,
-           must_change_password, temp_password_expires_at, temp_password_used, is_test, totp_enabled,
+           must_change_password, temp_password_expires_at, temp_password_used,
+           is_test, test_expires_at, totp_enabled,
            active_modules_json, subscription_status, plan_name, token_version
-         ) VALUES (?, ?, ?, ?, ?, 'master_admin', ?, 1, ?, 0, ?, 0, ?, 'PENDENTE_PRIMEIRO_ACESSO', 'Admin Mestre BuffeTech', 1)`
+         ) VALUES (?, ?, ?, ?, ?, 'master_admin', ?, 1, ?, 0, 0, NULL, 0, ?, 'PENDENTE_PRIMEIRO_ACESSO', 'Admin Mestre BuffeTech', 1)`
       )
       .bind(
         userId,
@@ -326,7 +375,6 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         passwordHash,
         phone,
         tempExpiresAt,
-        isTest,
         JSON.stringify(fullModules)
       )
       .run();
@@ -338,7 +386,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       action: 'CREATE_MASTER_ADMIN',
       targetUserId: userId,
       targetEmail: email,
-      detail: `Novo Admin Mestre (${name}) criado pelo Fundador com senha temporária de 72h e tenant ${tenantId}.`,
+      detail: `Novo Admin Mestre completo (${name}) criado pelo Fundador com senha temporária de 72h e tenant ${tenantId}.`,
     });
 
     return jsonResponse(
@@ -351,6 +399,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         email,
         role: 'master_admin',
         isTest: Boolean(isTest),
+        testExpiresAt: null,
         provisionalPassword,
         tempPasswordExpiresAt: tempExpiresAt,
       },
@@ -367,7 +416,8 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
 
   const target = await db
     .prepare(
-      `SELECT id, tenant_id, name, email, role, subscription_status, token_version
+      `SELECT id, tenant_id, name, email, role, subscription_status, token_version,
+              must_change_password, totp_enabled, totp_secret_enc
        FROM users WHERE id = ? LIMIT 1`
     )
     .bind(targetUserId)
@@ -379,6 +429,9 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       role: DbUserRole;
       subscription_status: string;
       token_version: number;
+      must_change_password: number;
+      totp_enabled: number;
+      totp_secret_enc: string | null;
     }>();
 
   if (!target) {
@@ -389,8 +442,45 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const founderBlocked = guardFounderImmutability(target, request, env);
   if (founderBlocked) return founderBlocked;
 
+  if (strictConfirmedActions.has(action)) {
+    if (!providedTotp) {
+      return errorJsonResponse(
+        'Informe o código atual de 6 dígitos do Google Authenticator do Fundador para confirmar esta ação.',
+        'TOTP_STEP_UP_REQUIRED',
+        403,
+        request,
+        env
+      );
+    }
+    if (body.confirmed !== true) {
+      return errorJsonResponse(
+        'Confirme explicitamente esta ação administrativa antes de prosseguir.',
+        'CONFIRMATION_REQUIRED',
+        400,
+        request,
+        env
+      );
+    }
+    const stepUp = await requireStepUpTotp(db, env, claims, founder, providedTotp, {
+      alwaysRequireCode: true,
+      actionLabel: action,
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
+  }
+
   if (action === 'TOGGLE_MASTER_STATUS') {
-    const nextStatus = target.subscription_status === 'SUSPENSA' ? 'ATIVA' : 'SUSPENSA';
+    const firstAccessDone =
+      Number(target.must_change_password) === 0 &&
+      Number(target.totp_enabled) === 1 &&
+      Boolean(target.totp_secret_enc);
+    const nextStatus =
+      target.subscription_status === 'SUSPENSA'
+        ? firstAccessDone
+          ? 'ATIVA'
+          : 'PENDENTE_PRIMEIRO_ACESSO'
+        : 'SUSPENSA';
     const nextTokenVersion = Number(target.token_version ?? 1) + 1;
 
     await db
@@ -432,6 +522,17 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   if (action === 'DELETE_MASTER_ADMIN') {
+    await revokeAllTrustedDevicesForUser(
+      db,
+      target.id,
+      'exclusão definitiva de Admin Mestre pelo Fundador.',
+      {
+        actorUserId: founder.id,
+        actorEmail: founder.email,
+        actorRole: 'founder',
+        targetEmail: target.email,
+      }
+    );
     await db.prepare(`DELETE FROM users WHERE id = ?`).bind(target.id).run();
 
     await recordAdminAuditLog(db, {
@@ -491,7 +592,93 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     );
   }
 
-  if (action === 'EMERGENCY_RECOVER' || action === 'REGENERATE_TEMP_PASSWORD') {
+  if (action === 'REGENERATE_TEMP_PASSWORD') {
+    const provisionalPassword = generateProvisionalPassword();
+    const passwordHash = await hashPassword(provisionalPassword);
+    const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
+    const nextTokenVersion = Number(target.token_version ?? 1) + 1;
+    const nowIso = new Date().toISOString();
+
+    await db.batch([
+      db
+        .prepare(
+          `UPDATE users
+           SET password_hash = ?,
+               must_change_password = 1,
+               temp_password_expires_at = ?,
+               temp_password_used = 0,
+               totp_secret_enc = NULL,
+               totp_pending_enc = NULL,
+               totp_enabled = 0,
+               totp_activated_at = NULL,
+               totp_last_step = NULL,
+               failed_login_attempts = 0,
+               login_locked_until = NULL,
+               subscription_status = CASE
+                 WHEN subscription_status IN ('SUSPENSA', 'CANCELADA') THEN subscription_status
+                 ELSE 'PENDENTE_PRIMEIRO_ACESSO'
+               END,
+               token_version = ?,
+               updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+           WHERE id = ?`
+        )
+        .bind(passwordHash, tempExpiresAt, nextTokenVersion, target.id),
+      db.prepare(`DELETE FROM recovery_codes WHERE user_id = ?`).bind(target.id),
+      db
+        .prepare(
+          `UPDATE totp_challenges SET consumed_at = ? WHERE user_id = ? AND consumed_at IS NULL`
+        )
+        .bind(nowIso, target.id),
+      db
+        .prepare(
+          `UPDATE password_reset_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL`
+        )
+        .bind(nowIso, target.id),
+    ]);
+
+    await revokeAllTrustedDevicesForUser(
+      db,
+      target.id,
+      'emissão de nova senha temporária pelo Fundador.',
+      {
+        actorUserId: founder.id,
+        actorEmail: founder.email,
+        actorRole: 'founder',
+        targetEmail: target.email,
+      }
+    );
+
+    await recordAdminAuditLog(db, {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      action: 'REGENERATE_TEMP_PASSWORD',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: `Nova senha temporária (72h) emitida pelo Fundador; sessões, dispositivos confiáveis, Google Authenticator e códigos de recuperação anteriores revogados (v${nextTokenVersion}), exigindo novo primeiro acesso completo.`,
+    });
+
+    return jsonResponse(
+      {
+        ok: true,
+        action,
+        targetUserId: target.id,
+        subscriptionStatus:
+          target.subscription_status === 'SUSPENSA' || target.subscription_status === 'CANCELADA'
+            ? target.subscription_status
+            : 'PENDENTE_PRIMEIRO_ACESSO',
+        recoveryPassword: provisionalPassword,
+        provisionalPassword,
+        tempPasswordExpiresAt: tempExpiresAt,
+        tokenVersion: nextTokenVersion,
+      },
+      200,
+      request,
+      env
+    );
+  }
+
+  if (action === 'EMERGENCY_RECOVER') {
     const recoveryPassword = generateProvisionalPassword();
     const recoveryHash = await hashPassword(recoveryPassword);
     const tempExpiresAt = new Date(Date.now() + TEMP_PASSWORD_TTL_MS).toISOString();
@@ -514,7 +701,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .bind(recoveryHash, tempExpiresAt, nextTokenVersion, target.id)
       .run();
 
-    await revokeAllTrustedDevicesForUser(db, target.id, 'nova senha temporária emitida pelo Fundador.', {
+    await revokeAllTrustedDevicesForUser(db, target.id, 'recuperação emergencial emitida pelo Fundador.', {
       actorUserId: founder.id,
       actorEmail: founder.email,
       actorRole: 'founder',
@@ -525,10 +712,10 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       actorUserId: founder.id,
       actorEmail: founder.email,
       actorRole: 'founder',
-      action: action === 'EMERGENCY_RECOVER' ? 'EMERGENCY_RECOVER' : 'REGENERATE_TEMP_PASSWORD',
+      action: 'EMERGENCY_RECOVER',
       targetUserId: target.id,
       targetEmail: target.email,
-      detail: `Nova senha temporária (72h) emitida pelo Fundador; sessões revogadas (v${nextTokenVersion}).`,
+      detail: `Nova senha temporária de recuperação (72h) emitida pelo Fundador; sessões revogadas (v${nextTokenVersion}).`,
     });
 
     return jsonResponse(

@@ -4534,6 +4534,912 @@ test('24. Founder-only test admin users: RBAC, creation, duplicate 409, full fir
   }
 });
 
+test('25. Second complete master_admin (adm2.adm@buffetech.com.br): Founder-only creation with confirmation + fresh TOTP, no test flags/limits, duplicate 409, full first access, Founder-only boundaries, deactivate/reactivate, temp password regeneration, and confirmed deletion', async () => {
+  const harness = createTestHarness();
+  try {
+    const founder = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const master1 = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+
+    const founderRow = await harness.db
+      .prepare(`SELECT id FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ id: string }>();
+    assert.ok(founderRow);
+
+    // Establish a client account to test non-founder client RBAC against /api/admin/sovereignty
+    const seedClientRes = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: master1.token,
+        body: {
+          name: 'Cliente RBAC Check',
+          email: 'cliente.rbac@buffetech.com.br',
+          role: 'client',
+        },
+      }
+    );
+    assert.equal(seedClientRes.status, 201);
+    const seedClientTemp = String(seedClientRes.data.provisionalPassword);
+    const clientAuth = await activateAdminWithTotp(
+      harness,
+      'cliente.rbac@buffetech.com.br',
+      seedClientTemp
+    );
+
+    // Scenario 2a: Unauthenticated -> 401; master_admin and client -> 403 + SOVEREIGNTY_ACCESS_DENIED audit log
+    const unauthSov = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { body: { action: 'CREATE_MASTER_ADMIN', name: 'NoAuth', email: 'adm2.adm@buffetech.com.br' } }
+    );
+    assert.equal(unauthSov.status, 401);
+
+    const master1SovGet = await harness.call(
+      sovereigntyGet,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { method: 'GET', token: master1.token }
+    );
+    assert.equal(master1SovGet.status, 403);
+
+    const master1SovPost = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: master1.token,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Blocked By Master',
+          email: 'adm2.adm@buffetech.com.br',
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(master1SovPost.status, 403);
+
+    const clientSovPost = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: clientAuth.token,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Blocked By Client',
+          email: 'adm2.adm@buffetech.com.br',
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(clientSovPost.status, 403);
+
+    const sovDeniedLogs = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'SOVEREIGNTY_ACCESS_DENIED'`)
+      .first<{ cnt: number }>();
+    assert.ok((sovDeniedLogs?.cnt ?? 0) >= 3);
+
+    // Scenario 2b: Founder trusted-device session AND normal session STILL require fresh 6-digit TOTP + confirmed=true
+    const founderJar = new TestCookieJar();
+    const fLogin1 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: 'TestFounderInit#2026!Updated99',
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    assert.equal(fLogin1.status, 200);
+    const fVerifyTrust = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(fLogin1.data.token),
+        body: {
+          code: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+          trustMode: '30_days',
+        },
+      }
+    );
+    assert.equal(fVerifyTrust.status, 200);
+    founderJar.applySetCookies(fVerifyTrust.setCookies);
+
+    const fTrustedLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: founderJar.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: 'TestFounderInit#2026!Updated99',
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(fTrustedLogin.status, 200);
+    assert.equal(fTrustedLogin.data.authStage, 'AUTHENTICATED');
+    const founderTrustedToken = String(fTrustedLogin.data.token);
+
+    // Without totpCode -> 403 TOTP_STEP_UP_REQUIRED (both on fresh TOTP token and trusted token)
+    const createNoTotp = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Administrador Mestre 2',
+          email: 'adm2.adm@buffetech.com.br',
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(createNoTotp.status, 403);
+    assert.equal(createNoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const createNoTotpEvenRecent = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: String(fVerifyTrust.data.token),
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Administrador Mestre 2',
+          email: 'adm2.adm@buffetech.com.br',
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(createNoTotpEvenRecent.status, 403);
+    assert.equal(createNoTotpEvenRecent.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    // Without confirmed=true -> 400 CONFIRMATION_REQUIRED (does NOT create user)
+    const createNoConfirm = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Administrador Mestre 2',
+          email: 'adm2.adm@buffetech.com.br',
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(createNoConfirm.status, 400);
+    assert.equal(createNoConfirm.data.code, 'CONFIRMATION_REQUIRED');
+
+    // Scenario 1: Founder creates complete master_admin adm2.adm@buffetech.com.br (spoofed password ignored)
+    const createAdm2 = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Administrador Mestre 2',
+          email: 'adm2.adm@buffetech.com.br',
+          phone: '(11) 99999-2222',
+          password: 'IgnoredClientPassword#999',
+          isTest: true, // MUST be ignored by sovereignty real master_admin endpoint
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(createAdm2.status, 201);
+    const adm2TempPass1 = String(createAdm2.data.provisionalPassword);
+    assert.ok(adm2TempPass1.length >= 12);
+    assert.notEqual(adm2TempPass1, 'IgnoredClientPassword#999');
+    const adm2Dto = {
+      id: String(createAdm2.data.userId),
+      email: String(createAdm2.data.email),
+      role: String(createAdm2.data.role),
+      isTest: Boolean(createAdm2.data.isTest),
+      testExpiresAt: (createAdm2.data.testExpiresAt ?? null) as string | null,
+    };
+    assert.ok(adm2Dto.id.length > 0);
+    assert.equal(adm2Dto.email, 'adm2.adm@buffetech.com.br');
+    assert.equal(adm2Dto.role, 'master_admin');
+    assert.equal(adm2Dto.isTest, false);
+    assert.equal(adm2Dto.testExpiresAt, null);
+
+    const adm2Db = await harness.db
+      .prepare(
+        `SELECT id, name, email, password_hash, role, is_test, test_expires_at,
+                must_change_password, totp_enabled, totp_secret_enc,
+                subscription_status, temp_password_expires_at
+         FROM users WHERE id = ?`
+      )
+      .bind(adm2Dto.id)
+      .first<{
+        id: string;
+        name: string;
+        email: string;
+        password_hash: string;
+        role: string;
+        is_test: number;
+        test_expires_at: string | null;
+        must_change_password: number;
+        totp_enabled: number;
+        totp_secret_enc: string | null;
+        subscription_status: string;
+        temp_password_expires_at: string | null;
+      }>();
+    assert.ok(adm2Db);
+    assert.equal(adm2Db.role, 'master_admin');
+    assert.equal(adm2Db.is_test, 0);
+    assert.equal(adm2Db.test_expires_at, null);
+    assert.equal(adm2Db.must_change_password, 1);
+    assert.equal(adm2Db.totp_enabled, 0);
+    assert.equal(adm2Db.totp_secret_enc, null);
+    assert.equal(adm2Db.subscription_status, 'PENDENTE_PRIMEIRO_ACESSO');
+    assert.ok(adm2Db.password_hash.startsWith('pbkdf2_sha256$'));
+    assert.notEqual(adm2Db.password_hash, adm2TempPass1);
+    assert.ok(adm2Db.temp_password_expires_at);
+    const hoursValid =
+      (new Date(adm2Db.temp_password_expires_at).getTime() - Date.now()) / (1000 * 60 * 60);
+    assert.ok(hoursValid > 70 && hoursValid <= 73);
+
+    // Audit log recorded and does NOT leak temporary password
+    const createAuditRow = await harness.db
+      .prepare(
+        `SELECT action, target_user_id, detail
+         FROM admin_audit_logs WHERE action = 'CREATE_MASTER_ADMIN' AND target_user_id = ?
+         ORDER BY created_at DESC LIMIT 1`
+      )
+      .bind(adm2Dto.id)
+      .first<{
+        action: string;
+        target_user_id: string;
+        detail: string;
+      }>();
+    assert.ok(createAuditRow);
+    assert.ok(!createAuditRow.detail.includes(adm2TempPass1));
+
+    // Scenario 3: Duplicate email (case-insensitive + spaces, both adm2 and existing master1) -> 409 without overwriting
+    const dupAdm2 = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Tentativa Sobrescrever Adm2',
+          email: '  ADM2.ADM@BUFFETECH.COM.BR  ',
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(dupAdm2.status, 409);
+    assert.equal(dupAdm2.data.code, 'USER_ALREADY_EXISTS');
+
+    const dupMaster1 = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Tentativa Sobrescrever Master1',
+          email: 'adm.mestre@buffetech.com.br',
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(dupMaster1.status, 409);
+    assert.equal(dupMaster1.data.code, 'USER_ALREADY_EXISTS');
+
+    const adm2DbAfterDup = await harness.db
+      .prepare(`SELECT name, password_hash, totp_enabled FROM users WHERE id = ?`)
+      .bind(adm2Dto.id)
+      .first<{ name: string; password_hash: string; totp_enabled: number }>();
+    assert.equal(adm2DbAfterDup?.name, 'Administrador Mestre 2');
+    assert.equal(adm2DbAfterDup?.password_hash, adm2Db.password_hash);
+    assert.equal(adm2DbAfterDup?.totp_enabled, 0);
+
+    // Scenario 4: First access of adm2 (anti-bot + temp password -> ONBOARDING -> blocked on APIs -> change password -> activate own 2FA)
+    const adm2Login1 = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2TempPass1,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(adm2Login1.status, 200);
+    assert.equal(adm2Login1.data.authStage, 'ONBOARDING');
+    assert.deepEqual(adm2Login1.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+    const onboardingToken = String(adm2Login1.data.token);
+
+    // Onboarding token is blocked on admin endpoints before finishing password + 2FA
+    assert.equal(
+      (
+        await harness.call(adminUsersGet, 'https://app.buffetech.com.br/api/admin/users', {
+          method: 'GET',
+          token: onboardingToken,
+        })
+      ).status,
+      403
+    );
+
+    // Weak password (< 12 chars) rejected
+    const weakChg = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      { token: onboardingToken, body: { newPassword: 'Curta#123' } }
+    );
+    assert.equal(weakChg.status, 400);
+
+    // Strong personal password accepted
+    const adm2PersonalPass = 'Adm2PersonalStrong#2026!';
+    const adm2Chg = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      { token: onboardingToken, body: { newPassword: adm2PersonalPass } }
+    );
+    assert.equal(adm2Chg.status, 200);
+    assert.equal(adm2Chg.data.authStage, 'ONBOARDING');
+
+    // Activate own Google Authenticator
+    const adm2Setup = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      { token: String(adm2Chg.data.token), body: {} }
+    );
+    assert.equal(adm2Setup.status, 200);
+    const adm2TotpSecret = String(adm2Setup.data.manualSecret);
+    assert.ok(adm2TotpSecret.length >= 16);
+
+    const adm2Act = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: String(adm2Chg.data.token),
+        body: {
+          code: await generateTotpAtStep(adm2TotpSecret, Math.floor(Date.now() / 1000 / 30)),
+        },
+      }
+    );
+    assert.equal(adm2Act.status, 200);
+    assert.equal(adm2Act.data.authStage, 'AUTHENTICATED');
+    assert.equal((adm2Act.data.recoveryCodes as string[]).length, 10);
+    const adm2UserSession = adm2Act.data.user as {
+      role: string;
+      isTest?: boolean;
+      testExpiresAt?: string;
+    };
+    assert.equal(adm2UserSession.role, 'master_admin');
+    assert.equal(Boolean(adm2UserSession.isTest), false);
+    assert.equal(adm2UserSession.testExpiresAt, undefined);
+    const adm2Token = String(adm2Act.data.token);
+
+    // Re-calling totp-setup once active MUST return 403 without overwriting secret
+    const adm2SetupAgain = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      { token: adm2Token, body: {} }
+    );
+    assert.equal(adm2SetupAgain.status, 403);
+
+    // New login in another browser goes to TOTP_CHALLENGE (never ONBOARDING)
+    const adm2SecondBrowserLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2PersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(adm2SecondBrowserLogin.status, 200);
+    assert.equal(adm2SecondBrowserLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    // Scenario 5: Full master_admin parity (NO test limits) + strict Founder-only boundaries
+    const adm2ListUsers = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: adm2Token }
+    );
+    assert.equal(adm2ListUsers.status, 200);
+
+    // Unlike a test admin, adm2 CAN create, update, and delete real clients
+    const adm2CreateClient = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: adm2Token,
+        body: {
+          name: 'Cliente Criado Pelo Adm2',
+          email: 'cliente.do.adm2@buffetech.com.br',
+          role: 'client',
+        },
+      }
+    );
+    assert.equal(adm2CreateClient.status, 201);
+    const createdClientId = String((adm2CreateClient.data.user as { id: string }).id);
+
+    const adm2PatchClient = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: adm2Token,
+        body: { userId: createdClientId, name: 'Cliente Editado Pelo Adm2' },
+      }
+    );
+    assert.equal(adm2PatchClient.status, 200);
+
+    const adm2DelClient = await harness.call(
+      adminUsersDelete,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'DELETE',
+        token: adm2Token,
+        body: { userId: createdClientId },
+      }
+    );
+    assert.equal(adm2DelClient.status, 200);
+
+    // Founder-only boundaries MUST all return HTTP 403 for adm2
+    const adm2PatchFounder = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: adm2Token,
+        body: { userId: founderRow.id, subscriptionStatus: 'SUSPENSA' },
+      }
+    );
+    assert.equal(adm2PatchFounder.status, 403);
+
+    const adm2DelFounder = await harness.call(
+      adminUsersDelete,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'DELETE',
+        token: adm2Token,
+        body: { userId: founderRow.id },
+      }
+    );
+    assert.equal(adm2DelFounder.status, 403);
+
+    const adm2Diag = await harness.call(
+      configDiagnosticsGet,
+      'https://app.buffetech.com.br/api/admin/config-diagnostics',
+      { method: 'GET', token: adm2Token }
+    );
+    assert.equal(adm2Diag.status, 403);
+
+    const adm2PurgeNow = await harness.call(
+      purgeNowPost,
+      'https://app.buffetech.com.br/api/admin/deleted-companies/comp-fake/purge-now',
+      {
+        token: adm2Token,
+        params: { id: 'comp-fake' },
+        body: { confirmed: true },
+      }
+    );
+    assert.equal(adm2PurgeNow.status, 403);
+
+    const adm2TestAdmins = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET', token: adm2Token }
+    );
+    assert.equal(adm2TestAdmins.status, 403);
+
+    const adm2Sovereignty = await harness.call(
+      sovereigntyGet,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      { method: 'GET', token: adm2Token }
+    );
+    assert.equal(adm2Sovereignty.status, 403);
+
+    // Founder inventory shows adm2 as real master_admin (isTest: false, NOT in testAdmins, with lastLoginAt)
+    const founderInv = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET', token: founderTrustedToken }
+    );
+    assert.equal(founderInv.status, 200);
+    const invEntries = founderInv.data.adminInventory as Array<{
+      id: string;
+      email: string;
+      isTest: boolean;
+      testExpiresAt: string | null;
+      totpEnabled: boolean;
+      lastLoginAt: string | null;
+    }>;
+    const testEntries = founderInv.data.testAdmins as Array<{ email: string }>;
+    const adm2Inv = invEntries.find((a) => a.email === 'adm2.adm@buffetech.com.br');
+    assert.ok(adm2Inv);
+    assert.equal(adm2Inv.isTest, false);
+    assert.equal(adm2Inv.testExpiresAt, null);
+    assert.equal(adm2Inv.totpEnabled, true);
+    assert.ok(adm2Inv.lastLoginAt);
+    assert.ok(!testEntries.some((a) => a.email === 'adm2.adm@buffetech.com.br'));
+
+    // Scenario 6: Deactivate adm2 invalidates JWT + blocks login + revokes trusted devices; Reactivate restores login
+    const adm2Jar = new TestCookieJar();
+    const adm2TrustVerify = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(adm2SecondBrowserLogin.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'adm2.adm@buffetech.com.br', adm2TotpSecret),
+          trustMode: '30_days',
+        },
+      }
+    );
+    assert.equal(adm2TrustVerify.status, 200);
+    adm2Jar.applySetCookies(adm2TrustVerify.setCookies);
+    const adm2LiveToken = String(adm2TrustVerify.data.token);
+
+    const tdBeforeDeact = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(tdBeforeDeact?.cnt, 1);
+
+    const deactAdm2 = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'TOGGLE_MASTER_STATUS',
+          targetUserId: adm2Dto.id,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(deactAdm2.status, 200);
+
+    // Active JWT is immediately blocked while suspended (403 ACCOUNT_SUSPENDED), login blocked (403), trusted devices revoked (0)
+    const jwtWhileSuspended = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: adm2LiveToken }
+    );
+    assert.equal(jwtWhileSuspended.status, 403);
+    assert.equal(jwtWhileSuspended.data.code, 'ACCOUNT_SUSPENDED');
+    const loginWhileSuspended = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: adm2Jar.header(),
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2PersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginWhileSuspended.status, 403);
+    const tdAfterDeact = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(tdAfterDeact?.cnt, 0);
+
+    // Reactivate adm2 -> old JWT STILL revoked (401); fresh login restores access (TOTP_CHALLENGE because trusted device was revoked)
+    const reactAdm2 = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'TOGGLE_MASTER_STATUS',
+          targetUserId: adm2Dto.id,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(reactAdm2.status, 200);
+
+    const oldJwtAfterReact = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: adm2LiveToken }
+    );
+    assert.equal(oldJwtAfterReact.status, 401);
+
+    const loginAfterReact = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: adm2Jar.header(),
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2PersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterReact.status, 200);
+    assert.equal(loginAfterReact.data.authStage, 'TOTP_CHALLENGE');
+
+    const adm2TrustAgain = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(loginAfterReact.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'adm2.adm@buffetech.com.br', adm2TotpSecret),
+          trustMode: 'permanent',
+        },
+      }
+    );
+    assert.equal(adm2TrustAgain.status, 200);
+    const adm2TokenBeforeRegen = String(adm2TrustAgain.data.token);
+
+    // Scenario 7: Regenerate temp password requires confirmed=true + fresh Founder TOTP; wipes 2FA/recovery/trusted devices + forces new onboarding
+    const regenNoTotp = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'REGENERATE_TEMP_PASSWORD',
+          targetUserId: adm2Dto.id,
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(regenNoTotp.status, 403);
+    assert.equal(regenNoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const regenNoConfirm = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'REGENERATE_TEMP_PASSWORD',
+          targetUserId: adm2Dto.id,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(regenNoConfirm.status, 400);
+    assert.equal(regenNoConfirm.data.code, 'CONFIRMATION_REQUIRED');
+
+    const regenOk = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'REGENERATE_TEMP_PASSWORD',
+          targetUserId: adm2Dto.id,
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(regenOk.status, 200);
+    const adm2TempPass2 = String(regenOk.data.provisionalPassword);
+    assert.ok(adm2TempPass2.length >= 12 && adm2TempPass2 !== adm2TempPass1);
+
+    // Active JWT invalidated (401); D1 cleared trusted devices, recovery codes, TOTP secret, and reset to PENDENTE_PRIMEIRO_ACESSO
+    assert.equal(
+      (
+        await harness.call(adminUsersGet, 'https://app.buffetech.com.br/api/admin/users', {
+          method: 'GET',
+          token: adm2TokenBeforeRegen,
+        })
+      ).status,
+      401
+    );
+    const adm2AfterRegen = await harness.db
+      .prepare(
+        `SELECT totp_enabled, totp_secret_enc, must_change_password, subscription_status
+         FROM users WHERE id = ?`
+      )
+      .bind(adm2Dto.id)
+      .first<{
+        totp_enabled: number;
+        totp_secret_enc: string | null;
+        must_change_password: number;
+        subscription_status: string;
+      }>();
+    assert.equal(adm2AfterRegen?.totp_enabled, 0);
+    assert.equal(adm2AfterRegen?.totp_secret_enc, null);
+    assert.equal(adm2AfterRegen?.must_change_password, 1);
+    assert.equal(adm2AfterRegen?.subscription_status, 'PENDENTE_PRIMEIRO_ACESSO');
+
+    const adm2TdAfterRegen = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(adm2TdAfterRegen?.cnt, 0);
+
+    const adm2RcAfterRegen = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM recovery_codes WHERE user_id = ?`)
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(adm2RcAfterRegen?.cnt, 0);
+
+    // Login with new temp password forces full onboarding again
+    const adm2LoginAfterRegen = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2TempPass2,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(adm2LoginAfterRegen.status, 200);
+    assert.equal(adm2LoginAfterRegen.data.authStage, 'ONBOARDING');
+    assert.deepEqual(adm2LoginAfterRegen.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+
+    // Scenario 8: Confirmed deletion of adm2 + Founder immutability (403)
+    const delFounderAttempt = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'DELETE_MASTER_ADMIN',
+          targetUserId: founderRow.id,
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(delFounderAttempt.status, 403);
+    assert.equal(delFounderAttempt.data.code, 'FOUNDER_IMMUTABLE');
+
+    const delAdm2NoTotp = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'DELETE_MASTER_ADMIN',
+          targetUserId: adm2Dto.id,
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(delAdm2NoTotp.status, 403);
+    assert.equal(delAdm2NoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const delAdm2NoConfirm = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'DELETE_MASTER_ADMIN',
+          targetUserId: adm2Dto.id,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(delAdm2NoConfirm.status, 400);
+    assert.equal(delAdm2NoConfirm.data.code, 'CONFIRMATION_REQUIRED');
+
+    const delAdm2Ok = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: founderTrustedToken,
+        body: {
+          action: 'DELETE_MASTER_ADMIN',
+          targetUserId: adm2Dto.id,
+          confirmed: true,
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(delAdm2Ok.status, 200);
+    assert.equal(delAdm2Ok.data.deleted, true);
+
+    const remainingAdm2 = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE id = ?`)
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(remainingAdm2?.cnt, 0);
+
+    const delAudit = await harness.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'DELETE_MASTER_ADMIN' AND target_user_id = ?`
+      )
+      .bind(adm2Dto.id)
+      .first<{ cnt: number }>();
+    assert.equal(delAudit?.cnt, 1);
+
+    const loginAfterDel = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'adm2.adm@buffetech.com.br',
+          password: adm2TempPass2,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterDel.status, 401);
+  } finally {
+    harness.restore();
+  }
+});
+
+
 
 
 
