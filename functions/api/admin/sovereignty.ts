@@ -1,3 +1,4 @@
+import { USER_AUTH_SELECT_COLUMNS, type AuthUserRow } from '../_lib/auth-helpers';
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import {
   generateProvisionalPassword,
@@ -8,6 +9,10 @@ import {
 } from '../_lib/crypto';
 import { buildAdminConfigDiagnostics } from '../_lib/diagnostics';
 import { resolvePublicAppOrigin } from '../_lib/totp';
+import {
+  requireStepUpTotp,
+  revokeAllTrustedDevicesForUser,
+} from '../_lib/trustedDevices';
 import {
   errorJsonResponse,
   guardFounderImmutability,
@@ -37,6 +42,8 @@ interface AccountRow {
   must_change_password: number;
   temp_password_expires_at: string | null;
   is_test: number;
+  test_expires_at: string | null;
+  last_login_at: string | null;
   totp_enabled: number;
   active_modules_json: string;
   subscription_status: string;
@@ -77,20 +84,9 @@ async function requireFounderActor(request: Request, env: Env) {
 
   // Verify live D1 founder status (never rely solely on JWT claims)
   const actor = await dbCheck.db
-    .prepare(
-      `SELECT id, tenant_id, name, email, role, subscription_status, created_at
-       FROM users WHERE id = ? LIMIT 1`
-    )
+    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE id = ? LIMIT 1`)
     .bind(auth.claims.sub)
-    .first<{
-      id: string;
-      tenant_id: string;
-      name: string;
-      email: string;
-      role: DbUserRole;
-      subscription_status: string;
-      created_at: string;
-    }>();
+    .first<AuthUserRow>();
 
   const jwtRole = normalizeUserRole(auth.claims.role, auth.claims.email);
   if (jwtRole !== 'founder' || !actor || !isFounderRole(actor.role, actor.email)) {
@@ -106,7 +102,7 @@ async function requireFounderActor(request: Request, env: Env) {
     };
   }
 
-  return { ok: true as const, db: dbCheck.db, founder: actor };
+  return { ok: true as const, db: dbCheck.db, founder: actor, claims: auth.claims };
 }
 
 function serializeAccount(row: AccountRow) {
@@ -121,6 +117,8 @@ function serializeAccount(row: AccountRow) {
     mustChangePassword: Boolean(row.must_change_password),
     tempPasswordExpiresAt: row.temp_password_expires_at || undefined,
     isTest: Boolean(row.is_test),
+    testExpiresAt: row.test_expires_at || undefined,
+    lastLoginAt: row.last_login_at || undefined,
     totpEnabled: Boolean(row.totp_enabled),
     subscriptionStatus: row.subscription_status,
     planName: row.plan_name,
@@ -143,7 +141,7 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
   const accountsRes = await db
     .prepare(
       `SELECT id, tenant_id, name, email, role, phone, company_name, must_change_password,
-              temp_password_expires_at, is_test, totp_enabled,
+              temp_password_expires_at, is_test, test_expires_at, last_login_at, totp_enabled,
               active_modules_json, subscription_status, plan_name, token_version, created_at, updated_at
        FROM users
        ORDER BY created_at DESC`
@@ -240,7 +238,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const check = await requireFounderActor(request, env);
   if (!check.ok) return check.response;
 
-  const { db, founder } = check;
+  const { db, founder, claims } = check;
 
   let body: {
     action?: unknown;
@@ -249,6 +247,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     phone?: unknown;
     targetUserId?: unknown;
     isTest?: unknown;
+    totpCode?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -257,6 +256,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   }
 
   const action = typeof body.action === 'string' ? body.action.trim().toUpperCase() : '';
+
+  const sensitiveActions = new Set([
+    'CREATE_MASTER_ADMIN',
+    'TOGGLE_MASTER_STATUS',
+    'DELETE_MASTER_ADMIN',
+    'EMERGENCY_LOCK',
+    'EMERGENCY_RECOVER',
+    'REGENERATE_TEMP_PASSWORD',
+    'RESET_2FA',
+  ]);
+  if (sensitiveActions.has(action)) {
+    const stepUp = await requireStepUpTotp(db, env, claims, founder, body.totpCode, {
+      actionLabel: action,
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
+  }
 
   if (action === 'CREATE_MASTER_ADMIN') {
     const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -387,6 +404,15 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .bind(nextStatus, nextTokenVersion, target.id)
       .run();
 
+    if (nextStatus === 'SUSPENSA') {
+      await revokeAllTrustedDevicesForUser(db, target.id, 'suspensão de Admin Mestre pelo Fundador.', {
+        actorUserId: founder.id,
+        actorEmail: founder.email,
+        actorRole: 'founder',
+        targetEmail: target.email,
+      });
+    }
+
     await recordAdminAuditLog(db, {
       actorUserId: founder.id,
       actorEmail: founder.email,
@@ -434,6 +460,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       .bind(nextTokenVersion, target.id)
       .run();
 
+    await revokeAllTrustedDevicesForUser(db, target.id, 'bloqueio de emergência pelo Fundador.', {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      targetEmail: target.email,
+    });
+
     await recordAdminAuditLog(db, {
       actorUserId: founder.id,
       actorEmail: founder.email,
@@ -480,6 +513,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       )
       .bind(recoveryHash, tempExpiresAt, nextTokenVersion, target.id)
       .run();
+
+    await revokeAllTrustedDevicesForUser(db, target.id, 'nova senha temporária emitida pelo Fundador.', {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      targetEmail: target.email,
+    });
 
     await recordAdminAuditLog(db, {
       actorUserId: founder.id,
@@ -551,6 +591,13 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
         )
         .bind(nowIso, target.id),
     ]);
+
+    await revokeAllTrustedDevicesForUser(db, target.id, 'reset de 2FA pelo Fundador.', {
+      actorUserId: founder.id,
+      actorEmail: founder.email,
+      actorRole: 'founder',
+      targetEmail: target.email,
+    });
 
     await recordAdminAuditLog(db, {
       actorUserId: founder.id,

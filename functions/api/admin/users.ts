@@ -1,3 +1,4 @@
+import { USER_AUTH_SELECT_COLUMNS, type AuthUserRow } from '../_lib/auth-helpers';
 import { bootstrapDatabase, recordAdminAuditLog } from '../_lib/bootstrap';
 import {
   generateProvisionalPassword,
@@ -7,6 +8,10 @@ import {
   sha256Hex,
 } from '../_lib/crypto';
 import { resolvePublicAppOrigin } from '../_lib/totp';
+import {
+  requireStepUpTotp,
+  revokeAllTrustedDevicesForUser,
+} from '../_lib/trustedDevices';
 import {
   errorJsonResponse,
   guardFounderImmutability,
@@ -82,9 +87,9 @@ async function resolveAdminActor(request: Request, env: Env) {
   }
 
   const actor = await dbCheck.db
-    .prepare(`SELECT id, email, role, name, tenant_id FROM users WHERE id = ? LIMIT 1`)
+    .prepare(`SELECT ${USER_AUTH_SELECT_COLUMNS} FROM users WHERE id = ? LIMIT 1`)
     .bind(auth.claims.sub)
-    .first<{ id: string; email: string; role: DbUserRole; name: string; tenant_id: string }>();
+    .first<AuthUserRow>();
 
   if (!actor || !isAdminRole(actor.role, actor.email)) {
     return {
@@ -100,7 +105,7 @@ async function resolveAdminActor(request: Request, env: Env) {
   }
 
   const actorRole = normalizeUserRole(actor.role, actor.email);
-  return { ok: true as const, db: dbCheck.db, actor, actorRole };
+  return { ok: true as const, db: dbCheck.db, actor, actorRole, claims: auth.claims };
 }
 
 function serializeAccount(row: AdminUserRow) {
@@ -204,7 +209,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
   const resolved = await resolveAdminActor(request, env);
   if (!resolved.ok) return resolved.response;
 
-  const { db, actor, actorRole } = resolved;
+  const { db, actor, actorRole, claims } = resolved;
 
   let body: {
     name?: unknown;
@@ -217,6 +222,7 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     planModules?: unknown;
     role?: unknown;
     isTest?: unknown;
+    totpCode?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -257,8 +263,26 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       env
     );
   }
+  if (isTest === 1 && Number(actor.is_test) === 1 && actorRole !== 'founder') {
+    return errorJsonResponse(
+      'Usuários teste administradores não podem criar outras contas de teste.',
+      'TEST_ADMIN_FORBIDDEN',
+      403,
+      request,
+      env
+    );
+  }
   const targetRole: 'client' | 'master_admin' =
     requestedRole === 'master_admin' ? 'master_admin' : 'client';
+
+  if (targetRole === 'master_admin' || isTest === 1) {
+    const stepUp = await requireStepUpTotp(db, env, claims, actor, body.totpCode, {
+      actionLabel: targetRole === 'master_admin' ? 'criar Admin Mestre' : 'criar usuário teste',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
+  }
 
   if (name.length < 2 || name.length > 120) {
     return errorJsonResponse('Nome inválido.', 'INVALID_NAME', 400, request, env);
@@ -365,7 +389,7 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   const resolved = await resolveAdminActor(request, env);
   if (!resolved.ok) return resolved.response;
 
-  const { db, actor, actorRole } = resolved;
+  const { db, actor, actorRole, claims } = resolved;
 
   let body: {
     userId?: unknown;
@@ -374,6 +398,9 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
     role?: unknown;
     name?: unknown;
     securityAction?: unknown;
+    isTest?: unknown;
+    testExpiresAt?: unknown;
+    totpCode?: unknown;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -384,6 +411,21 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   const userId = typeof body.userId === 'string' ? body.userId.trim() : '';
   if (!userId) {
     return errorJsonResponse('userId obrigatório.', 'MISSING_USER_ID', 400, request, env);
+  }
+
+  // Test admins can NEVER remove their own test flag, extend their own expiration, or edit themselves via admin routes
+  if (
+    Number(actor.is_test) === 1 &&
+    actorRole !== 'founder' &&
+    (userId === actor.id || body.isTest !== undefined || body.testExpiresAt !== undefined)
+  ) {
+    return errorJsonResponse(
+      'Usuários teste administradores não podem alterar seus próprios limites, marcação de teste ou validade.',
+      'TEST_ADMIN_SELF_MODIFICATION_FORBIDDEN',
+      403,
+      request,
+      env
+    );
   }
 
   const target = await db
@@ -400,18 +442,29 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
   if (founderBlocked) return founderBlocked;
 
   const targetRole = normalizeUserRole(target.role, target.email);
-  if (targetRole === 'master_admin' && actorRole !== 'founder') {
-    return errorJsonResponse(
-      'Apenas o Fundador pode editar, suspender ou redefinir credenciais de Admin Mestre.',
-      'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
-      403,
-      request,
-      env
-    );
+  if ((targetRole === 'master_admin' || Number(target.is_test) === 1) && actorRole !== 'founder') {
+    if (targetRole === 'master_admin' || Number(actor.is_test) === 1) {
+      return errorJsonResponse(
+        'Apenas o Fundador pode editar, suspender ou redefinir credenciais de Admin Mestre ou usuário teste.',
+        'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
+        403,
+        request,
+        env
+      );
+    }
   }
 
   const securityAction =
     typeof body.securityAction === 'string' ? body.securityAction.trim().toUpperCase() : '';
+
+  if (securityAction === 'RESET_2FA' || securityAction === 'REGENERATE_TEMP_PASSWORD') {
+    const stepUp = await requireStepUpTotp(db, env, claims, actor, body.totpCode, {
+      actionLabel: securityAction === 'RESET_2FA' ? 'resetar 2FA de outro usuário' : 'gerar senha temporária',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
+  }
 
   if (securityAction === 'RESET_2FA') {
     const provisionalPassword = generateProvisionalPassword();
@@ -456,6 +509,13 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
         )
         .bind(nowIso, target.id),
     ]);
+
+    await revokeAllTrustedDevicesForUser(db, target.id, 'reset de 2FA por administrador.', {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole,
+      targetEmail: target.email,
+    });
 
     await recordAdminAuditLog(db, {
       actorUserId: actor.id,
@@ -507,6 +567,13 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       )
       .bind(passwordHash, tempExpiresAt, nextTokenVersion, target.id)
       .run();
+
+    await revokeAllTrustedDevicesForUser(db, target.id, 'nova senha temporária gerada por administrador.', {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole,
+      targetEmail: target.email,
+    });
 
     await recordAdminAuditLog(db, {
       actorUserId: actor.id,
@@ -622,6 +689,23 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       ? 'master_admin'
       : 'client';
 
+  const isPrivilegedAccountChange =
+    targetRole === 'master_admin' ||
+    nextRole === 'master_admin' ||
+    Number(target.is_test) === 1;
+  const isSensitiveAccountMutation =
+    isPrivilegedAccountChange &&
+    (nextStatus !== target.subscription_status || nextRole !== targetRole);
+
+  if (isSensitiveAccountMutation) {
+    const stepUp = await requireStepUpTotp(db, env, claims, actor, body.totpCode, {
+      actionLabel: 'alterar status ou cargo de administrador/usuário teste',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
+  }
+
   const shouldRevokeSessions =
     nextStatus === 'SUSPENSA' || nextStatus === 'CANCELADA' || nextRole !== targetRole;
 
@@ -645,6 +729,20 @@ export const onRequestPatch: PagesFunction<Env> = safeHandler(async ({ request, 
       target.id
     )
     .run();
+
+  if (nextStatus === 'SUSPENSA' || nextStatus === 'CANCELADA') {
+    await revokeAllTrustedDevicesForUser(
+      db,
+      target.id,
+      `conta alterada para ${nextStatus} por administrador.`,
+      {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole,
+        targetEmail: target.email,
+      }
+    );
+  }
 
   await recordAdminAuditLog(db, {
     actorUserId: actor.id,
@@ -678,17 +776,22 @@ export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request,
   const resolved = await resolveAdminActor(request, env);
   if (!resolved.ok) return resolved.response;
 
-  const { db, actor, actorRole } = resolved;
+  const { db, actor, actorRole, claims } = resolved;
 
   const url = new URL(request.url);
   let userId = url.searchParams.get('userId')?.trim() || '';
-  if (!userId) {
-    try {
-      const body = (await request.json()) as { userId?: unknown };
-      userId = typeof body.userId === 'string' ? body.userId.trim() : '';
-    } catch {
-      userId = '';
+  let totpCode: unknown;
+  try {
+    const raw = await request.text();
+    if (raw.trim()) {
+      const body = JSON.parse(raw) as { userId?: unknown; totpCode?: unknown };
+      if (!userId && typeof body.userId === 'string') {
+        userId = body.userId.trim();
+      }
+      totpCode = body.totpCode;
     }
+  } catch {
+    // ignore empty/non-json delete body
   }
 
   if (!userId) {
@@ -696,9 +799,9 @@ export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request,
   }
 
   const target = await db
-    .prepare(`SELECT id, email, role FROM users WHERE id = ? LIMIT 1`)
+    .prepare(`SELECT id, email, role, is_test FROM users WHERE id = ? LIMIT 1`)
     .bind(userId)
-    .first<{ id: string; email: string; role: DbUserRole }>();
+    .first<{ id: string; email: string; role: DbUserRole; is_test: number }>();
 
   if (!target) {
     return errorJsonResponse('Conta não encontrada.', 'USER_NOT_FOUND', 404, request, env);
@@ -719,14 +822,26 @@ export const onRequestDelete: PagesFunction<Env> = safeHandler(async ({ request,
   }
 
   const targetRole = normalizeUserRole(target.role, target.email);
-  if (targetRole === 'master_admin' && !isFounderRole(actor.role, actor.email)) {
+  if (
+    (targetRole === 'master_admin' || (Number(target.is_test) === 1 && Number(actor.is_test) === 1)) &&
+    !isFounderRole(actor.role, actor.email)
+  ) {
     return errorJsonResponse(
-      'Apenas o Fundador pode excluir contas de Admin Mestre.',
+      'Apenas o Fundador pode excluir contas de Admin Mestre ou usuários teste.',
       'ONLY_FOUNDER_CAN_MANAGE_MASTERS',
       403,
       request,
       env
     );
+  }
+
+  if (targetRole === 'master_admin' || Number(target.is_test) === 1) {
+    const stepUp = await requireStepUpTotp(db, env, claims, actor, totpCode, {
+      actionLabel: targetRole === 'master_admin' ? 'excluir Admin Mestre' : 'excluir usuário teste',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
+    }
   }
 
   await db.prepare(`DELETE FROM users WHERE id = ?`).bind(target.id).run();

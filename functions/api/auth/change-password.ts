@@ -14,6 +14,12 @@ import {
   verifyPassword,
 } from '../_lib/crypto';
 import {
+  buildClearTrustedDeviceCookie,
+  getTrustedDeviceCookieName,
+  requireStepUpTotp,
+  revokeAllTrustedDevicesForUser,
+} from '../_lib/trustedDevices';
+import {
   errorJsonResponse,
   jsonResponse,
   normalizeUserRole,
@@ -47,9 +53,13 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     return errorJsonResponse(auth.error, auth.code, auth.status, request, env);
   }
 
-  let body: { currentPassword?: unknown; newPassword?: unknown };
+  let body: { currentPassword?: unknown; newPassword?: unknown; totpCode?: unknown };
   try {
-    body = (await request.json()) as { currentPassword?: unknown; newPassword?: unknown };
+    body = (await request.json()) as {
+      currentPassword?: unknown;
+      newPassword?: unknown;
+      totpCode?: unknown;
+    };
   } catch {
     return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
@@ -84,6 +94,16 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     const matchesCurrent = await verifyPassword(currentPassword, user.password_hash);
     if (!matchesCurrent) {
       return errorJsonResponse('Senha atual incorreta.', 'INVALID_CURRENT_PASSWORD', 401, request, env);
+    }
+  }
+
+  // Step-up 2FA enforcement for active logged-in sessions (including trusted-device logins)
+  if (auth.claims.scope === 'full') {
+    const stepUp = await requireStepUpTotp(dbCheck.db, env, auth.claims, user, body.totpCode, {
+      actionLabel: 'trocar senha',
+    });
+    if (!stepUp.ok) {
+      return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
     }
   }
 
@@ -123,6 +143,16 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     .run();
 
   const appRole = normalizeUserRole(user.role, user.email);
+  await revokeAllTrustedDevicesForUser(dbCheck.db, user.id, 'alteração de senha da conta.', {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    actorRole: appRole,
+    targetEmail: user.email,
+  });
+
+  const cookieName = await getTrustedDeviceCookieName(user.id);
+  const clearTrustedCookie = buildClearTrustedDeviceCookie(request, cookieName);
+
   await recordAdminAuditLog(dbCheck.db, {
     actorUserId: user.id,
     actorEmail: user.email,
@@ -133,7 +163,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     detail:
       Number(user.must_change_password) === 1
         ? 'Senha temporária substituída por nova senha pessoal no primeiro acesso.'
-        : 'Senha alterada pelo próprio usuário.',
+        : 'Senha alterada pelo próprio usuário (dispositivos confiáveis revogados).',
   });
 
   if (!totpAlreadyEnabled) {
@@ -217,6 +247,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
       role: appRole,
       name: user.name,
       token_version: nextTokenVersion,
+      totp_verified_at: Math.floor(Date.now() / 1000),
     },
     env.JWT_SECRET!.trim(),
     8 * 60 * 60
@@ -231,7 +262,9 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     },
     200,
     request,
-    env
+    env,
+    false,
+    [clearTrustedCookie]
   );
 });
 

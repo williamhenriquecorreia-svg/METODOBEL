@@ -144,6 +144,8 @@ export interface JwtClaims {
   role: 'founder' | 'master_admin' | 'client' | 'team_member';
   name: string;
   token_version?: number;
+  totp_verified_at?: number;
+  trusted_login?: boolean;
   iat: number;
   exp: number;
 }
@@ -160,6 +162,9 @@ export interface AuthenticatedDbUser {
   totp_enabled: number;
   totp_secret_enc: string | null;
   totp_last_step: number | null;
+  is_test: number;
+  test_expires_at: string | null;
+  last_totp_verified_at: string | null;
 }
 
 async function importHmacKey(secret: string, usages: KeyUsage[]): Promise<CryptoKey> {
@@ -314,7 +319,8 @@ export async function requireAuth(
     const dbUser = await env.DB
       .prepare(
         `SELECT id, tenant_id, email, name, role, subscription_status, token_version,
-                must_change_password, totp_enabled, totp_secret_enc, totp_last_step
+                must_change_password, totp_enabled, totp_secret_enc, totp_last_step,
+                is_test, test_expires_at, last_totp_verified_at
          FROM users WHERE id = ? LIMIT 1`
       )
       .bind(claims.sub)
@@ -336,6 +342,22 @@ export async function requireAuth(
         code: 'ACCOUNT_SUSPENDED',
         error: 'Sua conta está bloqueada ou suspensa. Contate o suporte.',
       };
+    }
+
+    if (
+      Number(dbUser.is_test) === 1 &&
+      typeof dbUser.test_expires_at === 'string' &&
+      dbUser.test_expires_at.trim().length > 0
+    ) {
+      const expiresMs = Date.parse(dbUser.test_expires_at);
+      if (Number.isFinite(expiresMs) && expiresMs <= Date.now()) {
+        return {
+          ok: false,
+          status: 401,
+          code: 'SESSION_EXPIRED',
+          error: 'Sessão inválida ou expirada.',
+        };
+      }
     }
 
     const dbTokenVersion = Number(dbUser.token_version ?? 1);

@@ -29,7 +29,13 @@ import {
   type RobotProofSubmission,
   type SoberaniaSnapshot,
   type SubscriptionState,
+  type TestAdminAccountSummary,
+  type TestAdminInventorySnapshot,
+  type TestAdminStatus,
+  type TestAdminValidity,
   type TotpSetupPayload,
+  type TrustedDeviceRecord,
+  type TrustedDeviceTrustMode,
   type User,
   type UserRole,
 } from '../types';
@@ -49,7 +55,12 @@ import {
   SEED_MENTORSHIP_MODULES,
   SEED_MENTORSHIP_PLAYBOOKS,
 } from './seedData';
-import { apiClient, isCloudflareApiConfigured, type RemoteAdminUser } from './apiClient';
+import {
+  ApiClientError,
+  apiClient,
+  isCloudflareApiConfigured,
+  type RemoteAdminUser,
+} from './apiClient';
 
 const STORAGE_KEY = 'buffetech_workspace_state_v5';
 const LEGACY_STORAGE_KEYS = ['metodo_bel_saas_state_v2'];
@@ -83,6 +94,9 @@ export interface StoredCredential {
   tempPasswordExpiresAt?: string;
   tempPasswordUsed?: boolean;
   isTest?: boolean;
+  testExpiresAt?: string | null;
+  testCreatedBy?: string | null;
+  lastLoginAt?: string | null;
   totpEnabled?: boolean;
   totpSecret?: string;
   totpPendingSecret?: string;
@@ -112,12 +126,17 @@ interface LocalResetTokenRecord {
   usedAt?: string;
 }
 
+interface LocalTrustedDeviceRecord extends TrustedDeviceRecord {
+  userId: string;
+}
+
 interface PersistedDatabase {
   schemaVersion: number;
   credentials: StoredCredential[];
   sessionUserId: string | null;
   pendingAuthSession?: PendingAuthSessionLocal | null;
   resetTokens?: LocalResetTokenRecord[];
+  trustedDevices?: LocalTrustedDeviceRecord[];
   emailDeliveryEvents?: EmailDeliveryEvent[];
   companiesByUser: Record<string, Company[]>;
   activeCompanyByUser: Record<string, string | null>;
@@ -520,9 +539,49 @@ function toPublicUser(cred: StoredCredential, maskTenantId = false): User {
     mustChangePassword: cred.mustChangePassword,
     totpEnabled: Boolean(cred.totpEnabled),
     isTest: Boolean(cred.isTest),
+    testExpiresAt: cred.testExpiresAt || null,
     avatarUrl: cred.avatarUrl,
     createdAt: cred.createdAt,
   };
+}
+
+function computeLocalTestAdminStatus(cred: StoredCredential, nowMs = Date.now()): TestAdminStatus {
+  if (cred.subscriptionStatus === 'SUSPENSA') return 'DESATIVADO';
+  if (cred.isTest && cred.testExpiresAt && Date.parse(cred.testExpiresAt) <= nowMs) {
+    return 'EXPIRADO';
+  }
+  if (cred.mustChangePassword || !cred.totpEnabled) {
+    return 'PENDENTE_PRIMEIRO_ACESSO';
+  }
+  return 'ATIVO';
+}
+
+function toLocalTestAdminSummary(cred: StoredCredential): TestAdminAccountSummary {
+  const firstAccessCompleted = !cred.mustChangePassword && Boolean(cred.totpEnabled);
+  return {
+    id: cred.id,
+    tenantId: cred.tenantId,
+    name: cred.name,
+    email: cred.email,
+    role: normalizeUserRole(cred.role, cred.email),
+    isTest: Boolean(cred.isTest),
+    testExpiresAt: cred.testExpiresAt || null,
+    testCreatedBy: cred.testCreatedBy || null,
+    subscriptionStatus: cred.subscriptionStatus,
+    mustChangePassword: cred.mustChangePassword,
+    totpEnabled: Boolean(cred.totpEnabled),
+    firstAccessCompleted,
+    status: computeLocalTestAdminStatus(cred),
+    lastLoginAt: cred.lastLoginAt || null,
+    createdAt: cred.createdAt,
+    updatedAt: cred.updatedAt,
+  };
+}
+
+function computeLocalValidityExpiresAt(validity: TestAdminValidity): string | null {
+  if (validity === 'none') return null;
+  const days = validity === '7d' ? 7 : validity === '90d' ? 90 : 30;
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 }
 
 function appendLocalAuditLog(
@@ -981,9 +1040,10 @@ export const storageService = {
     password: string,
     robotProof: RobotProofSubmission
   ): Promise<{
-    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+    authStage: 'AUTHENTICATED' | 'ONBOARDING' | 'TOTP_CHALLENGE';
     pendingSteps?: PendingAuthSteps;
     user?: User;
+    trustedDeviceUsed?: boolean;
   }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.login(email, password, robotProof);
@@ -993,10 +1053,14 @@ export const storageService = {
             role: normalizeUserRole(res.user.role, res.user.email),
           }
         : undefined;
+      if (res.authStage === 'AUTHENTICATED' && normalized) {
+        syncCloudflareSubscriptionCache(normalized, res.subscription);
+      }
       return {
         authStage: res.authStage,
         pendingSteps: res.pendingSteps,
         user: normalized,
+        trustedDeviceUsed: res.trustedDeviceUsed,
       };
     }
 
@@ -1093,6 +1157,10 @@ export const storageService = {
       );
     }
 
+    if (found.isTest && found.testExpiresAt && Date.parse(found.testExpiresAt) <= nowMs) {
+      throw new Error('E-mail ou senha incorretos.');
+    }
+
     found.failedLoginAttempts = 0;
     found.loginLockedUntil = undefined;
     db.sessionUserId = null;
@@ -1115,6 +1183,26 @@ export const storageService = {
       };
     }
 
+    // Local preview trusted-device check
+    const activeTrusted = (db.trustedDevices || []).find(
+      (td) =>
+        td.userId === found.id &&
+        td.isCurrent &&
+        (!td.expiresAt || Date.parse(td.expiresAt) > nowMs)
+    );
+    if (activeTrusted) {
+      activeTrusted.lastUsedAt = new Date(nowMs).toISOString();
+      found.lastLoginAt = new Date(nowMs).toISOString();
+      db.pendingAuthSession = null;
+      db.sessionUserId = found.id;
+      writeDatabase(db);
+      return {
+        authStage: 'AUTHENTICATED',
+        user: toPublicUser(found),
+        trustedDeviceUsed: true,
+      };
+    }
+
     db.pendingAuthSession = {
       userId: found.id,
       stage: 'TOTP_CHALLENGE',
@@ -1130,14 +1218,15 @@ export const storageService = {
   async updatePassword(
     userId: string,
     newPassword: string,
-    currentPassword?: string
+    currentPassword?: string,
+    totpCode?: string
   ): Promise<{
     authStage: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
     pendingSteps?: PendingAuthSteps;
     user?: User;
   }> {
     if (isCloudflareApiConfigured()) {
-      const res = await apiClient.changePassword(newPassword, currentPassword);
+      const res = await apiClient.changePassword(newPassword, currentPassword, totpCode);
       return {
         authStage: res.authStage,
         pendingSteps: res.pendingSteps,
@@ -1171,6 +1260,7 @@ export const storageService = {
     cred.tempPasswordExpiresAt = undefined;
     cred.tokenVersion = (cred.tokenVersion || 1) + 1;
     cred.updatedAt = new Date().toISOString();
+    db.trustedDevices = (db.trustedDevices || []).filter((td) => td.userId !== cred.id);
 
     if (cred.totpEnabled && cred.subscriptionStatus === 'PENDENTE_PRIMEIRO_ACESSO') {
       cred.subscriptionStatus = 'ATIVA';
@@ -1494,11 +1584,16 @@ export const storageService = {
     };
   },
 
-  async verifyTotp(payload: { code?: string; recoveryCode?: string }): Promise<{
+  async verifyTotp(payload: {
+    code?: string;
+    recoveryCode?: string;
+    trustMode?: TrustedDeviceTrustMode;
+  }): Promise<{
     user: User;
     usedRecoveryCode?: boolean;
     remainingRecoveryCodes?: number;
     recoveryWarning?: string;
+    trustedDeviceNotice?: string;
   }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.verifyTotp(payload);
@@ -1512,6 +1607,7 @@ export const storageService = {
         usedRecoveryCode: res.usedRecoveryCode,
         remainingRecoveryCodes: res.remainingRecoveryCodes,
         recoveryWarning: res.recoveryWarning,
+        trustedDeviceNotice: res.trustedDeviceNotice,
       };
     }
 
@@ -1587,18 +1683,91 @@ export const storageService = {
 
     db.pendingAuthSession = null;
     db.sessionUserId = cred.id;
+    cred.lastLoginAt = new Date().toISOString();
+
+    const requestedTrustMode = payload.trustMode || 'none';
+    let trustedDeviceNotice: string | undefined;
+    if (usedRecoveryCode) {
+      if (requestedTrustMode !== 'none') {
+        trustedDeviceNotice =
+          'Por segurança, dispositivo confiável só pode ser criado com o código normal do aplicativo.';
+      }
+    } else if (requestedTrustMode === '30_days' || requestedTrustMode === 'permanent') {
+      const nowIso = new Date().toISOString();
+      const expiresAt =
+        requestedTrustMode === '30_days'
+          ? new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString()
+          : null;
+      db.trustedDevices = [
+        ...(db.trustedDevices || []).map((td) =>
+          td.userId === cred.id ? { ...td, isCurrent: false } : td
+        ),
+        {
+          id: generateSecureId('td'),
+          userId: cred.id,
+          deviceLabel: 'Navegador atual (Preview)',
+          trustMode: requestedTrustMode,
+          createdAt: nowIso,
+          lastUsedAt: nowIso,
+          expiresAt,
+          isCurrent: true,
+        },
+      ];
+    }
+
     writeDatabase(db);
 
     return {
       user: toPublicUser(cred),
       usedRecoveryCode,
       remainingRecoveryCodes,
+      trustedDeviceNotice,
       ...(usedRecoveryCode
         ? {
             recoveryWarning: `Você entrou usando um código de recuperação de uso único (${remainingRecoveryCodes} restante(s)). Gere novos códigos em Configurações.`,
           }
         : {}),
     };
+  },
+
+  async listTrustedDevices(): Promise<TrustedDeviceRecord[]> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.listTrustedDevices();
+    }
+    await delay(30);
+    const db = readDatabase();
+    if (!db.sessionUserId) return [];
+    const nowMs = Date.now();
+    return (db.trustedDevices || [])
+      .filter(
+        (td) =>
+          td.userId === db.sessionUserId && (!td.expiresAt || Date.parse(td.expiresAt) > nowMs)
+      )
+      .map(({ userId: _uid, ...rest }) => rest);
+  },
+
+  async revokeTrustedDevice(deviceId: string): Promise<void> {
+    if (isCloudflareApiConfigured()) {
+      await apiClient.revokeTrustedDevice(deviceId);
+      return;
+    }
+    await delay(30);
+    const db = readDatabase();
+    db.trustedDevices = (db.trustedDevices || []).filter(
+      (td) => !(td.id === deviceId && td.userId === db.sessionUserId)
+    );
+    writeDatabase(db);
+  },
+
+  async revokeAllTrustedDevices(): Promise<void> {
+    if (isCloudflareApiConfigured()) {
+      await apiClient.revokeAllTrustedDevices();
+      return;
+    }
+    await delay(30);
+    const db = readDatabase();
+    db.trustedDevices = (db.trustedDevices || []).filter((td) => td.userId !== db.sessionUserId);
+    writeDatabase(db);
   },
 
   async regenerateRecoveryCodes(
@@ -2900,6 +3069,8 @@ export const storageService = {
       tempPasswordExpiresAt: c.tempPasswordExpiresAt,
       totpEnabled: Boolean(c.totpEnabled),
       isTest: Boolean(c.isTest),
+      testExpiresAt: c.testExpiresAt || null,
+      lastLoginAt: c.lastLoginAt || null,
       subscriptionStatus: c.subscriptionStatus,
       planName: c.planName,
       tokenVersion: c.tokenVersion || 1,
@@ -2938,6 +3109,7 @@ export const storageService = {
     email: string;
     phone?: string;
     isTest?: boolean;
+    totpCode?: string;
   }): Promise<{ provisionalPassword: string; tempPasswordExpiresAt?: string }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.postFounderSovereigntyAction({
@@ -2946,6 +3118,7 @@ export const storageService = {
         email: input.email,
         phone: input.phone,
         isTest: input.isTest,
+        totpCode: input.totpCode,
       });
       return {
         provisionalPassword: res.provisionalPassword || '',
@@ -3014,11 +3187,12 @@ export const storageService = {
     return { provisionalPassword, tempPasswordExpiresAt };
   },
 
-  async toggleMasterAdminStatus(targetUserId: string): Promise<void> {
+  async toggleMasterAdminStatus(targetUserId: string, totpCode?: string): Promise<void> {
     if (isCloudflareApiConfigured()) {
       await apiClient.postFounderSovereigntyAction({
         action: 'TOGGLE_MASTER_STATUS',
         targetUserId,
+        totpCode,
       });
       return;
     }
@@ -3055,11 +3229,12 @@ export const storageService = {
     writeDatabase(db);
   },
 
-  async deleteMasterAdmin(targetUserId: string): Promise<void> {
+  async deleteMasterAdmin(targetUserId: string, totpCode?: string): Promise<void> {
     if (isCloudflareApiConfigured()) {
       await apiClient.postFounderSovereigntyAction({
         action: 'DELETE_MASTER_ADMIN',
         targetUserId,
+        totpCode,
       });
       return;
     }
@@ -3092,11 +3267,12 @@ export const storageService = {
     writeDatabase(db);
   },
 
-  async emergencyLockAccount(targetUserId: string): Promise<void> {
+  async emergencyLockAccount(targetUserId: string, totpCode?: string): Promise<void> {
     if (isCloudflareApiConfigured()) {
       await apiClient.postFounderSovereigntyAction({
         action: 'EMERGENCY_LOCK',
         targetUserId,
+        totpCode,
       });
       return;
     }
@@ -3139,7 +3315,8 @@ export const storageService = {
 
   async sovereigntySecurityAction(
     targetUserId: string,
-    action: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+    action: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK',
+    totpCode?: string
   ): Promise<{
     provisionalPassword?: string;
     tempPasswordExpiresAt?: string;
@@ -3150,16 +3327,21 @@ export const storageService = {
       return apiClient.postFounderSovereigntyAction({
         action,
         targetUserId,
+        totpCode,
       });
     }
     return this.adminSecurityAction(targetUserId, action);
   },
 
-  async emergencyRecoverAccount(targetUserId: string): Promise<{ recoveryPassword: string }> {
+  async emergencyRecoverAccount(
+    targetUserId: string,
+    totpCode?: string
+  ): Promise<{ recoveryPassword: string }> {
     if (isCloudflareApiConfigured()) {
       const res = await apiClient.postFounderSovereigntyAction({
         action: 'EMERGENCY_RECOVER',
         targetUserId,
+        totpCode,
       });
       return { recoveryPassword: res.recoveryPassword || '' };
     }
@@ -3204,6 +3386,269 @@ export const storageService = {
 
     writeDatabase(db);
     return { recoveryPassword };
+  },
+
+  async listTestAdmins(): Promise<TestAdminInventorySnapshot> {
+    if (isCloudflareApiConfigured()) {
+      return apiClient.listTestAdmins();
+    }
+    await delay(30);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Acesso exclusivo do Fundador.');
+    }
+    const masterAdmins = db.credentials
+      .filter((c) => !isFounderRole(c.role, c.email) && normalizeUserRole(c.role, c.email) === 'master_admin')
+      .map(toLocalTestAdminSummary);
+    return {
+      testAdmins: masterAdmins.filter((a) => a.isTest),
+      adminInventory: masterAdmins,
+    };
+  },
+
+  async createTestAdmin(payload: {
+    name: string;
+    email: string;
+    validity: TestAdminValidity;
+    totpCode?: string;
+  }): Promise<{
+    user: TestAdminAccountSummary;
+    provisionalPassword: string;
+    tempPasswordExpiresAt: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.createTestAdmin(payload);
+      return {
+        user: res.user,
+        provisionalPassword: res.provisionalPassword,
+        tempPasswordExpiresAt: res.tempPasswordExpiresAt,
+      };
+    }
+
+    await delay(60);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Apenas o Fundador pode criar usuários teste administradores.');
+    }
+    const email = payload.email.trim().toLowerCase();
+    const existing = db.credentials.find((c) => c.email.toLowerCase() === email);
+    if (existing) {
+      const existingIsTestAdmin =
+        Boolean(existing.isTest) &&
+        !isFounderRole(existing.role, existing.email) &&
+        normalizeUserRole(existing.role, existing.email) === 'master_admin';
+      throw new ApiClientError(
+        existingIsTestAdmin
+          ? 'Já existe um usuário teste administrador com este e-mail. Nada foi sobrescrito — use a opção de gerar nova senha temporária se desejar resetá-lo.'
+          : 'Já existe uma conta cadastrada com este e-mail.',
+        409,
+        'EMAIL_ALREADY_EXISTS',
+        existingIsTestAdmin
+          ? { existingIsTestAdmin: true, existingUserId: existing.id }
+          : undefined
+      );
+    }
+
+    const provisionalPassword = generateSecureProvisionalPassword();
+    const passwordHash = await hashLocalPassword(provisionalPassword);
+    const userId = generateSecureId('tadm');
+    const tenantId = generateSecureId('tenant');
+    const nowIso = new Date().toISOString();
+    const tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+    const testExpiresAt = computeLocalValidityExpiresAt(payload.validity);
+
+    const newCred: StoredCredential = {
+      id: userId,
+      tenantId,
+      name: payload.name.trim(),
+      email,
+      passwordHash,
+      role: 'master_admin',
+      subscriptionStatus: 'PENDENTE_PRIMEIRO_ACESSO',
+      planName: `Admin Mestre Teste ${BRAND_CONFIG.name}`,
+      mustChangePassword: true,
+      tempPasswordExpiresAt,
+      tempPasswordUsed: false,
+      isTest: true,
+      testExpiresAt,
+      testCreatedBy: actor.id,
+      totpEnabled: false,
+      tokenVersion: 1,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    db.credentials.push(newCred);
+    db.companiesByUser[userId] = [];
+    db.activeCompanyByUser[userId] = null;
+    db.subscriptionByUser[userId] = {
+      planName: `Admin Mestre Teste ${BRAND_CONFIG.name}`,
+      status: 'ATIVA',
+      renewalDate: '',
+      enabledAddons: createFullAddonMap(),
+    };
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: 'founder',
+      action: 'TEST_ADMIN_CREATED',
+      targetUserId: userId,
+      targetEmail: email,
+      detail: `Usuário teste administrador (${newCred.name}) criado com validade ${payload.validity}.`,
+    });
+    writeDatabase(db);
+    return {
+      user: toLocalTestAdminSummary(newCred),
+      provisionalPassword,
+      tempPasswordExpiresAt,
+    };
+  },
+
+  async manageTestAdmin(payload: {
+    userId: string;
+    action: 'RENEW' | 'DEACTIVATE' | 'REACTIVATE' | 'REGENERATE_TEMP_PASSWORD';
+    validity?: TestAdminValidity;
+    confirmed?: boolean;
+    totpCode?: string;
+  }): Promise<{
+    user: TestAdminAccountSummary;
+    provisionalPassword?: string;
+    tempPasswordExpiresAt?: string;
+  }> {
+    if (isCloudflareApiConfigured()) {
+      const res = await apiClient.manageTestAdmin(payload);
+      return {
+        user: res.user,
+        provisionalPassword: res.provisionalPassword,
+        tempPasswordExpiresAt: res.tempPasswordExpiresAt,
+      };
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Acesso exclusivo do Fundador.');
+    }
+    const target = db.credentials.find((c) => c.id === payload.userId);
+    if (!target || isFounderRole(target.role, target.email)) {
+      throw new Error('Conta alvo inválida ou protegida.');
+    }
+
+    const nowIso = new Date().toISOString();
+    let provisionalPassword: string | undefined;
+    let tempPasswordExpiresAt: string | undefined;
+
+    if (payload.action === 'RENEW') {
+      target.testExpiresAt = computeLocalValidityExpiresAt(payload.validity || '30d');
+      target.updatedAt = nowIso;
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: 'founder',
+        action: 'TEST_ADMIN_RENEWED',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: `Validade da conta teste renovada (${payload.validity || '30d'}).`,
+      });
+    } else if (payload.action === 'DEACTIVATE') {
+      target.subscriptionStatus = 'SUSPENSA';
+      target.tokenVersion = (target.tokenVersion || 1) + 1;
+      target.updatedAt = nowIso;
+      db.trustedDevices = (db.trustedDevices || []).filter((td) => td.userId !== target.id);
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: 'founder',
+        action: 'TEST_ADMIN_DEACTIVATED',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: 'Conta administradora desativada e sessões revogadas.',
+      });
+    } else if (payload.action === 'REACTIVATE') {
+      target.subscriptionStatus =
+        target.mustChangePassword || !target.totpEnabled ? 'PENDENTE_PRIMEIRO_ACESSO' : 'ATIVA';
+      target.updatedAt = nowIso;
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: 'founder',
+        action: 'TEST_ADMIN_REACTIVATED',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: 'Conta administradora reativada pelo Fundador.',
+      });
+    } else if (payload.action === 'REGENERATE_TEMP_PASSWORD') {
+      if (!payload.confirmed) {
+        throw new Error('Confirmação obrigatória.');
+      }
+      provisionalPassword = generateSecureProvisionalPassword();
+      tempPasswordExpiresAt = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+      target.passwordHash = await hashLocalPassword(provisionalPassword);
+      target.mustChangePassword = true;
+      target.tempPasswordUsed = false;
+      target.tempPasswordExpiresAt = tempPasswordExpiresAt;
+      target.totpEnabled = false;
+      target.totpSecret = undefined;
+      target.totpPendingSecret = undefined;
+      target.recoveryCodeHashes = [];
+      target.subscriptionStatus = 'PENDENTE_PRIMEIRO_ACESSO';
+      target.tokenVersion = (target.tokenVersion || 1) + 1;
+      target.updatedAt = nowIso;
+      db.trustedDevices = (db.trustedDevices || []).filter((td) => td.userId !== target.id);
+      appendLocalAuditLog(db, {
+        actorUserId: actor.id,
+        actorEmail: actor.email,
+        actorRole: 'founder',
+        action: 'TEST_ADMIN_TEMP_PASSWORD_REGENERATED',
+        targetUserId: target.id,
+        targetEmail: target.email,
+        detail: 'Nova senha temporária emitida; sessões, 2FA e dispositivos confiáveis invalidados.',
+      });
+    }
+
+    writeDatabase(db);
+    return {
+      user: toLocalTestAdminSummary(target),
+      provisionalPassword,
+      tempPasswordExpiresAt,
+    };
+  },
+
+  async deleteTestAdmin(payload: {
+    userId: string;
+    confirmed: boolean;
+    totpCode: string;
+  }): Promise<void> {
+    if (isCloudflareApiConfigured()) {
+      await apiClient.deleteTestAdmin(payload);
+      return;
+    }
+
+    await delay(50);
+    const db = readDatabase();
+    const actor = db.credentials.find((c) => c.id === db.sessionUserId);
+    if (!actor || !isFounderRole(actor.role, actor.email)) {
+      throw new Error('Acesso exclusivo do Fundador.');
+    }
+    const target = db.credentials.find((c) => c.id === payload.userId);
+    if (!target || !target.isTest || isFounderRole(target.role, target.email)) {
+      throw new Error('Conta teste inválida ou protegida.');
+    }
+    db.credentials = db.credentials.filter((c) => c.id !== payload.userId);
+    db.trustedDevices = (db.trustedDevices || []).filter((td) => td.userId !== payload.userId);
+    appendLocalAuditLog(db, {
+      actorUserId: actor.id,
+      actorEmail: actor.email,
+      actorRole: 'founder',
+      action: 'TEST_ADMIN_DELETED',
+      targetUserId: target.id,
+      targetEmail: target.email,
+      detail: `Usuário teste administrador (${target.name}) excluído permanentemente.`,
+    });
+    writeDatabase(db);
   },
 
   async getMentorshipCatalog(): Promise<MentorshipCatalog> {

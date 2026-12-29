@@ -24,6 +24,10 @@ import {
   sendTransactionalResetEmail,
 } from '../_lib/totp';
 import {
+  isTestAccountExpired,
+  validateTrustedDeviceOnLogin,
+} from '../_lib/trustedDevices';
+import {
   errorJsonResponse,
   jsonResponse,
   normalizeUserRole,
@@ -429,6 +433,12 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     }
   }
 
+  // Expired test accounts receive the exact same generic error as invalid credentials
+  // (never reveal publicly that the email belongs to an expired test account).
+  if (isTestAccountExpired(user, nowMs)) {
+    return errorJsonResponse('E-mail ou senha incorretos.', 'INVALID_CREDENTIALS', 401, request, env);
+  }
+
   if (user.subscription_status === 'SUSPENSA' || user.subscription_status === 'CANCELADA') {
     return errorJsonResponse(
       'Sua conta está suspensa ou cancelada. Entre em contato com suporte@buffetech.com.br.',
@@ -494,7 +504,68 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     );
   }
 
-  // Step 3: Normal login issues 5-minute TOTP challenge restricted session (NO tenant_id)
+  // Step 3: Check per-account HttpOnly trusted-device cookie (only for active accounts with active 2FA)
+  const trustedCheck = await validateTrustedDeviceOnLogin(dbCheck.db, request, user, nowMs);
+  if (trustedCheck.valid) {
+    const nowIso = new Date(nowMs).toISOString();
+    await dbCheck.db
+      .prepare(
+        `UPDATE users
+         SET last_login_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+         WHERE id = ?`
+      )
+      .bind(nowIso, user.id)
+      .run();
+
+    if (Number(user.is_test) === 1) {
+      await recordAdminAuditLog(dbCheck.db, {
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorRole: appRole,
+        action: 'TEST_ADMIN_LOGIN',
+        targetUserId: user.id,
+        targetEmail: user.email,
+        detail: 'Login de usuário teste administrador concluído via dispositivo confiável.',
+      });
+    }
+
+    // IMPORTANT: `trusted_login: true` and NO `totp_verified_at` so sensitive actions
+    // still require fresh step-up 6-digit Google Authenticator confirmation!
+    const fullToken = await signJwt(
+      {
+        sub: user.id,
+        scope: 'full',
+        tenant_id: user.tenant_id,
+        email: user.email,
+        role: appRole,
+        name: user.name,
+        token_version: Number(user.token_version ?? 1),
+        trusted_login: true,
+      },
+      jwtSecret,
+      8 * 60 * 60
+    );
+
+    const setCookies = trustedCheck.refreshCookieHeader ? [trustedCheck.refreshCookieHeader] : undefined;
+
+    return jsonResponse(
+      {
+        ok: true,
+        authStage: 'AUTHENTICATED',
+        trustedDeviceUsed: true,
+        token: fullToken,
+        user: buildPublicUserDto(user, false),
+        subscription: buildSubscriptionDto(user),
+      },
+      200,
+      request,
+      env,
+      false,
+      setCookies
+    );
+  }
+
+  // Step 4: Normal login issues 5-minute TOTP challenge restricted session (NO tenant_id)
   const challengeId = generateSecureToken('chl', 16);
   const challengeExpiresIso = new Date(nowMs + TOTP_CHALLENGE_TTL_SECONDS * 1000).toISOString();
 
@@ -520,6 +591,8 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     TOTP_CHALLENGE_TTL_SECONDS
   );
 
+  const clearCookies = trustedCheck.clearCookieHeader ? [trustedCheck.clearCookieHeader] : undefined;
+
   return jsonResponse(
     {
       ok: true,
@@ -529,7 +602,9 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     },
     200,
     request,
-    env
+    env,
+    false,
+    clearCookies
   );
 });
 

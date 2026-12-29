@@ -182,6 +182,50 @@ export interface AdminConfigDiagnostics {
   };
 }
 
+export type TrustedDeviceTrustMode = 'none' | '30_days' | 'permanent';
+
+export interface TrustedDeviceRecord {
+  id: string;
+  deviceLabel: string;
+  trustMode: '30_days' | 'permanent';
+  createdAt: string;
+  lastUsedAt: string;
+  expiresAt: string | null;
+  isCurrent: boolean;
+}
+
+export type TestAdminValidity = '7d' | '30d' | '90d' | 'none';
+
+export type TestAdminStatus =
+  | 'ATIVO'
+  | 'EXPIRADO'
+  | 'DESATIVADO'
+  | 'PENDENTE_PRIMEIRO_ACESSO';
+
+export interface TestAdminAccountSummary {
+  id: string;
+  tenantId: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  isTest: boolean;
+  testExpiresAt: string | null;
+  testCreatedBy?: string | null;
+  subscriptionStatus: string;
+  mustChangePassword: boolean;
+  totpEnabled: boolean;
+  firstAccessCompleted: boolean;
+  status: TestAdminStatus;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface TestAdminInventorySnapshot {
+  testAdmins: TestAdminAccountSummary[];
+  adminInventory: TestAdminAccountSummary[];
+}
+
 export interface User {
   id: string;
   tenantId?: string;
@@ -192,6 +236,7 @@ export interface User {
   totpEnabled?: boolean;
   totpActivatedAt?: string;
   isTest?: boolean;
+  testExpiresAt?: string | null;
   avatarUrl?: string;
   createdAt: string;
 }
@@ -208,6 +253,8 @@ export interface AdminAccountSummary {
   tempPasswordExpiresAt?: string;
   totpEnabled?: boolean;
   isTest?: boolean;
+  testExpiresAt?: string | null;
+  lastLoginAt?: string | null;
   subscriptionStatus: string;
   planName: string;
   tokenVersion?: number;

@@ -5,6 +5,7 @@ import type {
   RobotProofSubmission,
   TotpRotationStartPayload,
   TotpSetupPayload,
+  TrustedDeviceTrustMode,
   User,
 } from '../types';
 import { storageService } from '../services/storageService';
@@ -22,12 +23,17 @@ interface AuthContextValue {
     password: string,
     robotProof: RobotProofSubmission
   ) => Promise<{
-    authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+    authStage: 'AUTHENTICATED' | 'ONBOARDING' | 'TOTP_CHALLENGE';
     pendingSteps?: PendingAuthSteps;
     user?: User;
+    trustedDeviceUsed?: boolean;
   }>;
   completeFirstAccessPassword: (newPassword: string) => Promise<void>;
-  updateAccountPassword: (currentPassword: string, newPassword: string) => Promise<void>;
+  updateAccountPassword: (
+    currentPassword: string,
+    newPassword: string,
+    totpCode?: string
+  ) => Promise<void>;
   setupTotp: () => Promise<TotpSetupPayload>;
   activateTotp: (code: string) => Promise<{ user: User; recoveryCodes: string[] }>;
   startTotpRotation: (payload: {
@@ -41,7 +47,11 @@ interface AuthContextValue {
     code: string
   ) => Promise<{ user: User; recoveryCodes: string[] }>;
   acknowledgeRecoveryCodes: () => void;
-  verifyTotp: (payload: { code?: string; recoveryCode?: string }) => Promise<User>;
+  verifyTotp: (payload: {
+    code?: string;
+    recoveryCode?: string;
+    trustMode?: TrustedDeviceTrustMode;
+  }) => Promise<User>;
   regenerateRecoveryCodes: (currentPassword: string, totpCode: string) => Promise<string[]>;
   dismissRecoveryWarning: () => void;
   logout: () => Promise<void>;
@@ -103,9 +113,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       );
       setUser(result.user || null);
+      if (result.authStage === 'AUTHENTICATED' && result.user) {
+        showToast(`Bem-vindo(a), ${result.user.name.split(' ')[0]}`, {
+          description: result.trustedDeviceUsed
+            ? 'Acesso liberado por dispositivo confiável.'
+            : undefined,
+          variant: 'success',
+        });
+      }
       return result;
     },
-    []
+    [showToast]
   );
 
   const completeFirstAccessPassword = useCallback(
@@ -136,14 +154,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   );
 
   const updateAccountPassword = useCallback(
-    async (currentPassword: string, newPassword: string) => {
+    async (currentPassword: string, newPassword: string, totpCode?: string) => {
       if (!user) return;
-      const result = await storageService.updatePassword(user.id, newPassword, currentPassword);
+      const result = await storageService.updatePassword(
+        user.id,
+        newPassword,
+        currentPassword,
+        totpCode
+      );
       if (result.user) {
         setUser(result.user);
       }
       showToast('Senha atualizada com sucesso', {
-        description: 'Suas próximas autenticações exigirão a nova senha.',
+        description:
+          'Suas próximas autenticações exigirão a nova senha e todos os dispositivos confiáveis foram revogados.',
         variant: 'success',
       });
     },
@@ -212,7 +236,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [user, showToast]);
 
   const verifyTotp = useCallback(
-    async (payload: { code?: string; recoveryCode?: string }) => {
+    async (payload: {
+      code?: string;
+      recoveryCode?: string;
+      trustMode?: TrustedDeviceTrustMode;
+    }) => {
       const result = await storageService.verifyTotp(payload);
       setUser(result.user);
       setPendingSteps({ mustChangePassword: false, mustSetupTotp: false });
@@ -220,9 +248,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setRecoveryWarning(result.recoveryWarning || null);
       setAuthStage('AUTHENTICATED');
       showToast(`Bem-vindo(a), ${result.user.name.split(' ')[0]}`, {
-        description: result.usedRecoveryCode
-          ? 'Código de recuperação validado. Gere novos códigos em Configurações.'
-          : undefined,
+        description:
+          result.trustedDeviceNotice ||
+          (result.usedRecoveryCode
+            ? 'Código de recuperação validado. Gere novos códigos em Configurações.'
+            : undefined),
         variant: result.usedRecoveryCode ? 'warning' : 'success',
       });
       return result.user;

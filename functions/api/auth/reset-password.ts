@@ -11,6 +11,7 @@ import {
   verifyPassword,
 } from '../_lib/crypto';
 import { checkRateLimitStatus, clearRateLimit, recordRateLimitAttempt } from '../_lib/totp';
+import { revokeAllTrustedDevicesForUser } from '../_lib/trustedDevices';
 import {
   errorJsonResponse,
   jsonResponse,
@@ -172,6 +173,13 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   await clearRateLimit(dbCheck.db, ipBucket);
 
   const appRole = normalizeUserRole(user.role, user.email);
+  await revokeAllTrustedDevicesForUser(dbCheck.db, user.id, 'redefinição de senha concluída.', {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    actorRole: appRole,
+    targetEmail: user.email,
+  });
+
   await recordAdminAuditLog(dbCheck.db, {
     actorUserId: user.id,
     actorEmail: user.email,
@@ -180,7 +188,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     targetUserId: user.id,
     targetEmail: user.email,
     detail:
-      'Senha redefinida via token seguro de uso único; sessões anteriores encerradas. 2FA continua obrigatório.',
+      'Senha redefinida via token seguro de uso único; sessões e dispositivos confiáveis anteriores encerrados. 2FA continua obrigatório.',
   });
 
   return jsonResponse(

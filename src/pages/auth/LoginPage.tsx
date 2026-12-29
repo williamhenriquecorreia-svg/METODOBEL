@@ -77,7 +77,7 @@ export function LoginPage() {
             : 'Ative o Google Authenticator para liberar o acesso.',
           variant: 'info',
         });
-      } else {
+      } else if (result.authStage === 'TOTP_CHALLENGE') {
         showToast('Verificação em duas etapas', {
           description: 'Informe o código de 6 dígitos do Google Authenticator.',
           variant: 'info',

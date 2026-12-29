@@ -13,8 +13,13 @@ import type {
   RobotChallengeEnvelope,
   RobotProofSubmission,
   SoberaniaSnapshot,
+  TestAdminAccountSummary,
+  TestAdminInventorySnapshot,
+  TestAdminValidity,
   TotpRotationStartPayload,
   TotpSetupPayload,
+  TrustedDeviceRecord,
+  TrustedDeviceTrustMode,
   User,
   UserRole,
 } from '../types';
@@ -204,12 +209,19 @@ export class ApiClientError extends Error {
   readonly code?: string;
   readonly blockers?: CompanyDeletionBlocker[];
   readonly counts?: CompanyLinkCounts;
+  readonly existingIsTestAdmin?: boolean;
+  readonly existingUserId?: string;
 
   constructor(
     message: string,
     status: number,
     code?: string,
-    details?: { blockers?: CompanyDeletionBlocker[]; counts?: CompanyLinkCounts }
+    details?: {
+      blockers?: CompanyDeletionBlocker[];
+      counts?: CompanyLinkCounts;
+      existingIsTestAdmin?: boolean;
+      existingUserId?: string;
+    }
   ) {
     super(message);
     this.name = 'ApiClientError';
@@ -217,6 +229,8 @@ export class ApiClientError extends Error {
     this.code = code;
     this.blockers = details?.blockers;
     this.counts = details?.counts;
+    this.existingIsTestAdmin = details?.existingIsTestAdmin;
+    this.existingUserId = details?.existingUserId;
   }
 }
 
@@ -258,6 +272,7 @@ export async function apiRequest<T>(
     response = await fetch(url, {
       method: options.method || 'GET',
       headers,
+      credentials: 'include',
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       signal: options.signal,
     });
@@ -320,7 +335,26 @@ export async function apiRequest<T>(
       (parsed as { counts?: unknown }).counts !== null
         ? ((parsed as { counts: CompanyLinkCounts }).counts)
         : undefined;
-    throw new ApiClientError(serverMessage, response.status, serverCode, { blockers, counts });
+    const existingIsTestAdmin =
+      parsed &&
+      typeof parsed === 'object' &&
+      'existingIsTestAdmin' in parsed &&
+      typeof (parsed as { existingIsTestAdmin?: unknown }).existingIsTestAdmin === 'boolean'
+        ? (parsed as { existingIsTestAdmin: boolean }).existingIsTestAdmin
+        : undefined;
+    const existingUserId =
+      parsed &&
+      typeof parsed === 'object' &&
+      'existingUserId' in parsed &&
+      typeof (parsed as { existingUserId?: unknown }).existingUserId === 'string'
+        ? (parsed as { existingUserId: string }).existingUserId
+        : undefined;
+    throw new ApiClientError(serverMessage, response.status, serverCode, {
+      blockers,
+      counts,
+      existingIsTestAdmin,
+      existingUserId,
+    });
   }
 
   if (!isJsonResponse || parsed === null) {
@@ -338,11 +372,13 @@ export interface CloudflareSubscriptionDto {
 
 export interface CloudflareLoginResponse {
   ok: boolean;
-  authStage: 'ONBOARDING' | 'TOTP_CHALLENGE';
+  authStage: 'AUTHENTICATED' | 'ONBOARDING' | 'TOTP_CHALLENGE';
   token: string;
   expiresInSeconds?: number;
   pendingSteps?: PendingAuthSteps;
   user?: User;
+  subscription?: CloudflareSubscriptionDto;
+  trustedDeviceUsed?: boolean;
 }
 
 export interface CloudflareAuthenticatedResponse {
@@ -355,6 +391,9 @@ export interface CloudflareAuthenticatedResponse {
   usedRecoveryCode?: boolean;
   remainingRecoveryCodes?: number;
   recoveryWarning?: string;
+  trustedDeviceCreated?: boolean;
+  trustedDeviceMode?: TrustedDeviceTrustMode;
+  trustedDeviceNotice?: string;
 }
 
 export interface CloudflareSplitChargeResponse {
@@ -460,7 +499,8 @@ export const apiClient = {
 
   async changePassword(
     newPassword: string,
-    currentPassword?: string
+    currentPassword?: string,
+    totpCode?: string
   ): Promise<{
     authStage: 'ONBOARDING' | 'TOTP_CHALLENGE' | 'AUTHENTICATED';
     pendingSteps?: PendingAuthSteps;
@@ -473,7 +513,11 @@ export const apiClient = {
       user?: User;
     }>('/auth/change-password', {
       method: 'POST',
-      body: { newPassword, currentPassword },
+      body: {
+        newPassword,
+        currentPassword,
+        ...(totpCode ? { totpCode } : {}),
+      },
     });
     if (res.token) {
       setAuthToken(res.token);
@@ -533,6 +577,7 @@ export const apiClient = {
   async verifyTotp(payload: {
     code?: string;
     recoveryCode?: string;
+    trustMode?: TrustedDeviceTrustMode;
   }): Promise<CloudflareAuthenticatedResponse> {
     const res = await apiRequest<CloudflareAuthenticatedResponse>('/auth/totp-verify', {
       method: 'POST',
@@ -542,6 +587,28 @@ export const apiClient = {
       setAuthToken(res.token);
     }
     return res;
+  },
+
+  async listTrustedDevices(): Promise<TrustedDeviceRecord[]> {
+    const res = await apiRequest<{ ok: boolean; devices: TrustedDeviceRecord[] }>(
+      '/auth/trusted-devices',
+      { method: 'GET' }
+    );
+    return res.devices || [];
+  },
+
+  async revokeTrustedDevice(deviceId: string): Promise<{ ok: boolean; revokedCount: number }> {
+    return apiRequest<{ ok: boolean; revokedCount: number }>('/auth/trusted-devices', {
+      method: 'DELETE',
+      body: { deviceId },
+    });
+  },
+
+  async revokeAllTrustedDevices(): Promise<{ ok: boolean; revokedCount: number }> {
+    return apiRequest<{ ok: boolean; revokedCount: number }>('/auth/trusted-devices', {
+      method: 'DELETE',
+      body: { revokeAll: true },
+    });
   },
 
   async regenerateRecoveryCodes(
@@ -611,6 +678,7 @@ export const apiClient = {
     planModules?: AddonModuleId[];
     role?: 'client' | 'master_admin';
     isTest?: boolean;
+    totpCode?: string;
   }): Promise<{
     user: RemoteAdminUser;
     provisionalPassword: string;
@@ -637,7 +705,8 @@ export const apiClient = {
 
   async adminSecurityAction(
     userId: string,
-    securityAction: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK'
+    securityAction: 'RESET_2FA' | 'REGENERATE_TEMP_PASSWORD' | 'GENERATE_RESET_LINK',
+    totpCode?: string
   ): Promise<{
     ok: boolean;
     provisionalPassword?: string;
@@ -648,15 +717,20 @@ export const apiClient = {
   }> {
     return apiRequest('/admin/users', {
       method: 'PATCH',
-      body: { userId, securityAction },
+      body: { userId, securityAction, ...(totpCode ? { totpCode } : {}) },
     });
   },
 
-  async deleteAdminUser(userId: string): Promise<{ deleted: boolean; userId: string }> {
-    return apiRequest<{ deleted: boolean; userId: string }>(
-      `/admin/users?userId=${encodeURIComponent(userId)}`,
-      { method: 'DELETE' }
-    );
+  async deleteAdminUser(
+    userId: string,
+    totpCode?: string
+  ): Promise<{ deleted: boolean; userId: string }> {
+    const query = totpCode
+      ? `?userId=${encodeURIComponent(userId)}&totpCode=${encodeURIComponent(totpCode)}`
+      : `?userId=${encodeURIComponent(userId)}`;
+    return apiRequest<{ deleted: boolean; userId: string }>(`/admin/users${query}`, {
+      method: 'DELETE',
+    });
   },
 
   async getFounderSovereignty(): Promise<SoberaniaSnapshot> {
@@ -678,6 +752,7 @@ export const apiClient = {
     phone?: string;
     targetUserId?: string;
     isTest?: boolean;
+    totpCode?: string;
   }): Promise<{
     ok: boolean;
     action: string;
@@ -693,6 +768,65 @@ export const apiClient = {
   }> {
     return apiRequest('/admin/sovereignty', {
       method: 'POST',
+      body: payload,
+    });
+  },
+
+  async listTestAdmins(): Promise<TestAdminInventorySnapshot> {
+    const res = await apiRequest<{
+      ok: boolean;
+      testAdmins: TestAdminAccountSummary[];
+      adminInventory: TestAdminAccountSummary[];
+    }>('/admin/test-admins', { method: 'GET' });
+    return {
+      testAdmins: res.testAdmins || [],
+      adminInventory: res.adminInventory || [],
+    };
+  },
+
+  async createTestAdmin(payload: {
+    name: string;
+    email: string;
+    validity: TestAdminValidity;
+    totpCode?: string;
+  }): Promise<{
+    ok: boolean;
+    user: TestAdminAccountSummary;
+    provisionalPassword: string;
+    tempPasswordExpiresAt: string;
+  }> {
+    return apiRequest('/admin/test-admins', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  async manageTestAdmin(payload: {
+    userId: string;
+    action: 'RENEW' | 'DEACTIVATE' | 'REACTIVATE' | 'REGENERATE_TEMP_PASSWORD';
+    validity?: TestAdminValidity;
+    confirmed?: boolean;
+    totpCode?: string;
+  }): Promise<{
+    ok: boolean;
+    action: string;
+    user: TestAdminAccountSummary;
+    provisionalPassword?: string;
+    tempPasswordExpiresAt?: string;
+  }> {
+    return apiRequest('/admin/test-admins', {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  async deleteTestAdmin(payload: {
+    userId: string;
+    confirmed: boolean;
+    totpCode: string;
+  }): Promise<{ ok: boolean; deleted: boolean; userId: string }> {
+    return apiRequest('/admin/test-admins', {
+      method: 'DELETE',
       body: payload,
     });
   },

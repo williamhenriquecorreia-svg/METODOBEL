@@ -18,6 +18,11 @@ import {
   verifyTotpRotationToken,
 } from '../_lib/totp';
 import {
+  buildClearTrustedDeviceCookie,
+  getTrustedDeviceCookieName,
+  revokeAllTrustedDevicesForUser,
+} from '../_lib/trustedDevices';
+import {
   errorJsonResponse,
   jsonResponse,
   normalizeUserRole,
@@ -236,6 +241,16 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   }
 
   const appRole = normalizeUserRole(user.role, user.email);
+  await revokeAllTrustedDevicesForUser(dbCheck.db, user.id, 'troca do Google Authenticator.', {
+    actorUserId: user.id,
+    actorEmail: user.email,
+    actorRole: appRole,
+    targetEmail: user.email,
+  });
+
+  const cookieName = await getTrustedDeviceCookieName(user.id);
+  const clearTrustedCookie = buildClearTrustedDeviceCookie(request, cookieName);
+
   await recordAdminAuditLog(dbCheck.db, {
     actorUserId: user.id,
     actorEmail: user.email,
@@ -243,7 +258,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     action: 'TOTP_RECONFIGURED',
     targetUserId: user.id,
     targetEmail: user.email,
-    detail: `Google Authenticator trocado em Configurações (verificação via ${claims.method === 'recovery' ? 'código de recuperação' : 'código TOTP atual'}). Outras sessões encerradas (v${nextTokenVersion}) e 10 novos códigos de recuperação emitidos.`,
+    detail: `Google Authenticator trocado em Configurações (verificação via ${claims.method === 'recovery' ? 'código de recuperação' : 'código TOTP atual'}). Outras sessões e dispositivos confiáveis encerrados (v${nextTokenVersion}) e 10 novos códigos de recuperação emitidos.`,
   });
 
   const fullToken = await signJwt(
@@ -255,6 +270,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
       role: appRole,
       name: user.name,
       token_version: nextTokenVersion,
+      totp_verified_at: Math.floor(Date.now() / 1000),
     },
     jwtSecret,
     8 * 60 * 60
@@ -281,7 +297,9 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     },
     200,
     request,
-    env
+    env,
+    false,
+    [clearTrustedCookie]
   );
 });
 

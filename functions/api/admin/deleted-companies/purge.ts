@@ -1,6 +1,7 @@
 import { bootstrapDatabase } from '../../_lib/bootstrap';
 import { loadActorAuthRow, purgeExpiredDeletedCompanies } from '../../_lib/companyLifecycle';
 import { requireAuth } from '../../_lib/crypto';
+import { requireStepUpTotp } from '../../_lib/trustedDevices';
 import {
   errorJsonResponse,
   isFounderRole,
@@ -20,6 +21,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * POST /api/admin/deleted-companies/purge
  * Restricted strictly to `founder` (HTTP 403 otherwise).
  * Runs PII anonymization/purge for soft-deleted companies past the 30-day window.
+ * Enforces step-up 2FA when executed from a trusted-device session.
  */
 export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -42,6 +44,24 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
       request,
       env
     );
+  }
+
+  let totpCode: unknown;
+  try {
+    const raw = await request.text();
+    if (raw.trim()) {
+      const parsed = JSON.parse(raw) as { totpCode?: unknown };
+      totpCode = parsed.totpCode;
+    }
+  } catch {
+    // empty/non-json body allowed when step-up window is active
+  }
+
+  const stepUp = await requireStepUpTotp(dbCheck.db, env, auth.claims, actor, totpCode, {
+    actionLabel: 'expurgar operações excluídas há mais de 30 dias',
+  });
+  if (!stepUp.ok) {
+    return errorJsonResponse(stepUp.error, stepUp.code, stepUp.status, request, env);
   }
 
   const result = await purgeExpiredDeletedCompanies(dbCheck.db, {

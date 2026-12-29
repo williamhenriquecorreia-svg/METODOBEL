@@ -33,17 +33,32 @@ import { onRequestPost as totpActivatePost } from '../functions/api/auth/totp-ac
 import { onRequestPost as totpVerifyPost } from '../functions/api/auth/totp-verify';
 import { onRequestPost as totpRotateStartPost } from '../functions/api/auth/totp-rotate-start';
 import { onRequestPost as totpRotateConfirmPost } from '../functions/api/auth/totp-rotate-confirm';
+import { onRequestPost as totpRegenerateRecoveryPost } from '../functions/api/auth/totp-regenerate-recovery';
+import {
+  onRequestGet as trustedDevicesGet,
+  onRequestDelete as trustedDevicesDelete,
+  onRequestPost as trustedDevicesPost,
+} from '../functions/api/auth/trusted-devices';
 import { onRequestPost as forgotPasswordPost } from '../functions/api/auth/forgot-password';
 import { onRequestPost as resetPasswordPost } from '../functions/api/auth/reset-password';
 import {
   onRequestGet as adminUsersGet,
   onRequestPost as adminUsersPost,
   onRequestPatch as adminUsersPatch,
+  onRequestDelete as adminUsersDelete,
 } from '../functions/api/admin/users';
 import {
   onRequestGet as sovereigntyGet,
   onRequestPost as sovereigntyPost,
 } from '../functions/api/admin/sovereignty';
+import {
+  onRequestGet as testAdminsGet,
+  onRequestPost as testAdminsPost,
+  onRequestPatch as testAdminsPatch,
+  onRequestDelete as testAdminsDelete,
+} from '../functions/api/admin/test-admins';
+import { onRequestPost as purgeNowPost } from '../functions/api/admin/deleted-companies/[id]/purge-now';
+import { onRequestPost as bulkPurgePost } from '../functions/api/admin/deleted-companies/purge';
 import { onRequestGet as configDiagnosticsGet } from '../functions/api/admin/config-diagnostics';
 import { onRequestPost as splitChargePost } from '../functions/api/payments/create-split-charge';
 import { onRequest as apiMiddlewareOnRequest } from '../functions/api/_middleware';
@@ -172,6 +187,8 @@ function createTestHarness(options?: {
       token?: string;
       ip?: string;
       userAgent?: string;
+      cookie?: string;
+      params?: Record<string, string>;
     }
   ) => {
     const headers: Record<string, string> = {
@@ -181,6 +198,7 @@ function createTestHarness(options?: {
     };
     if (opts?.body !== undefined) headers['Content-Type'] = 'application/json';
     if (opts?.token) headers.Authorization = `Bearer ${opts.token}`;
+    if (opts?.cookie) headers.Cookie = opts.cookie;
     const request = new Request(url, {
       method: opts?.method || 'POST',
       headers,
@@ -189,12 +207,18 @@ function createTestHarness(options?: {
     const res = await handler({
       request,
       env,
-      params: {},
+      params: opts?.params || {},
       waitUntil: () => {},
       next: async () => new Response('Not Found', { status: 404 }),
     });
     const data = (await res.json()) as Record<string, unknown>;
-    return { status: res.status, data };
+    const setCookies =
+      typeof res.headers.getSetCookie === 'function'
+        ? res.headers.getSetCookie()
+        : res.headers.get('Set-Cookie')
+          ? [res.headers.get('Set-Cookie')!]
+          : [];
+    return { status: res.status, data, headers: res.headers, setCookies };
   };
 
   const requestRobotChallenge = async (
@@ -2872,9 +2896,9 @@ test('20. Automated auth route contract audit: all 12 frontend auth calls match 
   // 4) Verify every frontend auth endpoint matches a real functions/api/auth/*.ts file & exported HTTP method handler
   const expectedAuthRoutes: Array<{
     frontendPath: string;
-    method: 'POST' | 'GET';
+    method: 'POST' | 'GET' | 'DELETE' | 'PATCH';
     file: string;
-    handlerExport: 'onRequestPost' | 'onRequestGet';
+    handlerExport: 'onRequestPost' | 'onRequestGet' | 'onRequestDelete' | 'onRequestPatch';
   }> = [
     { frontendPath: '/auth/robot-challenge', method: 'POST', file: 'functions/api/auth/robot-challenge.ts', handlerExport: 'onRequestPost' },
     { frontendPath: '/auth/login', method: 'POST', file: 'functions/api/auth/login.ts', handlerExport: 'onRequestPost' },
@@ -2888,6 +2912,13 @@ test('20. Automated auth route contract audit: all 12 frontend auth calls match 
     { frontendPath: '/auth/reset-password', method: 'POST', file: 'functions/api/auth/reset-password.ts', handlerExport: 'onRequestPost' },
     { frontendPath: '/auth/totp-rotate-start', method: 'POST', file: 'functions/api/auth/totp-rotate-start.ts', handlerExport: 'onRequestPost' },
     { frontendPath: '/auth/totp-rotate-confirm', method: 'POST', file: 'functions/api/auth/totp-rotate-confirm.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/auth/trusted-devices', method: 'GET', file: 'functions/api/auth/trusted-devices.ts', handlerExport: 'onRequestGet' },
+    { frontendPath: '/auth/trusted-devices', method: 'DELETE', file: 'functions/api/auth/trusted-devices.ts', handlerExport: 'onRequestDelete' },
+    { frontendPath: '/auth/trusted-devices', method: 'POST', file: 'functions/api/auth/trusted-devices.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/admin/test-admins', method: 'GET', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestGet' },
+    { frontendPath: '/admin/test-admins', method: 'POST', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/admin/test-admins', method: 'PATCH', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestPatch' },
+    { frontendPath: '/admin/test-admins', method: 'DELETE', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestDelete' },
   ];
 
   const baseUrl = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: 'app.buffetech.com.br' });
@@ -3172,6 +3203,1337 @@ test('21. Founder D1 bootstrap alignment (incomplete vs completed), uppercase/sp
     harness.restore();
   }
 });
+
+class TestCookieJar {
+  private cookies = new Map<string, string>();
+
+  applySetCookies(headers: string[]) {
+    for (const raw of headers) {
+      const [firstPart, ...attrs] = raw.split(';').map((s) => s.trim());
+      const eq = firstPart.indexOf('=');
+      if (eq <= 0) continue;
+      const name = firstPart.slice(0, eq).trim();
+      const val = firstPart.slice(eq + 1).trim();
+      const maxAgeAttr = attrs.find((a) => a.toLowerCase().startsWith('max-age='));
+      const maxAge = maxAgeAttr ? Number(maxAgeAttr.split('=')[1]) : undefined;
+      if (val === '' || (maxAge !== undefined && maxAge <= 0)) {
+        this.cookies.delete(name);
+      } else {
+        this.cookies.set(name, val);
+      }
+    }
+  }
+
+  header(): string {
+    return Array.from(this.cookies.entries())
+      .map(([k, v]) => `${k}=${v}`)
+      .join('; ');
+  }
+
+  names(): string[] {
+    return Array.from(this.cookies.keys());
+  }
+
+  get(name: string): string | undefined {
+    return this.cookies.get(name);
+  }
+
+  set(name: string, value: string) {
+    this.cookies.set(name, value);
+  }
+}
+
+async function freshTotpForTest(
+  db: D1Database,
+  email: string,
+  secret: string
+): Promise<string> {
+  await db
+    .prepare(`UPDATE users SET totp_last_step = NULL WHERE LOWER(email) = ?`)
+    .bind(email.toLowerCase())
+    .run();
+  return generateTotpAtStep(secret, Math.floor(Date.now() / 1000 / 30));
+}
+
+test('22. Trusted devices (none / 30_days / permanent), separate browsers, multi-account cookie isolation, tampered/expired silent fallback, recovery code rejection, and self-service revocation', async () => {
+  // 1) Verify exact pt-BR UI copy & default 30_days in frontend source files
+  const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const totpChallengeSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/pages/auth/TotpChallengePage.tsx'),
+    'utf8'
+  );
+  assert.match(totpChallengeSrc, /DEFAULT_TRUST_MODE:\s*TrustedDeviceTrustMode\s*=\s*'30_days'/);
+  assert.match(totpChallengeSrc, /Confiança neste dispositivo/);
+  assert.match(totpChallengeSrc, /Não confiar neste dispositivo/);
+  assert.match(totpChallengeSrc, /\(Pedir o código a cada acesso\)/);
+  assert.match(totpChallengeSrc, /Confiar neste dispositivo: por 30 dias/);
+  assert.match(totpChallengeSrc, /Confiar neste dispositivo: permanentemente/);
+
+  const settingsSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/pages/core/ConfiguracoesPage.tsx'),
+    'utf8'
+  );
+  assert.match(settingsSrc, /Dispositivos confiáveis/);
+  assert.match(settingsSrc, /Dispositivo atual/);
+  assert.match(settingsSrc, /Revogar todos/);
+
+  const headerSrc = fs.readFileSync(
+    path.join(repoRoot, 'src/components/layout/Header.tsx'),
+    'utf8'
+  );
+  assert.match(headerSrc, /Conta teste/);
+
+  const harness = createTestHarness();
+  try {
+    const founder = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const master = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+    const founderPass = 'TestFounderInit#2026!Updated99';
+    const masterPass = 'TestMasterInit#2026!Updated99';
+
+    // 2) trustMode: 'none' -> does NOT create trusted device; next login still asks 6-digit code
+    const browserA = new TestCookieJar();
+    const loginNone = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: founderPass,
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    assert.equal(loginNone.status, 200);
+    assert.equal(loginNone.data.authStage, 'TOTP_CHALLENGE');
+
+    const verifyNone = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(loginNone.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+          trustMode: 'none',
+        },
+      }
+    );
+    assert.equal(verifyNone.status, 200);
+    assert.equal(verifyNone.data.trustedDeviceCreated, false);
+    browserA.applySetCookies(verifyNone.setCookies);
+    assert.equal(browserA.names().length, 0);
+
+    const loginAfterNone = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterNone.status, 200);
+    assert.equal(loginAfterNone.data.authStage, 'TOTP_CHALLENGE');
+
+    // 3) trustMode: '30_days' -> sets HttpOnly Secure SameSite=Lax cookie with ZERO PII, skips 6-digit code on next login, enforces D1 expires_at
+    const verify30 = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(loginAfterNone.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+          trustMode: '30_days',
+        },
+      }
+    );
+    assert.equal(verify30.status, 200);
+    assert.equal(verify30.data.trustedDeviceCreated, true);
+    assert.equal(verify30.data.trustedDeviceMode, '30_days');
+    assert.ok(verify30.setCookies.length >= 1);
+    const tdCookieHeader30 = verify30.setCookies[0];
+    assert.match(tdCookieHeader30, /HttpOnly/i);
+    assert.match(tdCookieHeader30, /Secure/i);
+    assert.match(tdCookieHeader30, /SameSite=Lax/i);
+    assert.match(tdCookieHeader30, /Path=\//i);
+    assert.doesNotMatch(tdCookieHeader30, /willian|buffetech|founder/i);
+    browserA.applySetCookies(verify30.setCookies);
+    assert.equal(browserA.names().length, 1);
+    const founderCookieName = browserA.names()[0];
+    assert.match(founderCookieName, /^bt_td_[0-9a-f]{16}$/);
+
+    // D1 must store ONLY SHA-256 hash of a >=256-bit CSPRNG token (never raw token) and non-null expires_at (~30 days)
+    const rawFounderToken = browserA.get(founderCookieName)!;
+    assert.match(rawFounderToken, /^tdk-[A-Za-z0-9_-]{43,}$/);
+    const tdRow30 = await harness.db
+      .prepare(`SELECT id, token_hash, trust_mode, expires_at FROM trusted_devices WHERE revoked_at IS NULL`)
+      .first<{ id: string; token_hash: string; trust_mode: string; expires_at: string | null }>();
+    assert.ok(tdRow30);
+    assert.notEqual(tdRow30.token_hash, rawFounderToken);
+    assert.match(tdRow30.token_hash, /^[0-9a-f]{64}$/);
+    assert.equal(tdRow30.trust_mode, '30_days');
+    assert.ok(tdRow30.expires_at);
+    const diffDays = (Date.parse(tdRow30.expires_at!) - Date.now()) / (24 * 60 * 60 * 1000);
+    assert.ok(diffDays > 29 && diffDays <= 30.1);
+
+    // Next login in SAME browser -> bypasses TOTP_CHALLENGE directly into AUTHENTICATED!
+    const trustedLogin30 = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(trustedLogin30.status, 200);
+    assert.equal(trustedLogin30.data.authStage, 'AUTHENTICATED');
+    assert.equal(trustedLogin30.data.trustedDeviceUsed, true);
+
+    // 5) Separate browser / incognito (NO cookie) -> still asks 6-digit code
+    const incognitoLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(incognitoLogin.status, 200);
+    assert.equal(incognitoLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    // Expire the 30-day device in D1 -> next login silently falls back to TOTP_CHALLENGE and logs TRUSTED_DEVICE_EXPIRED
+    await harness.db
+      .prepare(`UPDATE trusted_devices SET expires_at = ? WHERE id = ?`)
+      .bind(new Date(Date.now() - 60_000).toISOString(), tdRow30.id)
+      .run();
+
+    const expiredTdLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(expiredTdLogin.status, 200);
+    assert.equal(expiredTdLogin.data.authStage, 'TOTP_CHALLENGE');
+    const expiredLog = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'TRUSTED_DEVICE_EXPIRED'`)
+      .first<{ cnt: number }>();
+    assert.equal(expiredLog?.cnt, 1);
+
+    // 4) trustMode: 'permanent' -> expires_at is NULL in D1 and cookie Max-Age is refreshed on trusted login
+    const verifyPerm = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(expiredTdLogin.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+          trustMode: 'permanent',
+        },
+      }
+    );
+    assert.equal(verifyPerm.status, 200);
+    assert.equal(verifyPerm.data.trustedDeviceMode, 'permanent');
+    browserA.applySetCookies(verifyPerm.setCookies);
+
+    const tdRowPerm = await harness.db
+      .prepare(`SELECT id, trust_mode, expires_at FROM trusted_devices WHERE trust_mode = 'permanent' AND revoked_at IS NULL`)
+      .first<{ id: string; trust_mode: string; expires_at: string | null }>();
+    assert.ok(tdRowPerm);
+    assert.equal(tdRowPerm.expires_at, null);
+
+    const trustedLoginPerm = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(trustedLoginPerm.status, 200);
+    assert.equal(trustedLoginPerm.data.authStage, 'AUTHENTICATED');
+    assert.equal(trustedLoginPerm.data.trustedDeviceUsed, true);
+    assert.ok(trustedLoginPerm.setCookies.some((c) => /Max-Age=34560000/i.test(c)));
+
+    // 6) Founder and master_admin in the SAME browser -> independent cookies; revoking master_admin does NOT affect Founder
+    const masterLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'adm.mestre@buffetech.com.br',
+          password: masterPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(masterLogin.status, 200);
+    assert.equal(masterLogin.data.authStage, 'TOTP_CHALLENGE');
+
+    const masterVerify = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(masterLogin.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'adm.mestre@buffetech.com.br', master.totpSecret),
+          trustMode: '30_days',
+        },
+      }
+    );
+    assert.equal(masterVerify.status, 200);
+    browserA.applySetCookies(masterVerify.setCookies);
+    assert.equal(browserA.names().length, 2);
+
+    // Master Admin lists own trusted devices -> sees ONLY their own device (isCurrent: true)
+    const masterDevices = await harness.call(
+      trustedDevicesGet,
+      'https://app.buffetech.com.br/api/auth/trusted-devices',
+      {
+        method: 'GET',
+        token: String(masterVerify.data.token),
+        cookie: browserA.header(),
+      }
+    );
+    assert.equal(masterDevices.status, 200);
+    const masterDeviceList = masterDevices.data.devices as Array<{ id: string; isCurrent: boolean }>;
+    assert.equal(masterDeviceList.length, 1);
+    assert.equal(masterDeviceList[0].isCurrent, true);
+
+    // Master Admin revokes own device -> Founder's cookie & trusted login MUST remain unaffected!
+    const revokeMaster = await harness.call(
+      trustedDevicesDelete,
+      'https://app.buffetech.com.br/api/auth/trusted-devices',
+      {
+        method: 'DELETE',
+        token: String(masterVerify.data.token),
+        cookie: browserA.header(),
+        body: { deviceId: masterDeviceList[0].id },
+      }
+    );
+    assert.equal(revokeMaster.status, 200);
+    browserA.applySetCookies(revokeMaster.setCookies);
+    assert.equal(browserA.names().length, 1);
+    assert.equal(browserA.names()[0], founderCookieName);
+
+    const founderStillTrusted = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(founderStillTrusted.status, 200);
+    assert.equal(founderStillTrusted.data.authStage, 'AUTHENTICATED');
+
+    // 7) Tampered cookie -> silently falls back to TOTP_CHALLENGE, NEVER counts as failed password!
+    const tamperedJar = new TestCookieJar();
+    tamperedJar.set(founderCookieName, 'tdk_tampered_invalid_token_value_1234567890');
+    const tamperedLogin = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: tamperedJar.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(tamperedLogin.status, 200);
+    assert.equal(tamperedLogin.data.authStage, 'TOTP_CHALLENGE');
+    const founderFailRow = await harness.db
+      .prepare(`SELECT failed_login_attempts FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ failed_login_attempts: number }>();
+    assert.equal(founderFailRow?.failed_login_attempts, 0);
+
+    // 8) Login with recovery code -> NEVER creates trusted device even when trustMode: 'permanent' is sent, and returns clear pt-BR notice
+    const recoveryLogin = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(tamperedLogin.data.token),
+        body: {
+          recoveryCode: founder.recoveryCodes[0],
+          trustMode: 'permanent',
+        },
+      }
+    );
+    assert.equal(recoveryLogin.status, 200);
+    assert.equal(recoveryLogin.data.usedRecoveryCode, true);
+    assert.equal(recoveryLogin.data.trustedDeviceCreated, false);
+    assert.equal(
+      recoveryLogin.data.trustedDeviceNotice,
+      'Por segurança, dispositivo confiável só pode ser criado com o código normal do aplicativo.'
+    );
+    assert.equal(recoveryLogin.setCookies.length, 0);
+
+    // 9) Founder revokes ALL trusted devices via /api/auth/trusted-devices -> next login asks 6-digit code
+    const revokeAllRes = await harness.call(
+      trustedDevicesPost,
+      'https://app.buffetech.com.br/api/auth/trusted-devices',
+      {
+        method: 'POST',
+        token: String(founderStillTrusted.data.token),
+        cookie: browserA.header(),
+        body: { revokeAll: true },
+      }
+    );
+    assert.equal(revokeAllRes.status, 200);
+    assert.ok(Number(revokeAllRes.data.revokedCount) >= 1);
+
+    const loginAfterRevokeAll = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: browserA.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterRevokeAll.status, 200);
+    assert.equal(loginAfterRevokeAll.data.authStage, 'TOTP_CHALLENGE');
+  } finally {
+    harness.restore();
+  }
+});
+
+test('23. Trusted-device revocation on security events (password change, reset, 2FA rotation, admin reset) and step-up 2FA enforcement for sensitive actions', async () => {
+  const harness = createTestHarness({ withEmailApiKey: true });
+  try {
+    const founder = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const master = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+    let founderPass = 'TestFounderInit#2026!Updated99';
+    let founderSecret = founder.totpSecret;
+
+    // Helper: login Founder and establish trusted device in jar
+    const establishTrustedFounder = async (jar: TestCookieJar) => {
+      const l = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      });
+      assert.equal(l.status, 200);
+      assert.equal(l.data.authStage, 'TOTP_CHALLENGE');
+      const v = await harness.call(
+        totpVerifyPost,
+        'https://app.buffetech.com.br/api/auth/totp-verify',
+        {
+          token: String(l.data.token),
+          body: {
+            code: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founderSecret),
+            trustMode: '30_days',
+          },
+        }
+      );
+      assert.equal(v.status, 200);
+      jar.applySetCookies(v.setCookies);
+      const tl = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+        cookie: jar.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      });
+      assert.equal(tl.status, 200);
+      assert.equal(tl.data.authStage, 'AUTHENTICATED');
+      assert.equal(tl.data.trustedDeviceUsed, true);
+      return String(tl.data.token);
+    };
+
+    // 1) Trusted-device session attempting sensitive actions WITHOUT 6-digit step-up -> HTTP 403 TOTP_STEP_UP_REQUIRED
+    const jar1 = new TestCookieJar();
+    const trustedToken1 = await establishTrustedFounder(jar1);
+
+    const chgWithoutStepUp = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      {
+        token: trustedToken1,
+        body: {
+          currentPassword: founderPass,
+          newPassword: 'FounderPasswordStepUp#2026A!',
+        },
+      }
+    );
+    assert.equal(chgWithoutStepUp.status, 403);
+    assert.equal(chgWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const createAdminWithoutStepUp = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: trustedToken1,
+        body: {
+          action: 'CREATE_MASTER_ADMIN',
+          name: 'Blocked Admin',
+          email: 'blocked.stepup@buffetech.com.br',
+        },
+      }
+    );
+    assert.equal(createAdminWithoutStepUp.status, 403);
+    assert.equal(createAdminWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    // Step-up MUST also block ALL other sensitive actions on a trusted-device session without fresh TOTP
+    const masterRowForStepUp = await harness.db
+      .prepare(`SELECT id FROM users WHERE email = ?`)
+      .bind('adm.mestre@buffetech.com.br')
+      .first<{ id: string }>();
+    assert.ok(masterRowForStepUp);
+
+    const regenRecoveryWithoutTotp = await harness.call(
+      totpRegenerateRecoveryPost,
+      'https://app.buffetech.com.br/api/auth/totp-regenerate-recovery',
+      {
+        token: trustedToken1,
+        body: { currentPassword: founderPass },
+      }
+    );
+    assert.equal(regenRecoveryWithoutTotp.status, 400);
+    assert.equal(regenRecoveryWithoutTotp.data.code, 'CONFIRMATION_REQUIRED');
+
+    const rotateWithoutTotp = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: trustedToken1,
+        body: { currentPassword: founderPass, confirmed: true },
+      }
+    );
+    assert.equal(rotateWithoutTotp.status, 400);
+    assert.equal(rotateWithoutTotp.data.code, 'CONFIRMATION_REQUIRED');
+
+    const createTestWithoutStepUp = await harness.call(
+      testAdminsPost,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        token: trustedToken1,
+        body: { name: 'Blocked Test', email: 'blocked.test@buffetech.com.br', validity: '7d' },
+      }
+    );
+    assert.equal(createTestWithoutStepUp.status, 403);
+    assert.equal(createTestWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const reset2faWithoutStepUp = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: trustedToken1,
+        body: { action: 'RESET_2FA', targetUserId: masterRowForStepUp.id },
+      }
+    );
+    assert.equal(reset2faWithoutStepUp.status, 403);
+    assert.equal(reset2faWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const suspendMasterViaUsersWithoutStepUp = await harness.call(
+      adminUsersPatch,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        method: 'PATCH',
+        token: trustedToken1,
+        body: { userId: masterRowForStepUp.id, subscriptionStatus: 'SUSPENSA' },
+      }
+    );
+    assert.equal(suspendMasterViaUsersWithoutStepUp.status, 403);
+    assert.equal(suspendMasterViaUsersWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const deleteMasterViaUsersWithoutStepUp = await harness.call(
+      adminUsersDelete,
+      `https://app.buffetech.com.br/api/admin/users?userId=${masterRowForStepUp.id}`,
+      { method: 'DELETE', token: trustedToken1 }
+    );
+    assert.equal(deleteMasterViaUsersWithoutStepUp.status, 403);
+    assert.equal(deleteMasterViaUsersWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const bulkPurgeWithoutStepUp = await harness.call(
+      bulkPurgePost,
+      'https://app.buffetech.com.br/api/admin/deleted-companies/purge',
+      { token: trustedToken1, body: {} }
+    );
+    assert.equal(bulkPurgeWithoutStepUp.status, 403);
+    assert.equal(bulkPurgeWithoutStepUp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    // Providing valid 6-digit TOTP succeeds AND revokes ALL trusted devices on password change!
+    const nextPass1 = 'FounderPasswordStepUp#2026A!';
+    const chgWithStepUp = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      {
+        token: trustedToken1,
+        body: {
+          currentPassword: founderPass,
+          newPassword: nextPass1,
+          totpCode: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founderSecret),
+        },
+      }
+    );
+    assert.equal(chgWithStepUp.status, 200);
+    founderPass = nextPass1;
+
+    // Old trusted cookie MUST be revoked after password change -> login asks 6-digit code
+    const loginAfterChg = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: jar1.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterChg.status, 200);
+    assert.equal(loginAfterChg.data.authStage, 'TOTP_CHALLENGE');
+
+    // 2) Trusted device revoked after Google Authenticator rotation
+    const jar2 = new TestCookieJar();
+    const trustedToken2 = await establishTrustedFounder(jar2);
+    const rotStart = await harness.call(
+      totpRotateStartPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-start',
+      {
+        token: trustedToken2,
+        body: {
+          currentPassword: founderPass,
+          currentTotpCode: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founderSecret),
+          confirmed: true,
+        },
+      }
+    );
+    assert.equal(rotStart.status, 200);
+    const newSecret = String(rotStart.data.manualSecret);
+    const newStepStart = Math.floor(Date.now() / 1000 / 30);
+    const rotConfirm = await harness.call(
+      totpRotateConfirmPost,
+      'https://app.buffetech.com.br/api/auth/totp-rotate-confirm',
+      {
+        token: trustedToken2,
+        body: {
+          rotationToken: String(rotStart.data.rotationToken),
+          code: await generateTotpAtStep(newSecret, newStepStart),
+        },
+      }
+    );
+    assert.equal(rotConfirm.status, 200);
+    founderSecret = newSecret;
+
+    const loginAfterRot = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: jar2.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterRot.status, 200);
+    assert.equal(loginAfterRot.data.authStage, 'TOTP_CHALLENGE');
+
+    // 3) Trusted device revoked after password reset via link
+    const jar3 = new TestCookieJar();
+    await establishTrustedFounder(jar3);
+    const forgotRes = await harness.call(
+      forgotPasswordPost,
+      'https://app.buffetech.com.br/api/auth/forgot-password',
+      {
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          robotProof: await harness.solveRobot('forgot-password'),
+        },
+      }
+    );
+    assert.equal(forgotRes.status, 200);
+    const resetEmail = harness.sentEmails[harness.sentEmails.length - 1];
+    const tokenMatch = resetEmail.html.match(/\/redefinir-senha\?token=([^"&]+)/);
+    assert.ok(tokenMatch?.[1]);
+    const rawResetToken = decodeURIComponent(tokenMatch[1]);
+    const resetPass = 'FounderResetPassword#2026B!';
+    const resetRes = await harness.call(
+      resetPasswordPost,
+      'https://app.buffetech.com.br/api/auth/reset-password',
+      {
+        body: { token: rawResetToken, newPassword: resetPass },
+      }
+    );
+    assert.equal(resetRes.status, 200);
+    founderPass = resetPass;
+
+    const loginAfterReset = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        cookie: jar3.header(),
+        body: {
+          email: 'willian.correia@buffetech.com.br',
+          password: founderPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterReset.status, 200);
+    assert.equal(loginAfterReset.data.authStage, 'TOTP_CHALLENGE');
+
+    // 4) Admin 2FA reset revokes target user's trusted devices
+    const masterJar = new TestCookieJar();
+    const mLogin = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'adm.mestre@buffetech.com.br',
+        password: 'TestMasterInit#2026!Updated99',
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    const mVerify = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(mLogin.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'adm.mestre@buffetech.com.br', master.totpSecret),
+          trustMode: 'permanent',
+        },
+      }
+    );
+    masterJar.applySetCookies(mVerify.setCookies);
+    const masterRow = await harness.db
+      .prepare(`SELECT id FROM users WHERE email = ?`)
+      .bind('adm.mestre@buffetech.com.br')
+      .first<{ id: string }>();
+    assert.ok(masterRow);
+
+    const founderFreshVerify = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(loginAfterReset.data.token),
+        body: {
+          code: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founderSecret),
+          trustMode: 'none',
+        },
+      }
+    );
+    assert.equal(founderFreshVerify.status, 200);
+
+    const adminReset2fa = await harness.call(
+      sovereigntyPost,
+      'https://app.buffetech.com.br/api/admin/sovereignty',
+      {
+        token: String(founderFreshVerify.data.token),
+        body: {
+          action: 'RESET_2FA',
+          targetUserId: masterRow.id,
+        },
+      }
+    );
+    assert.equal(adminReset2fa.status, 200);
+
+    const masterActiveDevices = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(masterRow.id)
+      .first<{ cnt: number }>();
+    assert.equal(masterActiveDevices?.cnt, 0);
+  } finally {
+    harness.restore();
+  }
+});
+
+test('24. Founder-only test admin users: RBAC, creation, duplicate 409, full first access, strict limits, expiration/renewal, deactivate/reactivate, confirmed temp-password regeneration, and confirmed deletion', async () => {
+  const harness = createTestHarness();
+  try {
+    const founder = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const master = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+    let founderStep = Math.floor(Date.now() / 1000 / 30) + 1;
+
+    // 1) Unauthenticated -> 401; master_admin -> 403 + TEST_ADMINS_ACCESS_DENIED audit log
+    const unauthGet = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET' }
+    );
+    assert.equal(unauthGet.status, 401);
+
+    const masterGet = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET', token: master.token }
+    );
+    assert.equal(masterGet.status, 403);
+    const deniedCount = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'TEST_ADMINS_ACCESS_DENIED'`)
+      .first<{ cnt: number }>();
+    assert.equal(deniedCount?.cnt, 1);
+
+    // 2) Founder creates a test admin -> returns one-time temp password, stores ONLY PBKDF2 hash, sets is_test=1 & test_expires_at
+    const createTestRes = await harness.call(
+      testAdminsPost,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        token: founder.token,
+        body: {
+          name: 'Admin Teste QA',
+          email: 'teste.admin@buffetech.com.br',
+          validity: '30d',
+        },
+      }
+    );
+    assert.equal(createTestRes.status, 201);
+    const tempPass1 = String(createTestRes.data.provisionalPassword);
+    assert.ok(tempPass1.length >= 12);
+    const testUserDto = createTestRes.data.user as {
+      id: string;
+      email: string;
+      isTest: boolean;
+      testExpiresAt: string | null;
+      status: string;
+    };
+    assert.equal(testUserDto.email, 'teste.admin@buffetech.com.br');
+    assert.equal(testUserDto.isTest, true);
+    assert.ok(testUserDto.testExpiresAt);
+    assert.equal(testUserDto.status, 'PENDENTE_PRIMEIRO_ACESSO');
+
+    const testDbRow = await harness.db
+      .prepare(
+        `SELECT password_hash, role, is_test, test_expires_at, must_change_password, totp_enabled
+         FROM users WHERE id = ?`
+      )
+      .bind(testUserDto.id)
+      .first<{
+        password_hash: string;
+        role: string;
+        is_test: number;
+        test_expires_at: string | null;
+        must_change_password: number;
+        totp_enabled: number;
+      }>();
+    assert.ok(testDbRow);
+    assert.equal(testDbRow.role, 'master_admin');
+    assert.equal(testDbRow.is_test, 1);
+    assert.ok(testDbRow.password_hash.startsWith('pbkdf2_sha256$'));
+    assert.notEqual(testDbRow.password_hash, tempPass1);
+    assert.equal(testDbRow.must_change_password, 1);
+    assert.equal(testDbRow.totp_enabled, 0);
+
+    // 3) Duplicate email -> HTTP 409 without overwriting anything (flags existingIsTestAdmin=true only for test admin)
+    const dupTestRes = await harness.call(
+      testAdminsPost,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        token: founder.token,
+        body: {
+          name: 'Tentativa Duplicada',
+          email: 'teste.admin@buffetech.com.br',
+          validity: '7d',
+        },
+      }
+    );
+    assert.equal(dupTestRes.status, 409);
+    assert.equal(dupTestRes.data.code, 'USER_ALREADY_EXISTS');
+    assert.equal(dupTestRes.data.existingIsTestAdmin, true);
+    assert.equal(dupTestRes.data.existingUserId, testUserDto.id);
+
+    const dupMasterRes = await harness.call(
+      testAdminsPost,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        token: founder.token,
+        body: {
+          name: 'Tentativa Sobre Admin Real',
+          email: 'adm.mestre@buffetech.com.br',
+          validity: '7d',
+        },
+      }
+    );
+    assert.equal(dupMasterRes.status, 409);
+    assert.equal(dupMasterRes.data.code, 'USER_ALREADY_EXISTS');
+    assert.equal(dupMasterRes.data.existingIsTestAdmin, false);
+
+    // 4) Test admin completes full first access (blocked from normal APIs before completing)
+    const testLogin1 = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'teste.admin@buffetech.com.br',
+          password: tempPass1,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(testLogin1.status, 200);
+    assert.equal(testLogin1.data.authStage, 'ONBOARDING');
+
+    // Restricted onboarding token CANNOT access /api/admin/users
+    const blockedBeforeOnboarding = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: String(testLogin1.data.token) }
+    );
+    assert.equal(blockedBeforeOnboarding.status, 403);
+
+    // Complete password change + Google Authenticator
+    const testPersonalPass = 'TestAdminPersonal#2026!';
+    const testChg = await harness.call(
+      changePasswordPost,
+      'https://app.buffetech.com.br/api/auth/change-password',
+      { token: String(testLogin1.data.token), body: { newPassword: testPersonalPass } }
+    );
+    assert.equal(testChg.status, 200);
+
+    const testSetup = await harness.call(
+      totpSetupPost,
+      'https://app.buffetech.com.br/api/auth/totp-setup',
+      { token: String(testChg.data.token), body: {} }
+    );
+    assert.equal(testSetup.status, 200);
+    const testSecret1 = String(testSetup.data.manualSecret);
+    let testStep = Math.floor(Date.now() / 1000 / 30);
+
+    const testAct = await harness.call(
+      totpActivatePost,
+      'https://app.buffetech.com.br/api/auth/totp-activate',
+      {
+        token: String(testChg.data.token),
+        body: { code: await generateTotpAtStep(testSecret1, testStep++) },
+      }
+    );
+    assert.equal(testAct.status, 200);
+    assert.equal(testAct.data.authStage, 'AUTHENTICATED');
+    const testToken = String(testAct.data.token);
+
+    // 5) Strict limits on test admin: HTTP 403 for founder actions, config-diagnostics, purge-now, test-admins, creating/editing/deleting admins or self is_test
+    const founderRow = await harness.db
+      .prepare(`SELECT id FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ id: string }>();
+    const realMasterRow = await harness.db
+      .prepare(`SELECT id FROM users WHERE email = ?`)
+      .bind('adm.mestre@buffetech.com.br')
+      .first<{ id: string }>();
+    assert.ok(founderRow && realMasterRow);
+
+    assert.equal(
+      (
+        await harness.call(
+          configDiagnosticsGet,
+          'https://app.buffetech.com.br/api/admin/config-diagnostics',
+          { method: 'GET', token: testToken }
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(
+          purgeNowPost,
+          'https://app.buffetech.com.br/api/admin/deleted-companies/cmp_any/purge-now',
+          {
+            token: testToken,
+            params: { id: 'cmp_any' },
+            body: { typedName: 'Qualquer', acknowledged: true },
+          }
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(
+          testAdminsGet,
+          'https://app.buffetech.com.br/api/admin/test-admins',
+          { method: 'GET', token: testToken }
+        )
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(adminUsersPost, 'https://app.buffetech.com.br/api/admin/users', {
+          token: testToken,
+          body: {
+            name: 'Outro Admin',
+            email: 'outro.admin@buffetech.com.br',
+            role: 'master_admin',
+          },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(adminUsersPost, 'https://app.buffetech.com.br/api/admin/users', {
+          token: testToken,
+          body: {
+            name: 'Outra Conta Teste',
+            email: 'outra.teste@buffetech.com.br',
+            role: 'client',
+            isTest: true,
+          },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(adminUsersPatch, 'https://app.buffetech.com.br/api/admin/users', {
+          token: testToken,
+          body: {
+            userId: testUserDto.id,
+            isTest: false,
+            testExpiresAt: null,
+          },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(adminUsersPatch, 'https://app.buffetech.com.br/api/admin/users', {
+          token: testToken,
+          body: { userId: founderRow.id, subscriptionStatus: 'SUSPENSA' },
+        })
+      ).status,
+      403
+    );
+    assert.equal(
+      (
+        await harness.call(
+          adminUsersDelete,
+          `https://app.buffetech.com.br/api/admin/users?userId=${realMasterRow.id}`,
+          { method: 'DELETE', token: testToken }
+        )
+      ).status,
+      403
+    );
+
+    // 6) Expiration blocks both login (generic 401) and existing JWT (401); Founder renewing restores login
+    await harness.db
+      .prepare(`UPDATE users SET test_expires_at = ? WHERE id = ?`)
+      .bind(new Date(Date.now() - 60_000).toISOString(), testUserDto.id)
+      .run();
+
+    const expiredJwtCall = await harness.call(
+      adminUsersGet,
+      'https://app.buffetech.com.br/api/admin/users',
+      { method: 'GET', token: testToken }
+    );
+    assert.equal(expiredJwtCall.status, 401);
+
+    const expiredLoginCall = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'teste.admin@buffetech.com.br',
+          password: testPersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(expiredLoginCall.status, 401);
+    assert.equal(expiredLoginCall.data.error, 'E-mail ou senha incorretos.');
+
+    // Founder panel explicitly reports status EXPIRADO for the expired test admin
+    const expiredPanelRes = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET', token: founder.token }
+    );
+    assert.equal(expiredPanelRes.status, 200);
+    const expiredEntry = (
+      expiredPanelRes.data.testAdmins as Array<{ id: string; status: string }>
+    ).find((a) => a.id === testUserDto.id);
+    assert.equal(expiredEntry?.status, 'EXPIRADO');
+
+    // Founder renews for 30 days -> test admin can log in again!
+    const renewRes = await harness.call(
+      testAdminsPatch,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'PATCH',
+        token: founder.token,
+        body: { userId: testUserDto.id, action: 'RENEW', validity: '30d' },
+      }
+    );
+    assert.equal(renewRes.status, 200);
+
+    const loginAfterRenew = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'teste.admin@buffetech.com.br',
+          password: testPersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterRenew.status, 200);
+    assert.equal(loginAfterRenew.data.authStage, 'TOTP_CHALLENGE');
+
+    // 7) Deactivate blocks login & revokes sessions; Reactivate restores access
+    const deactRes = await harness.call(
+      testAdminsPatch,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'PATCH',
+        token: founder.token,
+        body: { userId: testUserDto.id, action: 'DEACTIVATE' },
+      }
+    );
+    assert.equal(deactRes.status, 200);
+
+    const loginWhileDeactivated = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'teste.admin@buffetech.com.br',
+          password: testPersonalPass,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginWhileDeactivated.status, 403);
+
+    const reactRes = await harness.call(
+      testAdminsPatch,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'PATCH',
+        token: founder.token,
+        body: { userId: testUserDto.id, action: 'REACTIVATE' },
+      }
+    );
+    assert.equal(reactRes.status, 200);
+
+    // Register a trusted device for test admin before REGENERATE_TEMP_PASSWORD to prove it gets revoked
+    const testTrustVerify = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(
+          (
+            await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+              body: {
+                email: 'teste.admin@buffetech.com.br',
+                password: testPersonalPass,
+                robotProof: await harness.solveRobot('login'),
+              },
+            })
+          ).data.token
+        ),
+        body: {
+          code: await freshTotpForTest(harness.db, 'teste.admin@buffetech.com.br', testSecret1),
+          trustMode: '30_days',
+        },
+      }
+    );
+    assert.equal(testTrustVerify.status, 200);
+    const testTdBeforeRegen = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(testUserDto.id)
+      .first<{ cnt: number }>();
+    assert.equal(testTdBeforeRegen?.cnt, 1);
+
+    // 8) Regenerate temp password requires confirmed=true + Founder TOTP, clears 2FA/recovery/trusted devices -> forces new first access
+    const regenNoTotp = await harness.call(
+      testAdminsPatch,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'PATCH',
+        token: founder.token,
+        body: { userId: testUserDto.id, action: 'REGENERATE_TEMP_PASSWORD', confirmed: true },
+      }
+    );
+    assert.equal(regenNoTotp.status, 403);
+    assert.equal(regenNoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const regenOk = await harness.call(
+      testAdminsPatch,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'PATCH',
+        token: founder.token,
+        body: {
+          userId: testUserDto.id,
+          action: 'REGENERATE_TEMP_PASSWORD',
+          confirmed: true,
+          totpCode: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+        },
+      }
+    );
+    assert.equal(regenOk.status, 200);
+    const tempPass2 = String(regenOk.data.provisionalPassword);
+    assert.ok(tempPass2.length >= 12 && tempPass2 !== tempPass1);
+
+    // Verify D1 cleared TOTP, recovery codes, and all trusted devices for the test admin
+    const testTdAfterRegen = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM trusted_devices WHERE user_id = ? AND revoked_at IS NULL`)
+      .bind(testUserDto.id)
+      .first<{ cnt: number }>();
+    assert.equal(testTdAfterRegen?.cnt, 0);
+    const testRcAfterRegen = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM recovery_codes WHERE user_id = ?`)
+      .bind(testUserDto.id)
+      .first<{ cnt: number }>();
+    assert.equal(testRcAfterRegen?.cnt, 0);
+    const testTotpAfterRegen = await harness.db
+      .prepare(`SELECT totp_enabled, totp_secret_enc FROM users WHERE id = ?`)
+      .bind(testUserDto.id)
+      .first<{ totp_enabled: number; totp_secret_enc: string | null }>();
+    assert.equal(testTotpAfterRegen?.totp_enabled, 0);
+    assert.equal(testTotpAfterRegen?.totp_secret_enc, null);
+
+    // Old test admin JWT is invalidated; new login with tempPass2 enters ONBOARDING (password + new 2FA)
+    assert.equal(
+      (
+        await harness.call(adminUsersGet, 'https://app.buffetech.com.br/api/admin/users', {
+          method: 'GET',
+          token: testToken,
+        })
+      ).status,
+      401
+    );
+    const loginAfterRegen = await harness.call(
+      loginPost,
+      'https://app.buffetech.com.br/api/auth/login',
+      {
+        body: {
+          email: 'teste.admin@buffetech.com.br',
+          password: tempPass2,
+          robotProof: await harness.solveRobot('login'),
+        },
+      }
+    );
+    assert.equal(loginAfterRegen.status, 200);
+    assert.equal(loginAfterRegen.data.authStage, 'ONBOARDING');
+    assert.deepEqual(loginAfterRegen.data.pendingSteps, {
+      mustChangePassword: true,
+      mustSetupTotp: true,
+    });
+
+    // 9) Admin inventory lists all non-founder master_admins (both real and test)
+    const invRes = await harness.call(
+      testAdminsGet,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      { method: 'GET', token: founder.token }
+    );
+    assert.equal(invRes.status, 200);
+    const invList = invRes.data.adminInventory as Array<{ email: string; isTest: boolean }>;
+    assert.ok(invList.some((a) => a.email === 'adm.mestre@buffetech.com.br' && !a.isTest));
+    assert.ok(invList.some((a) => a.email === 'teste.admin@buffetech.com.br' && a.isTest));
+    assert.ok(!invList.some((a) => a.email === 'willian.correia@buffetech.com.br'));
+
+    // 10) Delete test admin requires confirmed + Founder TOTP; refuses deleting real master_admin or Founder
+    const delNonTest = await harness.call(
+      testAdminsDelete,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'DELETE',
+        token: founder.token,
+        body: {
+          userId: realMasterRow.id,
+          confirmed: true,
+          totpCode: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+        },
+      }
+    );
+    assert.equal(delNonTest.status, 403);
+
+    const delTestNoTotp = await harness.call(
+      testAdminsDelete,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'DELETE',
+        token: founder.token,
+        body: { userId: testUserDto.id, confirmed: true },
+      }
+    );
+    assert.equal(delTestNoTotp.status, 403);
+    assert.equal(delTestNoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    const delTestOk = await harness.call(
+      testAdminsDelete,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        method: 'DELETE',
+        token: founder.token,
+        body: {
+          userId: testUserDto.id,
+          confirmed: true,
+          totpCode: await freshTotpForTest(harness.db, 'willian.correia@buffetech.com.br', founder.totpSecret),
+        },
+      }
+    );
+    assert.equal(delTestOk.status, 200);
+    assert.equal(delTestOk.data.deleted, true);
+
+    const remainingTest = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE id = ?`)
+      .bind(testUserDto.id)
+      .first<{ cnt: number }>();
+    assert.equal(remainingTest?.cnt, 0);
+  } finally {
+    harness.restore();
+  }
+});
+
 
 
 

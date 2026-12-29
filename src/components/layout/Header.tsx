@@ -18,6 +18,17 @@ import { BrandLogo } from '../ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { ROUTE_TITLES } from './navigationConfig';
 
+function formatShortExpiry(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date);
+}
+
 export function Header() {
   const { user, logout } = useAuth();
   const {
@@ -173,8 +184,25 @@ export function Header() {
         </div>
       </div>
 
-      {/* Right: Connection Status, PWA Install, Notifications & User Account */}
+      {/* Right: Test Account Badge, Connection Status, PWA Install, Notifications & User Account */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        {user?.isTest && (
+          <span
+            title={
+              formatShortExpiry(user.testExpiresAt)
+                ? `Conta teste · expira em ${formatShortExpiry(user.testExpiresAt)}`
+                : 'Conta teste'
+            }
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-amber-300 bg-amber-50 text-amber-900 text-[11px] font-semibold whitespace-nowrap"
+          >
+            <span>Conta teste</span>
+            {formatShortExpiry(user.testExpiresAt) && (
+              <span className="hidden sm:inline font-normal text-amber-800">
+                · expira em {formatShortExpiry(user.testExpiresAt)}
+              </span>
+            )}
+          </span>
+        )}
         <ConnectionStatusBadge />
         <div className="hidden sm:block">
           <PWAInstallButton compact />
@@ -298,6 +326,14 @@ export function Header() {
                 <p className="text-[11px] font-medium text-amber-700 mt-1">
                   {getUserRoleLabel(user?.role, user?.email)}
                 </p>
+                {user?.isTest && (
+                  <p className="text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1.5">
+                    Conta teste
+                    {formatShortExpiry(user.testExpiresAt)
+                      ? ` · expira em ${formatShortExpiry(user.testExpiresAt)}`
+                      : ''}
+                  </p>
+                )}
               </div>
 
               <div className="py-1.5 px-2 space-y-0.5">

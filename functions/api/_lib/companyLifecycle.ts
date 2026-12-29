@@ -254,6 +254,8 @@ export interface ActorAuthRow {
   totp_enabled: number;
   totp_secret_enc: string | null;
   totp_last_step: number | null;
+  token_version: number;
+  last_totp_verified_at: string | null;
 }
 
 export async function loadActorAuthRow(
@@ -262,7 +264,8 @@ export async function loadActorAuthRow(
 ): Promise<ActorAuthRow | null> {
   return db
     .prepare(
-      `SELECT id, tenant_id, email, name, role, totp_enabled, totp_secret_enc, totp_last_step
+      `SELECT id, tenant_id, email, name, role, totp_enabled, totp_secret_enc, totp_last_step,
+              token_version, last_totp_verified_at
        FROM users WHERE id = ? LIMIT 1`
     )
     .bind(userId)

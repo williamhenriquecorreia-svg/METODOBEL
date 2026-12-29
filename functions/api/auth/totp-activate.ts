@@ -226,6 +226,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
              totp_enabled = 1,
              totp_activated_at = ?,
              totp_last_step = ?,
+             last_login_at = ?,
              subscription_status = ?,
              token_version = ?,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
@@ -235,6 +236,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
         finalSecretEnc,
         activatedAtIso,
         check.matchedStep,
+        activatedAtIso,
         nextStatus,
         nextTokenVersion,
         user.id
@@ -282,6 +284,18 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     detail: 'Google Authenticator (2FA) ativado de forma atômica no primeiro acesso com 10 códigos de recuperação.',
   });
 
+  if (Number(user.is_test) === 1) {
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'TEST_ADMIN_LOGIN',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: 'Primeiro acesso de usuário teste administrador concluído com Google Authenticator ativo.',
+    });
+  }
+
   const fullToken = await signJwt(
     {
       sub: user.id,
@@ -291,6 +305,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
       role: appRole,
       name: user.name,
       token_version: nextTokenVersion,
+      totp_verified_at: Math.floor(Date.now() / 1000),
     },
     env.JWT_SECRET!.trim(),
     8 * 60 * 60

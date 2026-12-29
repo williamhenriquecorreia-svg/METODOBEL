@@ -18,6 +18,12 @@ import {
   verifyTotpCode,
 } from '../_lib/totp';
 import {
+  buildClearTrustedDeviceCookie,
+  createTrustedDevice,
+  extractTrustedDeviceCookie,
+  normalizeTrustMode,
+} from '../_lib/trustedDevices';
+import {
   errorJsonResponse,
   jsonResponse,
   normalizeUserRole,
@@ -79,15 +85,16 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     );
   }
 
-  let body: { code?: unknown; recoveryCode?: unknown };
+  let body: { code?: unknown; recoveryCode?: unknown; trustMode?: unknown };
   try {
-    body = (await request.json()) as { code?: unknown; recoveryCode?: unknown };
+    body = (await request.json()) as { code?: unknown; recoveryCode?: unknown; trustMode?: unknown };
   } catch {
     return errorJsonResponse('Corpo JSON inválido.', 'INVALID_JSON', 400, request, env);
   }
 
   const rawCode = typeof body.code === 'string' ? body.code.trim() : '';
   const rawRecovery = typeof body.recoveryCode === 'string' ? body.recoveryCode.trim() : '';
+  const requestedTrustMode = normalizeTrustMode(body.trustMode);
 
   if (!rawCode && !rawRecovery) {
     return errorJsonResponse(
@@ -301,22 +308,54 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
             ? dbCheck.db
                 .prepare(
                   `UPDATE users
-                   SET totp_last_step = ?, totp_secret_enc = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   SET totp_last_step = ?, totp_secret_enc = ?, last_login_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                    WHERE id = ?`
                 )
-                .bind(matchedStep, migratedTotpSecretEnc, user.id)
+                .bind(matchedStep, migratedTotpSecretEnc, nowIso, user.id)
             : dbCheck.db
                 .prepare(
                   `UPDATE users
-                   SET totp_last_step = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                   SET totp_last_step = ?, last_login_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                    WHERE id = ?`
                 )
-                .bind(matchedStep, user.id),
+                .bind(matchedStep, nowIso, user.id),
         ]
-      : []),
+      : [
+          dbCheck.db
+            .prepare(
+              `UPDATE users
+               SET last_login_at = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+               WHERE id = ?`
+            )
+            .bind(nowIso, user.id),
+        ]),
   ]);
 
   await clearRateLimit(dbCheck.db, ipBucket);
+
+  const setCookies: string[] = [];
+  let trustedDeviceCreated = false;
+  let trustedDeviceMode: 'none' | '30_days' | 'permanent' = 'none';
+  let trustedDeviceNotice: string | undefined;
+
+  if (usedRecoveryCode) {
+    // Recovery code MUST NEVER create a trusted device, regardless of requestedTrustMode
+    if (requestedTrustMode !== 'none') {
+      trustedDeviceNotice =
+        'Por segurança, dispositivo confiável só pode ser criado com o código normal do aplicativo.';
+    }
+  } else if (requestedTrustMode === '30_days' || requestedTrustMode === 'permanent') {
+    const created = await createTrustedDevice(dbCheck.db, request, user, requestedTrustMode, nowMs);
+    setCookies.push(created.cookieHeader);
+    trustedDeviceCreated = true;
+    trustedDeviceMode = requestedTrustMode;
+  } else {
+    // Explicit 'none': clear any stale trusted-device cookie for this account on this browser
+    const existingCookie = await extractTrustedDeviceCookie(request, user.id);
+    if (existingCookie.token) {
+      setCookies.push(buildClearTrustedDeviceCookie(request, existingCookie.cookieName));
+    }
+  }
 
   await recordAdminAuditLog(dbCheck.db, {
     actorUserId: user.id,
@@ -332,6 +371,21 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
         : 'Login concluído com senha + Google Authenticator.',
   });
 
+  if (Number(user.is_test) === 1) {
+    await recordAdminAuditLog(dbCheck.db, {
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorRole: appRole,
+      action: 'TEST_ADMIN_LOGIN',
+      targetUserId: user.id,
+      targetEmail: user.email,
+      detail: usedRecoveryCode
+        ? 'Login de usuário teste administrador concluído com código de recuperação 2FA.'
+        : 'Login de usuário teste administrador concluído com senha + Google Authenticator.',
+    });
+  }
+
+  const nowSec = Math.floor(nowMs / 1000);
   const fullToken = await signJwt(
     {
       sub: user.id,
@@ -341,6 +395,7 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
       role: appRole,
       name: user.name,
       token_version: Number(user.token_version ?? 1),
+      ...(!usedRecoveryCode ? { totp_verified_at: nowSec } : {}),
     },
     env.JWT_SECRET!.trim(),
     8 * 60 * 60
@@ -352,6 +407,9 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
       authStage: 'AUTHENTICATED',
       token: fullToken,
       usedRecoveryCode,
+      trustedDeviceCreated,
+      trustedDeviceMode,
+      ...(trustedDeviceNotice ? { trustedDeviceNotice } : {}),
       ...(typeof remainingRecoveryCodes === 'number' ? { remainingRecoveryCodes } : {}),
       ...(usedRecoveryCode
         ? {
@@ -363,7 +421,9 @@ const handlePost: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
     },
     200,
     request,
-    env
+    env,
+    false,
+    setCookies.length > 0 ? setCookies : undefined
   );
 });
 

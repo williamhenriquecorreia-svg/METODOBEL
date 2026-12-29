@@ -16,6 +16,10 @@ export interface AuthUserRow {
   temp_password_expires_at: string | null;
   temp_password_used: number;
   is_test: number;
+  test_expires_at: string | null;
+  test_created_by: string | null;
+  last_login_at: string | null;
+  last_totp_verified_at: string | null;
   totp_secret_enc: string | null;
   totp_pending_enc: string | null;
   totp_enabled: number;
@@ -37,6 +41,7 @@ export const DUMMY_PBKDF2_HASH =
 export const USER_AUTH_SELECT_COLUMNS = `
   id, tenant_id, name, email, password_hash, role, must_change_password,
   temp_password_expires_at, temp_password_used, is_test,
+  test_expires_at, test_created_by, last_login_at, last_totp_verified_at,
   totp_secret_enc, totp_pending_enc, totp_enabled, totp_activated_at, totp_last_step,
   failed_login_attempts, login_locked_until, last_reset_email_sent_at,
   active_modules_json, subscription_status, plan_name, token_version, created_at
@@ -125,6 +130,7 @@ export function buildPublicUserDto(user: AuthUserRow, maskTenantId = false) {
     totpEnabled: hasActiveTotp(user),
     ...(user.totp_activated_at ? { totpActivatedAt: user.totp_activated_at } : {}),
     isTest: Boolean(user.is_test),
+    ...(user.test_expires_at ? { testExpiresAt: user.test_expires_at } : {}),
     createdAt: user.created_at,
   };
 }

@@ -271,6 +271,7 @@ export function buildCorsHeaders(
 
   if (allowedOrigins.has(origin)) {
     headers['Access-Control-Allow-Origin'] = origin;
+    headers['Access-Control-Allow-Credentials'] = 'true';
     headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, PATCH, DELETE, OPTIONS';
     headers['Access-Control-Allow-Headers'] =
       'Content-Type, Authorization, X-Webhook-Key, x-api-key, Idempotency-Key';
@@ -288,11 +289,20 @@ export function jsonResponse(
   status: number,
   request: Request,
   env: Env,
-  allowPublicWildcard = false
+  allowPublicWildcard = false,
+  setCookies?: string[]
 ): Response {
+  const headers = new Headers(buildCorsHeaders(request, env, allowPublicWildcard));
+  if (Array.isArray(setCookies)) {
+    for (const cookie of setCookies) {
+      if (cookie && cookie.trim()) {
+        headers.append('Set-Cookie', cookie);
+      }
+    }
+  }
   return new Response(JSON.stringify(data), {
     status,
-    headers: buildCorsHeaders(request, env, allowPublicWildcard),
+    headers,
   });
 }
 

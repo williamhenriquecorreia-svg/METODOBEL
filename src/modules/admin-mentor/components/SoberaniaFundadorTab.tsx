@@ -22,6 +22,7 @@ import { StatusBadge } from '../../../components/ui';
 import { BRAND_CONFIG } from '../../../config/brand';
 import { useAuth } from '../../../contexts/AuthContext';
 import { useToast } from '../../../contexts/ToastContext';
+import { ApiClientError } from '../../../services/apiClient';
 import { storageService } from '../../../services/storageService';
 import {
   FOUNDER_EMAIL,
@@ -32,6 +33,7 @@ import {
 } from '../../../types';
 import { validateEmail } from '../../../utils/validation';
 import { ConfigDiagnosticsPanel } from './ConfigDiagnosticsPanel';
+import { TestAdminsPanel } from './TestAdminsPanel';
 
 function formatAuditDate(iso: string): string {
   const date = new Date(iso);
@@ -126,6 +128,32 @@ function getAuditActionMeta(action: string): {
       return { label: 'Expurgo Imediato (Fundador)', tone: 'danger' };
     case 'CONFIG_DIAGNOSTICS_ACCESS_DENIED':
       return { label: 'Acesso Negado (Diagnóstico)', tone: 'danger' };
+    case 'TRUSTED_DEVICE_CREATED':
+      return { label: 'Dispositivo Confiável Criado', tone: 'success' };
+    case 'TRUSTED_DEVICE_LOGIN':
+      return { label: 'Login Dispositivo Confiável', tone: 'neutral' };
+    case 'TRUSTED_DEVICE_REVOKED':
+      return { label: 'Dispositivo Revogado', tone: 'warning' };
+    case 'TRUSTED_DEVICES_REVOKED_ALL':
+      return { label: 'Dispositivos Revogados (Todos)', tone: 'warning' };
+    case 'TRUSTED_DEVICE_EXPIRED':
+      return { label: 'Dispositivo Expirado', tone: 'neutral' };
+    case 'TEST_ADMIN_CREATED':
+      return { label: 'Admin Teste Criado', tone: 'success' };
+    case 'TEST_ADMIN_RENEWED':
+      return { label: 'Admin Teste Renovado', tone: 'neutral' };
+    case 'TEST_ADMIN_DEACTIVATED':
+      return { label: 'Admin Teste Desativado', tone: 'warning' };
+    case 'TEST_ADMIN_REACTIVATED':
+      return { label: 'Admin Teste Reativado', tone: 'success' };
+    case 'TEST_ADMIN_DELETED':
+      return { label: 'Admin Teste Excluído', tone: 'danger' };
+    case 'TEST_ADMIN_TEMP_PASSWORD_REGENERATED':
+      return { label: 'Nova Senha (Admin Teste)', tone: 'warning' };
+    case 'TEST_ADMIN_LOGIN':
+      return { label: 'Login Admin Teste', tone: 'neutral' };
+    case 'TEST_ADMINS_ACCESS_DENIED':
+      return { label: 'Acesso Negado (Admin Teste)', tone: 'danger' };
     default:
       return { label: action, tone: 'neutral' };
   }
@@ -148,6 +176,8 @@ export function SoberaniaFundadorTab() {
   const [masterEmail, setMasterEmail] = useState('');
   const [masterPhone, setMasterPhone] = useState('');
   const [masterIsTest, setMasterIsTest] = useState(false);
+  const [createStepUpTotp, setCreateStepUpTotp] = useState('');
+  const [showCreateStepUp, setShowCreateStepUp] = useState(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [creatingMaster, setCreatingMaster] = useState(false);
 
@@ -166,6 +196,8 @@ export function SoberaniaFundadorTab() {
     type: 'DELETE_MASTER' | 'EMERGENCY_LOCK' | 'EMERGENCY_RECOVER' | 'RESET_2FA';
     account: AdminAccountSummary;
     reason: string;
+    totpCode?: string;
+    requireTotp?: boolean;
   } | null>(null);
 
   // Emergency list search
@@ -237,6 +269,12 @@ export function SoberaniaFundadorTab() {
       return;
     }
 
+    const cleanCreateTotp = createStepUpTotp.replace(/\D/g, '');
+    if (showCreateStepUp && cleanCreateTotp.length !== 6) {
+      setCreateError('Informe o código atual de 6 dígitos do Google Authenticator.');
+      return;
+    }
+
     setCreatingMaster(true);
     try {
       const submittedEmail = masterEmail.trim().toLowerCase();
@@ -245,12 +283,15 @@ export function SoberaniaFundadorTab() {
         email: submittedEmail,
         phone: masterPhone.trim() || undefined,
         isTest: masterIsTest,
+        totpCode: cleanCreateTotp.length === 6 ? cleanCreateTotp : undefined,
       });
       setCreateModalOpen(false);
       setMasterName('');
       setMasterEmail('');
       setMasterPhone('');
       setMasterIsTest(false);
+      setCreateStepUpTotp('');
+      setShowCreateStepUp(false);
       setCopiedCreds(false);
       setCredentialsModal({
         title: 'Novo Admin Mestre Provisionado',
@@ -263,6 +304,9 @@ export function SoberaniaFundadorTab() {
       showToast('Admin Mestre criado com sucesso', { variant: 'success' });
       await loadSnapshot();
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
+        setShowCreateStepUp(true);
+      }
       setCreateError(
         err instanceof Error ? err.message : 'Não foi possível criar o Admin Mestre.'
       );
@@ -334,16 +378,28 @@ export function SoberaniaFundadorTab() {
   const handleConfirmAction = async () => {
     if (!confirmModal) return;
     const { type, account } = confirmModal;
+    const cleanTotp = (confirmModal.totpCode || '').replace(/\D/g, '');
+    if (confirmModal.requireTotp && cleanTotp.length !== 6) {
+      showToast('Informe o código atual de 6 dígitos do Google Authenticator.', {
+        variant: 'error',
+      });
+      return;
+    }
+    const totpArg = cleanTotp.length === 6 ? cleanTotp : undefined;
     setBusyActionId(account.id);
     try {
       if (type === 'DELETE_MASTER') {
-        await storageService.deleteMasterAdmin(account.id);
+        await storageService.deleteMasterAdmin(account.id, totpArg);
         showToast(`Admin Mestre ${account.email} removido permanentemente`, { variant: 'info' });
       } else if (type === 'EMERGENCY_LOCK') {
-        await storageService.emergencyLockAccount(account.id);
+        await storageService.emergencyLockAccount(account.id, totpArg);
         showToast(`Conta ${account.email} bloqueada e tokens revogados`, { variant: 'warning' });
       } else if (type === 'RESET_2FA') {
-        const result = await storageService.sovereigntySecurityAction(account.id, 'RESET_2FA');
+        const result = await storageService.sovereigntySecurityAction(
+          account.id,
+          'RESET_2FA',
+          totpArg
+        );
         if (result.provisionalPassword) {
           setCopiedCreds(false);
           setCredentialsModal({
@@ -360,7 +416,7 @@ export function SoberaniaFundadorTab() {
           { variant: 'warning' }
         );
       } else if (type === 'EMERGENCY_RECOVER') {
-        const result = await storageService.emergencyRecoverAccount(account.id);
+        const result = await storageService.emergencyRecoverAccount(account.id, totpArg);
         setCopiedCreds(false);
         setCredentialsModal({
           title: 'Conta Recuperada em Modo Emergencial',
@@ -377,6 +433,9 @@ export function SoberaniaFundadorTab() {
       setConfirmModal(null);
       await loadSnapshot();
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
+        setConfirmModal((prev) => (prev ? { ...prev, requireTotp: true } : null));
+      }
       showToast(
         err instanceof Error ? err.message : 'Não foi possível concluir a ação administrativa.',
         { variant: 'error' }
@@ -505,6 +564,9 @@ export function SoberaniaFundadorTab() {
         <>
           {/* Environment Configuration Diagnostics (Founder-only, zero secrets) */}
           <ConfigDiagnosticsPanel diagnostics={snapshot?.configDiagnostics} />
+
+          {/* Founder-only Test Admin Users & Admin Inventory */}
+          <TestAdminsPanel onChanged={loadSnapshot} />
 
           {/* Master Admins Management */}
           <section className="bg-white border border-slate-200 rounded-2xl overflow-hidden">
@@ -916,6 +978,30 @@ export function SoberaniaFundadorTab() {
             </span>
           </label>
 
+          {showCreateStepUp && (
+            <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+              <label
+                htmlFor="master-admin-create-totp"
+                className="block text-xs font-semibold text-amber-950"
+              >
+                Código atual do Google Authenticator do Fundador (6 dígitos)
+              </label>
+              <input
+                id="master-admin-create-totp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={createStepUpTotp}
+                onChange={(e) =>
+                  setCreateStepUpTotp(e.target.value.replace(/\D/g, '').slice(0, 6))
+                }
+                placeholder="000000"
+                className="w-full h-10 px-3.5 rounded-lg border border-amber-300 bg-white font-mono text-base tracking-[0.3em]"
+              />
+            </div>
+          )}
+
           {createError && (
             <div
               role="alert"
@@ -1045,6 +1131,34 @@ export function SoberaniaFundadorTab() {
                   }
                   placeholder="Ex: Suspeita de acesso indevido ou desligamento"
                   className="w-full h-10 px-3.5 rounded-lg border border-slate-300 text-sm text-slate-900"
+                />
+              </div>
+            )}
+
+            {confirmModal.requireTotp && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 space-y-1.5">
+                <label
+                  htmlFor="confirm-modal-stepup-totp"
+                  className="block text-xs font-semibold text-amber-950"
+                >
+                  Código atual do Google Authenticator do Fundador (6 dígitos)
+                </label>
+                <input
+                  id="confirm-modal-stepup-totp"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  value={confirmModal.totpCode || ''}
+                  onChange={(e) =>
+                    setConfirmModal((prev) =>
+                      prev
+                        ? { ...prev, totpCode: e.target.value.replace(/\D/g, '').slice(0, 6) }
+                        : null
+                    )
+                  }
+                  placeholder="000000"
+                  className="w-full h-10 px-3.5 rounded-lg border border-amber-300 bg-white font-mono text-base tracking-[0.3em]"
                 />
               </div>
             )}

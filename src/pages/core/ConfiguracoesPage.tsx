@@ -1,14 +1,16 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Building2,
   Check,
   Copy,
   Download,
   KeyRound,
+  Laptop,
   RefreshCw,
   ShieldAlert,
   ShieldCheck,
   Smartphone,
+  Trash2,
 } from 'lucide-react';
 import { Modal } from '../../components/common/Modal';
 import { PWAInstallButton } from '../../components/common/PWAInstallButton';
@@ -16,10 +18,29 @@ import { BRAND_CONFIG } from '../../config/brand';
 import { useAuth } from '../../contexts/AuthContext';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { ApiClientError } from '../../services/apiClient';
+import { storageService } from '../../services/storageService';
 import { LocalQrCodeSvg } from '../auth/TotpSetupPage';
-import { getUserRoleLabel, type TotpRotationStartPayload } from '../../types';
+import {
+  getUserRoleLabel,
+  type TotpRotationStartPayload,
+  type TrustedDeviceRecord,
+} from '../../types';
 import { getCompanyDisplayName, getCompanyDocument } from '../../utils/formatters';
 import { evaluatePasswordStrength, validateNewPassword } from '../../utils/validation';
+
+function formatDeviceDate(iso: string | null | undefined): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('pt-BR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
 
 export function ConfiguracoesPage() {
   const {
@@ -38,6 +59,8 @@ export function ConfiguracoesPage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [passwordStepUpTotp, setPasswordStepUpTotp] = useState('');
+  const [showPasswordStepUp, setShowPasswordStepUp] = useState(false);
   const [errors, setErrors] = useState<{
     currentPassword?: string;
     password?: string;
@@ -45,6 +68,14 @@ export function ConfiguracoesPage() {
     api?: string;
   }>({});
   const [savingPassword, setSavingPassword] = useState(false);
+
+  // Trusted devices state
+  const [trustedDevices, setTrustedDevices] = useState<TrustedDeviceRecord[]>([]);
+  const [loadingDevices, setLoadingDevices] = useState(true);
+  const [devicesBusy, setDevicesBusy] = useState(false);
+  const [revokeModal, setRevokeModal] = useState<
+    { mode: 'single'; device: TrustedDeviceRecord } | { mode: 'all' } | null
+  >(null);
 
   // 2FA self-service modal state
   const [totpModalMode, setTotpModalMode] = useState<'none' | 'reconfigure' | 'regenerate'>('none');
@@ -61,6 +92,22 @@ export function ConfiguracoesPage() {
   const [copiedSecret, setCopiedSecret] = useState(false);
   const [copiedCodes, setCopiedCodes] = useState(false);
 
+  const loadTrustedDevices = useCallback(async () => {
+    setLoadingDevices(true);
+    try {
+      const list = await storageService.listTrustedDevices();
+      setTrustedDevices(list);
+    } catch {
+      setTrustedDevices([]);
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadTrustedDevices();
+  }, [loadTrustedDevices]);
+
   const strength = evaluatePasswordStrength(newPassword);
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
@@ -75,13 +122,31 @@ export function ConfiguracoesPage() {
     setErrors(validation);
     if (Object.keys(validation).length > 0) return;
 
+    const cleanedTotp = passwordStepUpTotp.replace(/\D/g, '');
+    if (showPasswordStepUp && cleanedTotp.length !== 6) {
+      setErrors({
+        api: 'Informe o código atual de 6 dígitos do Google Authenticator para confirmar a troca de senha.',
+      });
+      return;
+    }
+
     setSavingPassword(true);
     try {
-      await updateAccountPassword(currentPassword, newPassword);
+      await updateAccountPassword(
+        currentPassword,
+        newPassword,
+        cleanedTotp.length === 6 ? cleanedTotp : undefined
+      );
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
+      setPasswordStepUpTotp('');
+      setShowPasswordStepUp(false);
+      await loadTrustedDevices();
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'TOTP_STEP_UP_REQUIRED') {
+        setShowPasswordStepUp(true);
+      }
       setErrors({
         api:
           err instanceof Error
@@ -90,6 +155,35 @@ export function ConfiguracoesPage() {
       });
     } finally {
       setSavingPassword(false);
+    }
+  };
+
+  const handleConfirmRevokeDevices = async () => {
+    if (!revokeModal) return;
+    setDevicesBusy(true);
+    try {
+      if (revokeModal.mode === 'all') {
+        await storageService.revokeAllTrustedDevices();
+        showToast('Todos os dispositivos confiáveis foram revogados', {
+          description: 'O próximo login exigirá o código de 6 dígitos do Google Authenticator.',
+          variant: 'info',
+        });
+      } else {
+        await storageService.revokeTrustedDevice(revokeModal.device.id);
+        showToast('Dispositivo confiável revogado', {
+          description: `${revokeModal.device.deviceLabel} exigirá o código de 6 dígitos no próximo login.`,
+          variant: 'info',
+        });
+      }
+      setRevokeModal(null);
+      await loadTrustedDevices();
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Não foi possível revogar o dispositivo agora.',
+        { variant: 'error' }
+      );
+    } finally {
+      setDevicesBusy(false);
     }
   };
 
@@ -169,6 +263,7 @@ export function ConfiguracoesPage() {
       const res = await confirmTotpRotation(totpSetupData.rotationToken, digits);
       setTotpSetupData(null);
       setFreshRecoveryCodes(res.recoveryCodes);
+      await loadTrustedDevices();
     } catch (err) {
       setTotpError(err instanceof Error ? err.message : 'Código inválido ou expirado.');
     } finally {
@@ -371,6 +466,89 @@ export function ConfiguracoesPage() {
         </div>
       </section>
 
+      {/* Trusted Devices Management */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+              <Laptop className="w-4 h-4" aria-hidden="true" />
+            </div>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">Dispositivos confiáveis</h2>
+              <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                Navegadores autorizados a dispensar o código de 6 dígitos no login comum. Ações
+                sensíveis continuam exigindo confirmação do Google Authenticator.
+              </p>
+            </div>
+          </div>
+
+          {trustedDevices.length > 0 && (
+            <button
+              type="button"
+              disabled={devicesBusy}
+              onClick={() => setRevokeModal({ mode: 'all' })}
+              className="h-9 px-3.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto whitespace-nowrap transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+              Revogar todos
+            </button>
+          )}
+        </div>
+
+        {loadingDevices ? (
+          <div className="space-y-2.5">
+            <div className="h-14 rounded-xl bg-slate-100" />
+          </div>
+        ) : trustedDevices.length === 0 ? (
+          <div className="p-5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+            Nenhum dispositivo confiável ativo nesta conta. Quando você marcar confiança de 30 dias
+            ou permanente no login com Google Authenticator, o aparelho aparecerá listado aqui.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {trustedDevices.map((device) => (
+              <div
+                key={device.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900">
+                      {device.deviceLabel}
+                    </span>
+                    {device.isCurrent && (
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800">
+                        Dispositivo atual
+                      </span>
+                    )}
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
+                      {device.trustMode === 'permanent' ? 'Permanente' : '30 dias'}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500">
+                    <span>Adicionado em {formatDeviceDate(device.createdAt)}</span>
+                    <span>Último uso em {formatDeviceDate(device.lastUsedAt)}</span>
+                    {device.trustMode === '30_days' && device.expiresAt && (
+                      <span>Expira em {formatDeviceDate(device.expiresAt)}</span>
+                    )}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={devicesBusy}
+                  onClick={() => setRevokeModal({ mode: 'single', device })}
+                  className="h-9 px-3 rounded-lg border border-red-200 text-red-700 hover:bg-red-50 text-xs font-semibold inline-flex items-center gap-1.5 self-start sm:self-auto shrink-0 transition-colors"
+                >
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Revogar
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Change Password */}
       <section className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
         <div className="flex items-center gap-3">
@@ -469,6 +647,34 @@ export function ConfiguracoesPage() {
                   }`}
                 />
               ))}
+            </div>
+          )}
+
+          {showPasswordStepUp && (
+            <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200 space-y-2">
+              <label
+                htmlFor="settings-password-stepup-totp"
+                className="block text-xs font-semibold text-amber-950"
+              >
+                Confirmação do Google Authenticator (6 dígitos)
+              </label>
+              <p className="text-[11px] text-amber-900 leading-relaxed">
+                Por segurança, digite o código atual do seu Google Authenticator para concluir a
+                alteração de senha.
+              </p>
+              <input
+                id="settings-password-stepup-totp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                maxLength={6}
+                value={passwordStepUpTotp}
+                onChange={(e) =>
+                  setPasswordStepUpTotp(e.target.value.replace(/\D/g, '').slice(0, 6))
+                }
+                placeholder="000000"
+                className="w-full sm:w-52 h-10 px-3.5 rounded-lg border border-amber-300 bg-white font-mono text-base tracking-[0.3em] text-slate-900 focus:outline-none focus:ring-2 focus:ring-amber-500/30 focus:border-amber-600"
+              />
             </div>
           )}
 
@@ -775,6 +981,56 @@ export function ConfiguracoesPage() {
               </button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      {/* Revoke Trusted Device(s) Confirmation Modal */}
+      <Modal
+        open={Boolean(revokeModal)}
+        title={
+          revokeModal?.mode === 'all'
+            ? 'Revogar todos os dispositivos confiáveis'
+            : 'Revogar dispositivo confiável'
+        }
+        description={
+          revokeModal?.mode === 'all'
+            ? 'Todos os navegadores confiáveis vinculados à sua conta deixarão de dispensar o código de 6 dígitos.'
+            : revokeModal
+              ? `Dispositivo: ${revokeModal.device.deviceLabel}`
+              : ''
+        }
+        onClose={() => !devicesBusy && setRevokeModal(null)}
+      >
+        {revokeModal && (
+          <div className="space-y-4">
+            <p className="text-xs text-slate-600 leading-relaxed">
+              {revokeModal.mode === 'all'
+                ? 'No próximo login em qualquer aparelho (inclusive neste), será solicitado novamente o código de 6 dígitos do Google Authenticator.'
+                : 'No próximo login neste dispositivo, será solicitado novamente o código de 6 dígitos do Google Authenticator.'}
+            </p>
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <button
+                type="button"
+                disabled={devicesBusy}
+                onClick={() => setRevokeModal(null)}
+                className="h-10 px-4 rounded-lg border border-slate-200 text-xs font-semibold text-slate-700"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={devicesBusy}
+                onClick={handleConfirmRevokeDevices}
+                className="h-10 px-4 rounded-lg bg-red-600 hover:bg-red-700 disabled:opacity-60 text-white text-xs font-semibold"
+              >
+                {devicesBusy
+                  ? 'Revogando...'
+                  : revokeModal.mode === 'all'
+                    ? 'Confirmar e Revogar Todos'
+                    : 'Confirmar Revogação'}
+              </button>
+            </div>
+          </div>
         )}
       </Modal>
     </div>

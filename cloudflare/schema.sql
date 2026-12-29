@@ -24,6 +24,10 @@ CREATE TABLE IF NOT EXISTS users (
   temp_password_expires_at TEXT,
   temp_password_used INTEGER NOT NULL DEFAULT 0 CHECK (temp_password_used IN (0, 1)),
   is_test INTEGER NOT NULL DEFAULT 0 CHECK (is_test IN (0, 1)),
+  test_expires_at TEXT,
+  test_created_by TEXT,
+  last_login_at TEXT,
+  last_totp_verified_at TEXT,
   totp_secret_enc TEXT,
   totp_pending_enc TEXT,
   totp_enabled INTEGER NOT NULL DEFAULT 0 CHECK (totp_enabled IN (0, 1)),
@@ -449,3 +453,24 @@ CREATE TABLE IF NOT EXISTS email_delivery_queue (
 );
 
 CREATE INDEX IF NOT EXISTS idx_email_delivery_created ON email_delivery_queue (created_at DESC);
+
+-- -----------------------------------------------------------------------------
+-- 18. Trusted Devices (Per-account 2FA device trust, SHA-256 hash only)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS trusted_devices (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  device_label TEXT NOT NULL,
+  user_agent_hash TEXT,
+  ip_hash TEXT,
+  trust_mode TEXT NOT NULL CHECK (trust_mode IN ('30_days', 'permanent')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  last_used_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+  expires_at TEXT,
+  revoked_at TEXT,
+  FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_trusted_devices_user ON trusted_devices (user_id, revoked_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_trusted_devices_hash ON trusted_devices (token_hash);
