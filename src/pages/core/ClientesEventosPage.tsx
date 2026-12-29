@@ -14,13 +14,14 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { PersonTypeBadge, TestDataBadge } from '../../components/common/TestDataControls';
 import { EmptyState, MaskedInput, Modal, StatusBadge } from '../../components/ui';
 import { useToast } from '../../contexts/ToastContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { buildPortalPublicUrl } from '../../modules/comercial/comercialEngine';
 import { EventDayModeView } from '../../modules/operacional/components/EventDayModeView';
 import { comercialService } from '../../services/comercialService';
-import type { Client, EventItem, EventStatus, EventType } from '../../types';
+import type { Client, CompanyType, EventItem, EventStatus, EventType } from '../../types';
 import { buildGoogleCalendarUrl, downloadIcsFile } from '../../utils/calendarSync';
 import {
   formatCurrencyBRL,
@@ -106,6 +107,7 @@ export function ClientesEventosPage() {
   const [activeTab, setActiveTab] = useState<'EVENTS' | 'CLIENTS'>('EVENTS');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | EventStatus>('ALL');
+  const [personTypeFilter, setPersonTypeFilter] = useState<'ALL' | CompanyType>('ALL');
   const [eventDayEvent, setEventDayEvent] = useState<EventItem | null>(null);
 
   // Client Modal state
@@ -125,23 +127,36 @@ export function ClientesEventosPage() {
 
   const clientMap = useMemo(() => new Map(clients.map((c) => [c.id, c])), [clients]);
 
+  const resolveClientPersonType = (client: Client | undefined): CompanyType => {
+    if (!client) return 'PF';
+    if (client.personType === 'PJ' || client.personType === 'PF') return client.personType;
+    const digits = (client.document || '').replace(/\D/g, '');
+    return digits.length > 11 ? 'PJ' : 'PF';
+  };
+
   const filteredEvents = useMemo(() => {
     const q = search.trim().toLowerCase();
     return events.filter((ev) => {
       if (statusFilter !== 'ALL' && ev.status !== statusFilter) return false;
       if (!q) return true;
-      const clientName = clientMap.get(ev.clientId)?.name || '';
-      return `${ev.title} ${ev.eventType} ${ev.venue} ${clientName}`.toLowerCase().includes(q);
+      const client = clientMap.get(ev.clientId);
+      const clientText = `${client?.name || ''} ${client?.legalName || ''} ${client?.document || ''}`;
+      return `${ev.title} ${ev.eventType} ${ev.venue} ${clientText}`.toLowerCase().includes(q);
     });
   }, [events, statusFilter, search, clientMap]);
 
   const filteredClients = useMemo(() => {
     const q = search.trim().toLowerCase();
     return clients.filter((c) => {
+      if (personTypeFilter !== 'ALL' && resolveClientPersonType(c) !== personTypeFilter) {
+        return false;
+      }
       if (!q) return true;
-      return `${c.name} ${c.whatsapp} ${c.email} ${c.document || ''}`.toLowerCase().includes(q);
+      return `${c.name} ${c.legalName || ''} ${c.whatsapp} ${c.email} ${c.document || ''}`
+        .toLowerCase()
+        .includes(q);
     });
-  }, [clients, search]);
+  }, [clients, search, personTypeFilter]);
 
   const openNewClientModal = () => {
     setEditingClient(null);
@@ -402,7 +417,7 @@ export function ClientesEventosPage() {
             />
           </div>
 
-          {activeTab === 'EVENTS' && (
+          {activeTab === 'EVENTS' ? (
             <select
               value={statusFilter}
               onChange={(e) => setStatusFilter(e.target.value as 'ALL' | EventStatus)}
@@ -416,6 +431,41 @@ export function ClientesEventosPage() {
                 </option>
               ))}
             </select>
+          ) : (
+            <div
+              className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start"
+              role="tablist"
+              aria-label="Filtrar clientes por PF ou PJ"
+            >
+              {(
+                [
+                  { id: 'ALL', label: `Todos (${clients.length})` },
+                  {
+                    id: 'PF',
+                    label: `PF · CPF (${clients.filter((c) => resolveClientPersonType(c) === 'PF').length})`,
+                  },
+                  {
+                    id: 'PJ',
+                    label: `PJ · CNPJ (${clients.filter((c) => resolveClientPersonType(c) === 'PJ').length})`,
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={personTypeFilter === opt.id}
+                  onClick={() => setPersonTypeFilter(opt.id)}
+                  className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                    personTypeFilter === opt.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
           )}
         </div>
       </div>
@@ -459,10 +509,24 @@ export function ClientesEventosPage() {
                     return (
                       <tr key={ev.id} className="hover:bg-slate-50/70 transition-colors">
                         <td className="py-4 px-6">
-                          <p className="font-semibold text-slate-900">{ev.title}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            {client ? client.name : 'Cliente removido'}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <p className="font-semibold text-slate-900">{ev.title}</p>
+                            {ev.isTestData && (
+                              <TestDataBadge isTestData testKind={ev.testKind} compact />
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5">
+                            <span>{client ? client.name : 'Cliente removido'}</span>
+                            {client && (
+                              <PersonTypeBadge personType={resolveClientPersonType(client)} />
+                            )}
+                            {client?.document && (
+                              <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                                {resolveClientPersonType(client) === 'PJ' ? 'CNPJ:' : 'CPF:'}{' '}
+                                {client.document}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-4 px-4 whitespace-nowrap">
                           <p className="font-mono tabular-nums text-xs font-medium text-slate-800">
@@ -629,9 +693,20 @@ export function ClientesEventosPage() {
                 <div>
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
-                      <h2 className="text-base font-semibold text-slate-900 truncate">
-                        {client.name}
-                      </h2>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <h2 className="text-base font-semibold text-slate-900 truncate">
+                          {client.name}
+                        </h2>
+                        <PersonTypeBadge personType={resolveClientPersonType(client)} />
+                        {client.isTestData && (
+                          <TestDataBadge isTestData testKind={client.testKind} compact />
+                        )}
+                      </div>
+                      {client.legalName && (
+                        <p className="text-xs text-slate-600 mt-0.5 truncate">
+                          Razão Social: {client.legalName}
+                        </p>
+                      )}
                       <p className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
                         {client.whatsapp}
                         {client.email ? ` · ${client.email}` : ''}
@@ -645,7 +720,7 @@ export function ClientesEventosPage() {
 
                   {client.document && (
                     <p className="text-xs text-slate-500 mt-2 font-mono tabular-nums">
-                      Doc: {client.document}
+                      {resolveClientPersonType(client) === 'PJ' ? 'CNPJ' : 'CPF'}: {client.document}
                     </p>
                   )}
 

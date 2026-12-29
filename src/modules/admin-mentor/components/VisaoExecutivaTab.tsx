@@ -1,4 +1,4 @@
-import { AlertTriangle, Building2, Coins, Eye, Percent, TrendingUp } from 'lucide-react';
+import { AlertTriangle, Building2, Coins, Eye, FlaskConical, Percent, TrendingUp } from 'lucide-react';
 import { StatusBadge } from '../../../components/ui';
 import type { ClientAccount } from '../../../types';
 import { formatCurrencyBRL } from '../../../utils/formatters';
@@ -26,6 +26,9 @@ export interface PlatformFinanceSnapshot {
 interface VisaoExecutivaTabProps {
   clients: ClientAccount[];
   financeMetrics: PlatformFinanceSnapshot;
+  canToggleTestData?: boolean;
+  includeTestData?: boolean;
+  onToggleIncludeTestData?: (next: boolean) => void;
   onInspectClient: (client: ClientAccount) => void;
   onToggleSuspension: (clientId: string) => Promise<void>;
 }
@@ -33,15 +36,19 @@ interface VisaoExecutivaTabProps {
 export function VisaoExecutivaTab({
   clients,
   financeMetrics,
+  canToggleTestData = false,
+  includeTestData = false,
+  onToggleIncludeTestData,
   onInspectClient,
   onToggleSuspension,
 }: VisaoExecutivaTabProps) {
-  const activeCount = clients.filter((c) => c.subscriptionStatus === 'ATIVA').length;
-  const totalMRR = clients
+  const visibleClients = includeTestData ? clients : clients.filter((c) => !c.isTest);
+  const activeCount = visibleClients.filter((c) => c.subscriptionStatus === 'ATIVA').length;
+  const totalMRR = visibleClients
     .filter((c) => c.subscriptionStatus !== 'SUSPENSA')
     .reduce((sum, c) => sum + c.mrr, 0);
 
-  const atRiskClients = clients.filter(
+  const atRiskClients = visibleClients.filter(
     (c) =>
       c.subscriptionStatus === 'ATRASADA' ||
       c.subscriptionStatus === 'SUSPENSA' ||
@@ -51,6 +58,28 @@ export function VisaoExecutivaTab({
 
   return (
     <div className="space-y-6">
+      {canToggleTestData && onToggleIncludeTestData && (
+        <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs text-slate-600">
+            <FlaskConical className="w-4 h-4 text-amber-600 shrink-0" aria-hidden="true" />
+            <span>
+              {includeTestData
+                ? 'Indicadores executivos incluindo dados de teste PF/PJ (modo validação).'
+                : 'Indicadores executivos exibindo exclusivamente dados reais (dados de teste ocultos por padrão).'}
+            </span>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={includeTestData}
+              onChange={(e) => onToggleIncludeTestData(e.target.checked)}
+              className="h-4 w-4 rounded border-slate-300 text-amber-600 focus:ring-amber-500"
+            />
+            Incluir dados de teste
+          </label>
+        </div>
+      )}
+
       {/* Executive KPI Grid (SaaS + Fintech) */}
       <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-2xl p-5">
@@ -59,7 +88,7 @@ export function VisaoExecutivaTab({
             <Building2 className="w-4 h-4 text-amber-600" aria-hidden="true" />
           </div>
           <p className="font-mono tabular-nums text-2xl font-semibold text-slate-900 mt-2">
-            {activeCount} / {clients.length}
+            {activeCount} / {visibleClients.length}
           </p>
           <p className="text-xs text-emerald-700 font-medium mt-1 font-mono tabular-nums">
             MRR: {formatCurrencyBRL(totalMRR)}/mês

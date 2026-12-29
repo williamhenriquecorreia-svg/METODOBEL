@@ -14,6 +14,7 @@ import { getUserRoleLabel } from '../../types';
 import { getCompanyDisplayName, getCompanyDocument, getInitials } from '../../utils/formatters';
 import { ConnectionStatusBadge } from '../common/OfflineIndicator';
 import { PWAInstallButton } from '../common/PWAInstallButton';
+import { TestDataBadge } from '../common/TestDataControls';
 import { BrandLogo } from '../ui/BrandLogo';
 import { BRAND_CONFIG } from '../../config/brand';
 import { ROUTE_TITLES } from './navigationConfig';
@@ -98,8 +99,17 @@ export function Header() {
               <Building2 className="w-3.5 h-3.5" aria-hidden="true" />
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-xs sm:text-sm font-semibold text-slate-900 truncate leading-tight">
-                {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar Operação'}
+              <span className="flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-slate-900 leading-tight">
+                <span className="truncate">
+                  {activeCompany ? getCompanyDisplayName(activeCompany) : 'Selecionar Operação'}
+                </span>
+                {activeCompany?.isTestData && (
+                  <TestDataBadge
+                    isTestData
+                    testKind={activeCompany.testKind || activeCompany.type}
+                    compact
+                  />
+                )}
               </span>
               {activeCompany && (
                 <span className="hidden sm:block text-[11px] text-slate-500 truncate leading-tight mt-0.5">
@@ -141,9 +151,18 @@ export function Header() {
                       }`}
                     >
                       <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-900 truncate">
-                          {getCompanyDisplayName(company)}
-                        </p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="text-sm font-medium text-slate-900 truncate">
+                            {getCompanyDisplayName(company)}
+                          </p>
+                          {company.isTestData && (
+                            <TestDataBadge
+                              isTestData
+                              testKind={company.testKind || company.type}
+                              compact
+                            />
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5 font-mono tabular-nums truncate">
                           {company.type} · {getCompanyDocument(company)}
                         </p>

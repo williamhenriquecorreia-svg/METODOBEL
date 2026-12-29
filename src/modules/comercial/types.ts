@@ -32,6 +32,9 @@ export interface CrmLead {
   linkedProposalId?: string;
   convertedClientId?: string;
   convertedEventId?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
 }
@@ -93,6 +96,9 @@ export interface CommercialProposal {
   portalToken?: string;
   generatedChargeId?: string;
   generatedContractId?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
 }

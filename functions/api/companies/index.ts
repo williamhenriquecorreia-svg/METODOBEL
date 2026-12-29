@@ -8,6 +8,7 @@ import {
 import { generateSecureToken, requireAuth } from '../_lib/crypto';
 import {
   errorJsonResponse,
+  isAdminRole,
   isTeamMemberRole,
   jsonResponse,
   optionsResponse,
@@ -24,6 +25,7 @@ export const onRequestOptions: PagesFunction<Env> = async ({ request, env }) =>
  * GET /api/companies
  * Lists all active/non-deleted companies belonging strictly to `auth.claims.tenant_id`.
  * Never returns soft-deleted companies.
+ * Only `founder` and real `master_admin` (`is_test = 0`) can see marked PF/PJ test operations (`is_test_data = 1`).
  */
 export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, env }) => {
   const dbCheck = requireDatabase(env, request);
@@ -43,18 +45,39 @@ export const onRequestGet: PagesFunction<Env> = safeHandler(async ({ request, en
     console.warn('[BuffeTech Retention Purge Warning]', err instanceof Error ? err.message : err);
   }
 
+  const actor = await loadActorAuthRow(dbCheck.db, auth.claims.sub);
+  const canViewTestData =
+    Boolean(actor) &&
+    isAdminRole(actor!.role, actor!.email) &&
+    Number(actor!.is_test ?? 0) === 0;
+
   const authoritativeTenantId = auth.claims.tenant_id!;
-  const rowsRes = await dbCheck.db
-    .prepare(
-      `SELECT id, tenant_id, owner_id, type, legal_name, trade_name, document, tax_regime,
-              whatsapp, city_state, pix_key, active, deleted_at, deleted_by, purge_after, purged_at,
-              created_at, updated_at
-       FROM companies
-       WHERE tenant_id = ? AND deleted_at IS NULL
-       ORDER BY created_at DESC`
-    )
-    .bind(authoritativeTenantId)
-    .all<CompanyDbRow>();
+  const rowsRes = canViewTestData
+    ? await dbCheck.db
+        .prepare(
+          `SELECT id, tenant_id, owner_id, type, legal_name, trade_name, document, tax_regime,
+                  whatsapp, city_state, pix_key, active, deleted_at, deleted_by, purge_after, purged_at,
+                  COALESCE(is_test_data, 0) AS is_test_data, test_batch_id, created_at, updated_at
+           FROM companies
+           WHERE (tenant_id = ? OR COALESCE(is_test_data, 0) = 1)
+             AND deleted_at IS NULL
+           ORDER BY COALESCE(is_test_data, 0) ASC, created_at DESC`
+        )
+        .bind(authoritativeTenantId)
+        .all<CompanyDbRow>()
+    : await dbCheck.db
+        .prepare(
+          `SELECT id, tenant_id, owner_id, type, legal_name, trade_name, document, tax_regime,
+                  whatsapp, city_state, pix_key, active, deleted_at, deleted_by, purge_after, purged_at,
+                  COALESCE(is_test_data, 0) AS is_test_data, test_batch_id, created_at, updated_at
+           FROM companies
+           WHERE tenant_id = ?
+             AND COALESCE(is_test_data, 0) = 0
+             AND deleted_at IS NULL
+           ORDER BY created_at DESC`
+        )
+        .bind(authoritativeTenantId)
+        .all<CompanyDbRow>();
 
   return jsonResponse(
     {
@@ -158,15 +181,6 @@ export const onRequestPost: PagesFunction<Env> = safeHandler(async ({ request, e
     return errorJsonResponse(
       type === 'PF' ? 'CPF inválido.' : 'CNPJ inválido.',
       'INVALID_DOCUMENT',
-      400,
-      request,
-      env
-    );
-  }
-  if (whatsapp.length < 8 || cityState.length < 2) {
-    return errorJsonResponse(
-      'Informe WhatsApp e cidade/UF da operação.',
-      'INVALID_CONTACT_INFO',
       400,
       request,
       env

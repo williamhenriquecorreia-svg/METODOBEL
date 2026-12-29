@@ -56,6 +56,8 @@ export interface LegalContract {
   templateTitle: string;
   clientId: string;
   clientName: string;
+  clientPersonType?: 'PF' | 'PJ';
+  clientLegalName?: string;
   clientDocument: string;
   clientEmail: string;
   clientWhatsapp: string;
@@ -71,6 +73,9 @@ export interface LegalContract {
   status: ContractStatus;
   signatureToken: string;
   providerDocumentId?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
   sentAt?: string;

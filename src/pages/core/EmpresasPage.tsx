@@ -16,13 +16,20 @@ import {
 import { CompanyFormFields } from '../../components/common/CompanyFormFields';
 import { EmptyState } from '../../components/common/EmptyState';
 import { Modal } from '../../components/common/Modal';
+import {
+  DataOriginFilterBar,
+  matchesDataOrigin,
+  TestDataBadge,
+} from '../../components/common/TestDataControls';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../contexts/WorkspaceContext';
+import { canManageTestData } from '../../services/testDataService';
 import {
   canUserDeleteCompany,
   type Company,
   type CompanyDeletionPreview,
   type CompanyType,
+  type DataOriginFilter,
 } from '../../types';
 import {
   getCompanyDisplayName,
@@ -63,6 +70,7 @@ export function EmpresasPage() {
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'ALL' | CompanyType>('ALL');
+  const [originFilter, setOriginFilter] = useState<DataOriginFilter>('REAL');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingCompany, setEditingCompany] = useState<Company | null>(null);
   const [form, setForm] = useState<CompanyFormInput>(EMPTY_FORM);
@@ -81,9 +89,22 @@ export function EmpresasPage() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const canSeeOriginFilter = canManageTestData(user);
+  const originCounts = useMemo(
+    () => ({
+      real: companies.filter((c) => !c.isTestData).length,
+      testPf: companies.filter((c) => c.isTestData && (c.testKind || c.type) === 'PF').length,
+      testPj: companies.filter((c) => c.isTestData && (c.testKind || c.type) === 'PJ').length,
+      all: companies.length,
+    }),
+    [companies]
+  );
+
   const filteredCompanies = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     return companies.filter((company) => {
+      if (canSeeOriginFilter && !matchesDataOrigin(company, originFilter)) return false;
+      if (!canSeeOriginFilter && company.isTestData) return false;
       if (typeFilter !== 'ALL' && company.type !== typeFilter) return false;
       if (!query) return true;
       const searchable = [
@@ -98,7 +119,7 @@ export function EmpresasPage() {
         .toLowerCase();
       return searchable.includes(query);
     });
-  }, [companies, searchQuery, typeFilter]);
+  }, [companies, searchQuery, typeFilter, originFilter, canSeeOriginFilter]);
 
   const openCreateModal = () => {
     setEditingCompany(null);
@@ -145,7 +166,7 @@ export function EmpresasPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    const validationErrors = validateCompanyForm(form);
+    const validationErrors = validateCompanyForm(form, { skipExtendedFields: true });
     setErrors(validationErrors);
     if (Object.keys(validationErrors).length > 0) return;
 
@@ -309,39 +330,50 @@ export function EmpresasPage() {
           />
         </div>
 
-        <div
-          className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start sm:self-auto"
-          role="tablist"
-          aria-label="Filtrar por tipo de operação"
-        >
-          {(
-            [
-              { id: 'ALL', label: `Todas (${companies.length})` },
-              {
-                id: 'PJ',
-                label: `CNPJ (${companies.filter((c) => c.type === 'PJ').length})`,
-              },
-              {
-                id: 'PF',
-                label: `CPF (${companies.filter((c) => c.type === 'PF').length})`,
-              },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={typeFilter === tab.id}
-              onClick={() => setTypeFilter(tab.id)}
-              className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
-                typeFilter === tab.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          {canSeeOriginFilter && (
+            <DataOriginFilterBar
+              value={originFilter}
+              onChange={setOriginFilter}
+              counts={originCounts}
+              ariaLabel="Filtrar operações por origem (Reais ou Teste PF/PJ)"
+            />
+          )}
+
+          <div
+            className="inline-flex items-center gap-1 p-1 bg-slate-200/70 rounded-xl self-start sm:self-auto"
+            role="tablist"
+            aria-label="Filtrar por tipo de operação"
+          >
+            {(
+              [
+                { id: 'ALL', label: `Todas (${companies.length})` },
+                {
+                  id: 'PJ',
+                  label: `CNPJ (${companies.filter((c) => c.type === 'PJ').length})`,
+                },
+                {
+                  id: 'PF',
+                  label: `CPF (${companies.filter((c) => c.type === 'PF').length})`,
+                },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={typeFilter === tab.id}
+                onClick={() => setTypeFilter(tab.id)}
+                className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap ${
+                  typeFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -393,9 +425,18 @@ export function EmpresasPage() {
                         )}
                       </div>
                       <div className="min-w-0">
-                        <h2 className="text-base font-semibold text-slate-900 truncate">
-                          {displayName}
-                        </h2>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <h2 className="text-base font-semibold text-slate-900 truncate">
+                            {displayName}
+                          </h2>
+                          {company.isTestData && (
+                            <TestDataBadge
+                              isTestData
+                              testKind={company.testKind || company.type}
+                              compact
+                            />
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500 mt-0.5 truncate">
                           {company.type === 'PJ' ? company.legalName : company.fullName}
                         </p>
@@ -563,6 +604,7 @@ export function EmpresasPage() {
             errors={errors}
             onChange={handleFieldChange}
             idPrefix="modal-company"
+            hideExtendedFields
           />
 
           {formError && (

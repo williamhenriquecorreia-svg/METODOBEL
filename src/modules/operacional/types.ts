@@ -19,6 +19,9 @@ export interface IngredientItem {
   unit: IngredientUnit;
   unitPrice: number;
   supplier?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   updatedAt: string;
 }
 
@@ -34,6 +37,9 @@ export interface RecipeMenu {
   description: string;
   targetMarginPercent: number;
   items: RecipeIngredientLine[];
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   updatedAt: string;
 }
 

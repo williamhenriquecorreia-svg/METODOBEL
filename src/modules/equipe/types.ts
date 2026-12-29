@@ -21,6 +21,9 @@ export interface FreelancerProfile {
   pixKey: string;
   rating: number;
   notes?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
 }
 

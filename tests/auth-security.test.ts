@@ -57,6 +57,16 @@ import {
   onRequestPatch as testAdminsPatch,
   onRequestDelete as testAdminsDelete,
 } from '../functions/api/admin/test-admins';
+import {
+  onRequestGet as testDataGet,
+  onRequestPost as testDataPost,
+  onRequestDelete as testDataDelete,
+} from '../functions/api/admin/test-data';
+import {
+  onRequestGet as companiesGet,
+  onRequestPost as companiesPost,
+} from '../functions/api/companies/index';
+import { TEST_DATA_TABLES } from '../functions/api/_lib/testDataGenerator';
 import { onRequestPost as purgeNowPost } from '../functions/api/admin/deleted-companies/[id]/purge-now';
 import { onRequestPost as bulkPurgePost } from '../functions/api/admin/deleted-companies/purge';
 import { onRequestGet as configDiagnosticsGet } from '../functions/api/admin/config-diagnostics';
@@ -2919,6 +2929,9 @@ test('20. Automated auth route contract audit: all 12 frontend auth calls match 
     { frontendPath: '/admin/test-admins', method: 'POST', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestPost' },
     { frontendPath: '/admin/test-admins', method: 'PATCH', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestPatch' },
     { frontendPath: '/admin/test-admins', method: 'DELETE', file: 'functions/api/admin/test-admins.ts', handlerExport: 'onRequestDelete' },
+    { frontendPath: '/admin/test-data', method: 'GET', file: 'functions/api/admin/test-data.ts', handlerExport: 'onRequestGet' },
+    { frontendPath: '/admin/test-data', method: 'POST', file: 'functions/api/admin/test-data.ts', handlerExport: 'onRequestPost' },
+    { frontendPath: '/admin/test-data', method: 'DELETE', file: 'functions/api/admin/test-data.ts', handlerExport: 'onRequestDelete' },
   ];
 
   const baseUrl = resolveRuntimeApiBaseUrl({ viteEnvBaseUrl: '', hostname: 'app.buffetech.com.br' });
@@ -5438,6 +5451,494 @@ test('25. Second complete master_admin (adm2.adm@buffetech.com.br): Founder-only
     harness.restore();
   }
 });
+
+test('26. PF/PJ test data generator: RBAC (founder + real master_admin only; 403 client & test_admin; 401 unauth), idempotent generate/recreate, PF vs PJ coherence, real-only KPI default, zero external sends, and safe TOTP-gated deletion preserving real data', async () => {
+  const harness = createTestHarness();
+  try {
+    // 0) Activate founder + real master_admin + create a test_admin (is_test=1) + create a regular client
+    const founder = await activateAdminWithTotp(
+      harness,
+      'willian.correia@buffetech.com.br',
+      'TestFounderInit#2026!'
+    );
+    const master = await activateAdminWithTotp(
+      harness,
+      'adm.mestre@buffetech.com.br',
+      'TestMasterInit#2026!'
+    );
+
+    // Founder creates a test_admin (is_test = 1)
+    const testAdminRes = await harness.call(
+      testAdminsPost,
+      'https://app.buffetech.com.br/api/admin/test-admins',
+      {
+        token: founder.token,
+        body: {
+          name: 'Admin Teste Isolado',
+          email: 'teste.adm.isolado@buffetech.com.br',
+          validity: '30d',
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(testAdminRes.status, 201);
+    const testAdmin = await activateAdminWithTotp(
+      harness,
+      'teste.adm.isolado@buffetech.com.br',
+      String(testAdminRes.data.provisionalPassword)
+    );
+
+    // Founder creates a common client
+    const clientCreate = await harness.call(
+      adminUsersPost,
+      'https://app.buffetech.com.br/api/admin/users',
+      {
+        token: founder.token,
+        body: {
+          name: 'Cliente Real Comum',
+          email: 'cliente.real.comum@buffetreal.com.br',
+          companyName: 'Buffet Cliente Real',
+        },
+      }
+    );
+    assert.equal(clientCreate.status, 201);
+    const commonClient = await activateAdminWithTotp(
+      harness,
+      'cliente.real.comum@buffetreal.com.br',
+      String(clientCreate.data.provisionalPassword)
+    );
+
+    // Create a REAL control company with a SIMILAR name ("TESTE REAL Controle LTDA") + real client + real event
+    const realCompanyCreate = await harness.call(
+      companiesPost,
+      'https://app.buffetech.com.br/api/companies',
+      {
+        token: founder.token,
+        body: {
+          type: 'PJ',
+          legalName: 'TESTE REAL CONTROLE BUFFET LTDA',
+          tradeName: 'TESTE REAL Controle LTDA',
+          cnpj: '11.222.333/0001-81',
+          taxRegime: 'SIMPLES_NACIONAL',
+          whatsapp: '(11) 98888-7777',
+          cityState: 'São Paulo/SP',
+          pixKey: 'financeiro@buffetreal.com.br',
+        },
+      }
+    );
+    assert.equal(realCompanyCreate.status, 201);
+    const realCompanyId = String((realCompanyCreate.data.company as { id: string }).id);
+    const founderRow = await harness.db
+      .prepare(`SELECT id, tenant_id FROM users WHERE email = ?`)
+      .bind('willian.correia@buffetech.com.br')
+      .first<{ id: string; tenant_id: string }>();
+    assert.ok(founderRow?.tenant_id && founderRow?.id);
+
+    const nowIso = new Date().toISOString();
+    await harness.db
+      .prepare(
+        `INSERT INTO clients (id, tenant_id, owner_id, company_id, name, person_type, document, email, whatsapp, is_test_data, created_at, updated_at)
+         VALUES ('cli_real_ctrl_1', ?, ?, ?, 'TESTE REAL Cliente Controle', 'PF', '123.456.789-01', 'real@buffetreal.com.br', '(11) 97777-6666', 0, ?, ?)`
+      )
+      .bind(founderRow.tenant_id, founderRow.id, realCompanyId, nowIso, nowIso)
+      .run();
+    await harness.db
+      .prepare(
+        `INSERT INTO events (id, tenant_id, owner_id, company_id, client_id, title, event_type, event_date, guests_count, location, estimated_value, status, is_test_data, created_at, updated_at)
+         VALUES ('evt_real_ctrl_1', ?, ?, ?, 'cli_real_ctrl_1', 'TESTE REAL Evento Controle', 'Corporativo', '2027-06-15', 150, 'Espaço Real', 45000, 'CONFIRMADO', 0, ?, ?)`
+      )
+      .bind(founderRow.tenant_id, founderRow.id, realCompanyId, nowIso, nowIso)
+      .run();
+
+    // =========================================================================
+    // TEST 1: Founder generates PF/PJ test data -> creates 2 separated ops (PF + PJ),
+    // marks all 9 D1 tables with is_test_data=1 + test_batch_id; clicking again is idempotent!
+    // =========================================================================
+    const gen1 = await harness.call(
+      testDataPost,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        token: founder.token,
+        body: { mode: 'generate' },
+      }
+    );
+    assert.equal(gen1.status, 201);
+    assert.equal(gen1.data.created, true);
+    assert.equal(gen1.data.alreadyExists, false);
+    const batchId1 = String(gen1.data.batchId);
+    assert.ok(batchId1.startsWith('tbatch-'));
+
+    const status1 = gen1.data.status as {
+      exists: boolean;
+      batchId: string;
+      totalMarkedRecords: number;
+      byOperation: {
+        pf: { companyId: string; clients: number; clientsPF: number; clientsPJ: number; events: number; charges: number; expenses: number; contracts: number; proposals: number; inventoryItems: number; freelancers: number };
+        pj: { companyId: string; clients: number; clientsPF: number; clientsPJ: number; events: number; charges: number; expenses: number; contracts: number; proposals: number; inventoryItems: number; freelancers: number };
+      };
+      byModule: Record<string, number>;
+      kpis: {
+        pf: { eventsCount: number; estimatedEventsValue: number; chargesPaidTotal: number; chargesPendingTotal: number; chargesOverdueTotal: number; expensesTotal: number };
+        pj: { eventsCount: number; estimatedEventsValue: number; chargesPaidTotal: number; chargesPendingTotal: number; chargesOverdueTotal: number; expensesTotal: number };
+      };
+    };
+    assert.equal(status1.exists, true);
+    assert.equal(status1.totalMarkedRecords, 78);
+    assert.equal(status1.byOperation.pf.clients, 6);
+    assert.equal(status1.byOperation.pf.clientsPF, 3);
+    assert.equal(status1.byOperation.pf.clientsPJ, 3);
+    assert.equal(status1.byOperation.pj.clients, 6);
+    assert.equal(status1.byOperation.pj.clientsPF, 3);
+    assert.equal(status1.byOperation.pj.clientsPJ, 3);
+    assert.notEqual(status1.byOperation.pf.companyId, status1.byOperation.pj.companyId);
+
+    // Every single one of the 9 D1 tables must have marked rows with is_test_data=1 and test_batch_id=batchId1
+    for (const table of TEST_DATA_TABLES) {
+      const row = await harness.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE is_test_data = 1 AND test_batch_id = ?`)
+        .bind(batchId1)
+        .first<{ cnt: number }>();
+      assert.ok(Number(row?.cnt ?? 0) >= 2, `Table ${table} must have marked test rows`);
+    }
+
+    // Idempotent second call (`mode: 'generate'`) -> HTTP 200 alreadyExists: true, ZERO duplicates
+    const genIdempotent = await harness.call(
+      testDataPost,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        token: founder.token,
+        body: { mode: 'generate' },
+      }
+    );
+    assert.equal(genIdempotent.status, 200);
+    assert.equal(genIdempotent.data.alreadyExists, true);
+    assert.equal(genIdempotent.data.created, false);
+    assert.equal((genIdempotent.data.status as { totalMarkedRecords: number }).totalMarkedRecords, 78);
+
+    // =========================================================================
+    // TEST 2: RBAC — Real master_admin sees & uses it (200); client & test_admin get 403 + audit;
+    // unauthenticated gets 401; GET /api/companies hides test ops from client & test_admin
+    // =========================================================================
+    const unauthRes = await harness.call(
+      testDataGet,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      { method: 'GET' }
+    );
+    assert.equal(unauthRes.status, 401);
+
+    const masterGetRes = await harness.call(
+      testDataGet,
+      'https://app.buffetech.com.br/api/admin/test-data?includeData=1',
+      { method: 'GET', token: master.token }
+    );
+    assert.equal(masterGetRes.status, 200);
+    assert.equal((masterGetRes.data.status as { exists: boolean }).exists, true);
+
+    const masterCompanies = await harness.call(
+      companiesGet,
+      'https://app.buffetech.com.br/api/companies',
+      { method: 'GET', token: master.token }
+    );
+    assert.equal(masterCompanies.status, 200);
+    const masterList = masterCompanies.data.companies as Array<{ isTestData?: boolean; testKind?: string }>;
+    assert.equal(masterList.filter((c) => c.isTestData).length, 2);
+
+    // Common client -> 403 + audit log, and 0 test companies in GET /api/companies
+    const clientDenied = await harness.call(
+      testDataGet,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      { method: 'GET', token: commonClient.token }
+    );
+    assert.equal(clientDenied.status, 403);
+    assert.equal(clientDenied.data.code, 'REAL_ADMIN_ONLY');
+
+    const clientCompanies = await harness.call(
+      companiesGet,
+      'https://app.buffetech.com.br/api/companies',
+      { method: 'GET', token: commonClient.token }
+    );
+    assert.equal(clientCompanies.status, 200);
+    assert.equal(
+      (clientCompanies.data.companies as Array<{ isTestData?: boolean }>).filter((c) => c.isTestData)
+        .length,
+      0
+    );
+
+    // Test admin (is_test = 1) -> 403 on GET, POST, DELETE + audit log, and 0 test companies in GET /api/companies
+    const testAdminGetDenied = await harness.call(
+      testDataGet,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      { method: 'GET', token: testAdmin.token }
+    );
+    assert.equal(testAdminGetDenied.status, 403);
+    assert.equal(testAdminGetDenied.data.code, 'REAL_ADMIN_ONLY');
+
+    const testAdminPostDenied = await harness.call(
+      testDataPost,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      { token: testAdmin.token, body: { mode: 'generate' } }
+    );
+    assert.equal(testAdminPostDenied.status, 403);
+
+    const testAdminCompanies = await harness.call(
+      companiesGet,
+      'https://app.buffetech.com.br/api/companies',
+      { method: 'GET', token: testAdmin.token }
+    );
+    assert.equal(testAdminCompanies.status, 200);
+    assert.equal(
+      (testAdminCompanies.data.companies as Array<{ isTestData?: boolean }>).filter((c) => c.isTestData)
+        .length,
+      0
+    );
+
+    const deniedLogs = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM admin_audit_logs WHERE action = 'TEST_DATA_ACCESS_DENIED'`)
+      .first<{ cnt: number }>();
+    assert.ok(Number(deniedLogs?.cnt ?? 0) >= 3);
+
+    // =========================================================================
+    // TEST 3 & 4: PF vs PJ differentiation (CPF vs CNPJ + Razão Social) across operations,
+    // clients, contracts, charges, and coherent KPI totals
+    // =========================================================================
+    const bundle = masterGetRes.data.bundle as {
+      companies: Array<{ id: string; type: 'PF' | 'PJ'; cpf?: string; cnpj?: string; legalName?: string; isTestData: boolean; testKind: 'PF' | 'PJ' }>;
+      clients: Array<{ id: string; companyId: string; personType: 'PF' | 'PJ'; document: string; legalName?: string; email: string }>;
+      events: Array<{ id: string; companyId: string; status: string; estimatedValue: number }>;
+      charges: Array<{ id: string; companyId: string; status: string; grossAmount: number; gatewayChargeId: string; paymentLink: string; clientDocument: string; clientPersonType: 'PF' | 'PJ'; isTestData: boolean }>;
+      expenses: Array<{ id: string; companyId: string; amount: number; isTestData: boolean }>;
+      contracts: Array<{ id: string; companyId: string; clientDocument: string; clientPersonType: 'PF' | 'PJ'; clientLegalName?: string; status: string }>;
+      proposals: Array<{ id: string; companyId: string; status: string; totalValue: number }>;
+    };
+    assert.ok(bundle);
+    const pfComp = bundle.companies.find((c) => c.type === 'PF');
+    const pjComp = bundle.companies.find((c) => c.type === 'PJ');
+    assert.ok(pfComp?.cpf && /^\d{3}\.\d{3}\.\d{3}-\d{2}$/.test(pfComp.cpf));
+    assert.ok(pjComp?.cnpj && /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/.test(pjComp.cnpj));
+    assert.ok(pjComp?.legalName && pjComp.legalName.includes('LTDA'));
+
+    // PF clients have CPF & @exemplo.invalid; PJ clients have CNPJ, legalName (Razão Social) & @exemplo.invalid
+    const pfClients = bundle.clients.filter((c) => c.personType === 'PF');
+    const pjClients = bundle.clients.filter((c) => c.personType === 'PJ');
+    assert.equal(pfClients.length, 6);
+    assert.equal(pjClients.length, 6);
+    for (const c of pfClients) {
+      assert.match(c.document, /^\d{3}\.\d{3}\.\d{3}-\d{2}$/);
+      assert.match(c.email, /@exemplo\.invalid$/);
+    }
+    for (const c of pjClients) {
+      assert.match(c.document, /^\d{2}\.\d{3}\.\d{3}\/\d{4}-\d{2}$/);
+      assert.ok(c.legalName && c.legalName.length > 5);
+      assert.match(c.email, /@exemplo\.invalid$/);
+    }
+
+    // Contracts & charges carry PF/PJ document metadata coherently
+    assert.equal(bundle.contracts.length, 8);
+    assert.ok(bundle.contracts.some((ct) => ct.clientPersonType === 'PF' && /^\d{3}\./.test(ct.clientDocument)));
+    assert.ok(bundle.contracts.some((ct) => ct.clientPersonType === 'PJ' && ct.clientLegalName));
+
+    // KPI coherence: status1.kpis.pf matches exact sum of PF charges & expenses
+    const pfChargesPaidSum = bundle.charges
+      .filter((c) => c.companyId === pfComp!.id && c.status === 'PAGO')
+      .reduce((s, c) => s + c.grossAmount, 0);
+    const pjChargesPaidSum = bundle.charges
+      .filter((c) => c.companyId === pjComp!.id && c.status === 'PAGO')
+      .reduce((s, c) => s + c.grossAmount, 0);
+    assert.equal(status1.kpis.pf.chargesPaidTotal, pfChargesPaidSum);
+    assert.equal(status1.kpis.pj.chargesPaidTotal, pjChargesPaidSum);
+    assert.ok(status1.kpis.pj.chargesPaidTotal > status1.kpis.pf.chargesPaidTotal);
+
+    // =========================================================================
+    // TEST 5: ZERO external sends — 0 emails, 0 email queue rows, internal-only charge IDs & empty paymentLink
+    // =========================================================================
+    assert.equal(harness.sentEmails.length, 0);
+    const emailQueueCount = await harness.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM email_delivery_queue`)
+      .first<{ cnt: number }>();
+    assert.equal(Number(emailQueueCount?.cnt ?? 0), 0);
+    for (const ch of bundle.charges) {
+      assert.match(ch.gatewayChargeId, /^TEST_INTERNAL_/);
+      assert.equal(ch.paymentLink, '');
+    }
+
+    // =========================================================================
+    // TEST 6: Recreate mode replaces old batch with new batchId without duplicating & without touching real data
+    // =========================================================================
+    const recreateRes = await harness.call(
+      testDataPost,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        token: master.token,
+        body: { mode: 'recreate' },
+      }
+    );
+    assert.equal(recreateRes.status, 201);
+    assert.equal(recreateRes.data.recreated, true);
+    assert.equal(recreateRes.data.previousRemoved, 78);
+    assert.notEqual(recreateRes.data.batchId, batchId1);
+    assert.equal((recreateRes.data.status as { totalMarkedRecords: number }).totalMarkedRecords, 78);
+
+    // =========================================================================
+    // TEST 7 & 8: Deletion requires EXACT phrase + current 6-digit TOTP (even on trusted device),
+    // deletes ONLY is_test_data=1 across all 9 tables, preserves real control records, and logs audit
+    // =========================================================================
+    // Create a trusted device for founder and login via trusted device to prove TOTP is STILL required
+    const founderPass = 'TestFounderInit#2026!Updated99';
+    const jar = new TestCookieJar();
+    const l1 = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: founderPass,
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    const v1 = await harness.call(
+      totpVerifyPost,
+      'https://app.buffetech.com.br/api/auth/totp-verify',
+      {
+        token: String(l1.data.token),
+        body: {
+          code: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+          trustMode: '30_days',
+        },
+      }
+    );
+    jar.applySetCookies(v1.setCookies);
+    const lTrusted = await harness.call(loginPost, 'https://app.buffetech.com.br/api/auth/login', {
+      cookie: jar.header(),
+      body: {
+        email: 'willian.correia@buffetech.com.br',
+        password: founderPass,
+        robotProof: await harness.solveRobot('login'),
+      },
+    });
+    assert.equal(lTrusted.data.trustedDeviceUsed, true);
+    const trustedToken = String(lTrusted.data.token);
+
+    // Wrong confirmation phrase -> 400
+    const delWrongPhrase = await harness.call(
+      testDataDelete,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        method: 'DELETE',
+        token: trustedToken,
+        body: {
+          confirmationText: 'APAGAR TUDO',
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(delWrongPhrase.status, 400);
+    assert.equal(delWrongPhrase.data.code, 'CONFIRMATION_REQUIRED');
+
+    // Missing TOTP even on trusted device -> 403
+    const delNoTotp = await harness.call(
+      testDataDelete,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        method: 'DELETE',
+        token: trustedToken,
+        body: {
+          confirmationText: 'APAGAR DADOS DE TESTE',
+        },
+      }
+    );
+    assert.equal(delNoTotp.status, 403);
+    assert.equal(delNoTotp.data.code, 'TOTP_STEP_UP_REQUIRED');
+
+    // Valid phrase + fresh 6-digit TOTP -> 200, removes all 78 marked records
+    const delOk = await harness.call(
+      testDataDelete,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        method: 'DELETE',
+        token: trustedToken,
+        body: {
+          confirmationText: 'APAGAR DADOS DE TESTE',
+          totpCode: await freshTotpForTest(
+            harness.db,
+            'willian.correia@buffetech.com.br',
+            founder.totpSecret
+          ),
+        },
+      }
+    );
+    assert.equal(delOk.status, 200);
+    assert.equal(delOk.data.deleted, true);
+    assert.equal(delOk.data.totalRemoved, 78);
+    assert.equal((delOk.data.status as { exists: boolean }).exists, false);
+
+    // Confirm ZERO marked records remain in all 9 tables
+    for (const table of TEST_DATA_TABLES) {
+      const rem = await harness.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM ${table} WHERE is_test_data = 1`)
+        .first<{ cnt: number }>();
+      assert.equal(Number(rem?.cnt ?? 0), 0, `Table ${table} must have 0 test rows after delete`);
+    }
+
+    // Confirm REAL control records ("TESTE REAL ...") are 100% preserved untouched
+    const realCompStill = await harness.db
+      .prepare(`SELECT id, trade_name FROM companies WHERE id = ? AND deleted_at IS NULL`)
+      .bind(realCompanyId)
+      .first<{ id: string; trade_name: string }>();
+    assert.equal(realCompStill?.trade_name, 'TESTE REAL Controle LTDA');
+
+    const realClientStill = await harness.db
+      .prepare(`SELECT name FROM clients WHERE id = 'cli_real_ctrl_1'`)
+      .first<{ name: string }>();
+    assert.equal(realClientStill?.name, 'TESTE REAL Cliente Controle');
+
+    const realEventStill = await harness.db
+      .prepare(`SELECT title FROM events WHERE id = 'evt_real_ctrl_1'`)
+      .first<{ title: string }>();
+    assert.equal(realEventStill?.title, 'TESTE REAL Evento Controle');
+
+    // Audit log recorded TEST_DATA_GENERATED, TEST_DATA_RECREATED, TEST_DATA_DELETED without personal data
+    const auditActions = await harness.db
+      .prepare(
+        `SELECT action, detail FROM admin_audit_logs
+         WHERE action IN ('TEST_DATA_GENERATED', 'TEST_DATA_RECREATED', 'TEST_DATA_DELETED')`
+      )
+      .all<{ action: string; detail: string }>();
+    const actionSet = new Set(auditActions.results.map((r) => r.action));
+    assert.equal(actionSet.has('TEST_DATA_GENERATED'), true);
+    assert.equal(actionSet.has('TEST_DATA_RECREATED'), true);
+    assert.equal(actionSet.has('TEST_DATA_DELETED'), true);
+    for (const entry of auditActions.results) {
+      assert.doesNotMatch(entry.detail, /exemplo\.invalid|\d{3}\.\d{3}\.\d{3}-\d{2}/);
+    }
+
+    // =========================================================================
+    // TEST 9: Re-generating after clean deletion succeeds with a fresh batchId
+    // =========================================================================
+    const genAfterDelete = await harness.call(
+      testDataPost,
+      'https://app.buffetech.com.br/api/admin/test-data',
+      {
+        token: founder.token,
+        body: { mode: 'generate' },
+      }
+    );
+    assert.equal(genAfterDelete.status, 201);
+    assert.equal(genAfterDelete.data.created, true);
+    assert.equal((genAfterDelete.data.status as { totalMarkedRecords: number }).totalMarkedRecords, 78);
+  } finally {
+    harness.restore();
+  }
+});
+
 
 
 

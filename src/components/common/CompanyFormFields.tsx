@@ -7,6 +7,7 @@ interface CompanyFormFieldsProps {
   errors: ValidationErrors;
   onChange: <K extends keyof CompanyFormInput>(field: K, value: CompanyFormInput[K]) => void;
   idPrefix?: string;
+  hideExtendedFields?: boolean;
 }
 
 const inputBaseClass =
@@ -17,6 +18,7 @@ export function CompanyFormFields({
   errors,
   onChange,
   idPrefix = 'company',
+  hideExtendedFields = false,
 }: CompanyFormFieldsProps) {
   const fieldBorder = (name: string) =>
     errors[name] ? 'border-red-400 focus:border-red-500 focus:ring-red-500/20' : 'border-slate-300';
@@ -78,7 +80,7 @@ export function CompanyFormFields({
               htmlFor={`${idPrefix}-commercialName`}
               className="block text-sm font-medium text-slate-700 mb-1.5"
             >
-              Nome Comercial do Buffet
+              {hideExtendedFields ? 'Nome Social / Apelido' : 'Nome Comercial do Buffet'}
             </label>
             <input
               id={`${idPrefix}-commercialName`}
@@ -143,7 +145,7 @@ export function CompanyFormFields({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className={hideExtendedFields ? undefined : 'grid grid-cols-1 sm:grid-cols-2 gap-4'}>
             <div>
               <label
                 htmlFor={`${idPrefix}-cnpj`}
@@ -168,102 +170,108 @@ export function CompanyFormFields({
               )}
             </div>
 
-            <div>
-              <label
-                htmlFor={`${idPrefix}-taxRegime`}
-                className="block text-sm font-medium text-slate-700 mb-1.5"
-              >
-                Regime Tributário
-              </label>
-              <select
-                id={`${idPrefix}-taxRegime`}
-                value={values.taxRegime}
-                onChange={(e) => onChange('taxRegime', e.target.value as TaxRegime)}
-                className={`${inputBaseClass} ${fieldBorder('taxRegime')}`}
-              >
-                <option value="MEI">MEI — Microempreendedor Individual</option>
-                <option value="SIMPLES_NACIONAL">Simples Nacional</option>
-                <option value="LUCRO_PRESUMIDO">Lucro Presumido</option>
-              </select>
-              {errors.taxRegime && (
-                <p className="text-xs text-red-600 mt-1" role="alert">
-                  {errors.taxRegime}
-                </p>
-              )}
-            </div>
+            {!hideExtendedFields && (
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-taxRegime`}
+                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                >
+                  Regime Tributário
+                </label>
+                <select
+                  id={`${idPrefix}-taxRegime`}
+                  value={values.taxRegime}
+                  onChange={(e) => onChange('taxRegime', e.target.value as TaxRegime)}
+                  className={`${inputBaseClass} ${fieldBorder('taxRegime')}`}
+                >
+                  <option value="MEI">MEI — Microempreendedor Individual</option>
+                  <option value="SIMPLES_NACIONAL">Simples Nacional</option>
+                  <option value="LUCRO_PRESUMIDO">Lucro Presumido</option>
+                </select>
+                {errors.taxRegime && (
+                  <p className="text-xs text-red-600 mt-1" role="alert">
+                    {errors.taxRegime}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
         </>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label
-            htmlFor={`${idPrefix}-whatsapp`}
-            className="block text-sm font-medium text-slate-700 mb-1.5"
-          >
-            {values.type === 'PJ' ? 'WhatsApp Comercial' : 'WhatsApp'}
-          </label>
-          <input
-            id={`${idPrefix}-whatsapp`}
-            type="tel"
-            inputMode="tel"
-            value={values.whatsapp}
-            onChange={(e) => onChange('whatsapp', maskPhoneBR(e.target.value))}
-            placeholder="(11) 99999-9999"
-            maxLength={15}
-            className={`${inputBaseClass} font-mono tabular-nums ${fieldBorder('whatsapp')}`}
-          />
-          {errors.whatsapp && (
-            <p className="text-xs text-red-600 mt-1" role="alert">
-              {errors.whatsapp}
-            </p>
-          )}
-        </div>
+      {!hideExtendedFields && (
+        <>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label
+                htmlFor={`${idPrefix}-whatsapp`}
+                className="block text-sm font-medium text-slate-700 mb-1.5"
+              >
+                {values.type === 'PJ' ? 'WhatsApp Comercial' : 'WhatsApp'}
+              </label>
+              <input
+                id={`${idPrefix}-whatsapp`}
+                type="tel"
+                inputMode="tel"
+                value={values.whatsapp}
+                onChange={(e) => onChange('whatsapp', maskPhoneBR(e.target.value))}
+                placeholder="(11) 99999-9999"
+                maxLength={15}
+                className={`${inputBaseClass} font-mono tabular-nums ${fieldBorder('whatsapp')}`}
+              />
+              {errors.whatsapp && (
+                <p className="text-xs text-red-600 mt-1" role="alert">
+                  {errors.whatsapp}
+                </p>
+              )}
+            </div>
 
-        <div>
-          <label
-            htmlFor={`${idPrefix}-cityState`}
-            className="block text-sm font-medium text-slate-700 mb-1.5"
-          >
-            Cidade / UF
-          </label>
-          <input
-            id={`${idPrefix}-cityState`}
-            type="text"
-            value={values.cityState}
-            onChange={(e) => onChange('cityState', e.target.value)}
-            placeholder="Ex: São Paulo/SP"
-            className={`${inputBaseClass} ${fieldBorder('cityState')}`}
-          />
-          {errors.cityState && (
-            <p className="text-xs text-red-600 mt-1" role="alert">
-              {errors.cityState}
-            </p>
-          )}
-        </div>
-      </div>
+            <div>
+              <label
+                htmlFor={`${idPrefix}-cityState`}
+                className="block text-sm font-medium text-slate-700 mb-1.5"
+              >
+                Cidade / UF
+              </label>
+              <input
+                id={`${idPrefix}-cityState`}
+                type="text"
+                value={values.cityState}
+                onChange={(e) => onChange('cityState', e.target.value)}
+                placeholder="Ex: São Paulo/SP"
+                className={`${inputBaseClass} ${fieldBorder('cityState')}`}
+              />
+              {errors.cityState && (
+                <p className="text-xs text-red-600 mt-1" role="alert">
+                  {errors.cityState}
+                </p>
+              )}
+            </div>
+          </div>
 
-      <div>
-        <label
-          htmlFor={`${idPrefix}-pixKey`}
-          className="block text-sm font-medium text-slate-700 mb-1.5"
-        >
-          Chave Pix Padrão
-        </label>
-        <input
-          id={`${idPrefix}-pixKey`}
-          type="text"
-          value={values.pixKey}
-          onChange={(e) => onChange('pixKey', e.target.value)}
-          placeholder="CPF, CNPJ, e-mail, celular ou chave aleatória"
-          className={`${inputBaseClass} ${fieldBorder('pixKey')}`}
-        />
-        {errors.pixKey && (
-          <p className="text-xs text-red-600 mt-1" role="alert">
-            {errors.pixKey}
-          </p>
-        )}
-      </div>
+          <div>
+            <label
+              htmlFor={`${idPrefix}-pixKey`}
+              className="block text-sm font-medium text-slate-700 mb-1.5"
+            >
+              Chave Pix Padrão
+            </label>
+            <input
+              id={`${idPrefix}-pixKey`}
+              type="text"
+              value={values.pixKey}
+              onChange={(e) => onChange('pixKey', e.target.value)}
+              placeholder="CPF, CNPJ, e-mail, celular ou chave aleatória"
+              className={`${inputBaseClass} ${fieldBorder('pixKey')}`}
+            />
+            {errors.pixKey && (
+              <p className="text-xs text-red-600 mt-1" role="alert">
+                {errors.pixKey}
+              </p>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

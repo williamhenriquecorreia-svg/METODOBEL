@@ -16,6 +16,9 @@ import type {
   TestAdminAccountSummary,
   TestAdminInventorySnapshot,
   TestAdminValidity,
+  TestDataClientBundle,
+  TestDataDeletionResult,
+  TestDataStatusSummary,
   TotpRotationStartPayload,
   TotpSetupPayload,
   TrustedDeviceRecord,
@@ -1066,6 +1069,42 @@ export const apiClient = {
   }> {
     return apiRequest(`/admin/deleted-companies/${encodeURIComponent(companyId)}/purge-now`, {
       method: 'POST',
+      body: payload,
+    });
+  },
+
+  async getAdminTestData(options?: {
+    includeData?: boolean;
+  }): Promise<{ ok: boolean; status: TestDataStatusSummary; bundle?: TestDataClientBundle | null }> {
+    const query = options?.includeData ? '?includeData=1' : '';
+    return apiRequest(`/admin/test-data${query}`, { method: 'GET' });
+  },
+
+  async generateAdminTestData(
+    mode: 'generate' | 'recreate' = 'generate'
+  ): Promise<{
+    ok: boolean;
+    alreadyExists: boolean;
+    created: boolean;
+    recreated: boolean;
+    batchId?: string;
+    previousRemoved?: number;
+    message?: string;
+    status: TestDataStatusSummary;
+    bundle: TestDataClientBundle | null;
+  }> {
+    return apiRequest('/admin/test-data', {
+      method: 'POST',
+      body: { mode },
+    });
+  },
+
+  async deleteAdminTestData(payload: {
+    confirmationText: string;
+    totpCode: string;
+  }): Promise<TestDataDeletionResult> {
+    return apiRequest('/admin/test-data', {
+      method: 'DELETE',
       body: payload,
     });
   },

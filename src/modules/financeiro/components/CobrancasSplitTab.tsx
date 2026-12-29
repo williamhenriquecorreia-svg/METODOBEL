@@ -12,6 +12,7 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-react';
+import { PersonTypeBadge, TestDataBadge } from '../../../components/common/TestDataControls';
 import {
   WhatsAppCopilotModal,
   type CopilotContext,
@@ -482,11 +483,24 @@ export function CobrancasSplitTab({
                   return (
                     <tr key={chg.id} className="hover:bg-slate-50/70 transition-colors">
                       <td className="py-4 px-5">
-                        <p className="font-semibold text-slate-900">{chg.description}</p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {chg.clientName}
-                          {chg.eventTitle ? ` · ${chg.eventTitle}` : ''}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-slate-900">{chg.description}</p>
+                          {chg.isTestData && (
+                            <TestDataBadge isTestData testKind={chg.testKind} compact />
+                          )}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 mt-0.5">
+                          <span>{chg.clientName}</span>
+                          {chg.clientPersonType && (
+                            <PersonTypeBadge personType={chg.clientPersonType} />
+                          )}
+                          {chg.clientDocument && (
+                            <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                              {chg.clientPersonType === 'PJ' ? 'CNPJ:' : 'CPF:'} {chg.clientDocument}
+                            </span>
+                          )}
+                          {chg.eventTitle ? <span>· {chg.eventTitle}</span> : null}
+                        </div>
                       </td>
                       <td className="py-4 px-4 whitespace-nowrap">
                         <p className="font-mono tabular-nums text-xs font-medium text-slate-800">

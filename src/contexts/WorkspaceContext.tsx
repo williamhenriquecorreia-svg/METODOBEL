@@ -21,6 +21,7 @@ import {
 } from '../types';
 import { DEFAULT_SUBSCRIPTION } from '../services/seedData';
 import { storageService } from '../services/storageService';
+import { testDataService } from '../services/testDataService';
 import { isModuleUnlocked } from '../utils/workspaceMetrics';
 import { getCompanyDisplayName } from '../utils/formatters';
 import { useAuth } from './AuthContext';
@@ -76,6 +77,7 @@ interface WorkspaceContextValue {
   needsOnboarding: boolean;
   mentorshipProgressPercent: number;
   navigate: (route: AppRouteId, options?: { force?: boolean }) => void;
+  refreshWorkspace: (options?: { selectCompanyId?: string }) => Promise<void>;
   selectActiveCompany: (companyId: string) => Promise<void>;
   createCompany: (
     payload: Omit<Company, 'id' | 'ownerUserId' | 'createdAt' | 'updatedAt' | 'active'>
@@ -159,6 +161,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
       setIsLoadingWorkspace(true);
       try {
+        // Sync D1 test-data bundle for founder/real master_admin, or strip leftover test items for other roles
+        await testDataService.syncForAuthenticatedUser(user);
+
         const [loadedCompanies, savedActiveId, loadedSub, loadedPlan, loadedNotifications] =
           await Promise.all([
             storageService.getCompanies(user.id),
@@ -190,6 +195,37 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       active = false;
     };
   }, [user, authStage, isAuthLoading]);
+
+  const refreshWorkspace = useCallback(
+    async (options?: { selectCompanyId?: string }) => {
+      if (!user || authStage !== 'AUTHENTICATED') return;
+      const [loadedCompanies, savedActiveId] = await Promise.all([
+        storageService.getCompanies(user.id),
+        storageService.getActiveCompanyId(user.id),
+      ]);
+      setCompanies(loadedCompanies);
+      const targetId =
+        options?.selectCompanyId && loadedCompanies.some((c) => c.id === options.selectCompanyId)
+          ? options.selectCompanyId
+          : savedActiveId && loadedCompanies.some((c) => c.id === savedActiveId)
+          ? savedActiveId
+          : loadedCompanies[0]?.id || null;
+      await storageService.setActiveCompanyId(user.id, targetId);
+      setActiveCompanyId(targetId);
+      if (targetId) {
+        const [companyClients, companyEvents] = await Promise.all([
+          storageService.getClientsByCompany(targetId),
+          storageService.getEventsByCompany(targetId),
+        ]);
+        setClients(companyClients);
+        setEvents(companyEvents);
+      } else {
+        setClients([]);
+        setEvents([]);
+      }
+    },
+    [user, authStage]
+  );
 
   const activeCompany = useMemo(() => {
     if (!companies.length) return null;
@@ -539,6 +575,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         needsOnboarding,
         mentorshipProgressPercent,
         navigate,
+        refreshWorkspace,
         selectActiveCompany,
         createCompany,
         updateCompany,

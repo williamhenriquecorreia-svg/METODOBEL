@@ -10,6 +10,7 @@ import {
   Search,
   Send,
 } from 'lucide-react';
+import { PersonTypeBadge, TestDataBadge } from '../../../components/common/TestDataControls';
 import { EmptyState, Modal, StatusBadge } from '../../../components/ui';
 import { BRAND_CONFIG } from '../../../config/brand';
 import { useToast } from '../../../contexts/ToastContext';
@@ -218,12 +219,18 @@ export function ContratosEmitidosTab({
                   className="p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4 hover:bg-slate-50/70 transition-colors"
                 >
                   <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                       <span className="font-mono tabular-nums font-semibold text-slate-800">
                         {contract.code}
                       </span>
                       <span aria-hidden="true">·</span>
                       <StatusBadge label={statusMeta.label} tone={statusMeta.tone} />
+                      {contract.isTestData && (
+                        <TestDataBadge isTestData testKind={contract.testKind} compact />
+                      )}
+                      {contract.clientPersonType && (
+                        <PersonTypeBadge personType={contract.clientPersonType} />
+                      )}
                       <span aria-hidden="true">·</span>
                       <span>Evento em {formatDateBR(contract.eventDate)}</span>
                     </div>
@@ -234,6 +241,21 @@ export function ContratosEmitidosTab({
 
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
                       <span>{contract.clientName}</span>
+                      {contract.clientLegalName && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="text-slate-500">Razão: {contract.clientLegalName}</span>
+                        </>
+                      )}
+                      {contract.clientDocument && (
+                        <>
+                          <span aria-hidden="true" className="text-slate-300">·</span>
+                          <span className="font-mono tabular-nums text-slate-500">
+                            {contract.clientPersonType === 'PJ' ? 'CNPJ:' : 'CPF:'}{' '}
+                            {contract.clientDocument}
+                          </span>
+                        </>
+                      )}
                       <span aria-hidden="true" className="text-slate-300">·</span>
                       <span>{contract.eventTitle}</span>
                       <span aria-hidden="true" className="text-slate-300">·</span>

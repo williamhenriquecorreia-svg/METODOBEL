@@ -303,7 +303,7 @@ export const financeService = {
     return { ...updated };
   },
 
-  async getPlatformFinanceMetrics(): Promise<{
+  async getPlatformFinanceMetrics(options?: { includeTestData?: boolean }): Promise<{
     totalTPV: number;
     paidTPV: number;
     totalSplitRevenue: number;
@@ -323,8 +323,12 @@ export const financeService = {
     >;
   }> {
     await delay(30);
+    const includeTestData = options?.includeTestData === true;
     const db = readDb();
-    const activeCharges = db.charges.filter((c) => c.status !== 'CANCELADO');
+    const activeCharges = db.charges.filter(
+      (c) => c.status !== 'CANCELADO' && (includeTestData || !c.isTestData)
+    );
+    const filteredExpenses = db.expenses.filter((e) => includeTestData || !e.isTestData);
     const totalTPV = activeCharges.reduce((sum, c) => sum + c.grossAmount, 0);
     const paidCharges = activeCharges.filter((c) => c.status === 'PAGO');
     const paidTPV = paidCharges.reduce((sum, c) => sum + c.grossAmount, 0);
@@ -358,7 +362,7 @@ export const financeService = {
       if (c.status === 'VENCIDO') byCompany[c.companyId].overdueAmount += c.grossAmount;
     }
 
-    for (const exp of db.expenses) {
+    for (const exp of filteredExpenses) {
       if (!byCompany[exp.companyId]) {
         byCompany[exp.companyId] = {
           tpv: 0,

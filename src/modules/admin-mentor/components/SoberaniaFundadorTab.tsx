@@ -142,6 +142,14 @@ function getAuditActionMeta(action: string): {
       return { label: 'Admin Teste Criado', tone: 'success' };
     case 'TEST_ADMIN_RENEWED':
       return { label: 'Admin Teste Renovado', tone: 'neutral' };
+    case 'TEST_DATA_GENERATED':
+      return { label: 'Dados Teste PF/PJ Gerados', tone: 'success' };
+    case 'TEST_DATA_RECREATED':
+      return { label: 'Dados Teste PF/PJ Recriados', tone: 'warning' };
+    case 'TEST_DATA_DELETED':
+      return { label: 'Dados Teste PF/PJ Apagados', tone: 'warning' };
+    case 'TEST_DATA_ACCESS_DENIED':
+      return { label: 'Acesso Negado (Dados Teste)', tone: 'danger' };
     case 'TEST_ADMIN_DEACTIVATED':
       return { label: 'Admin Teste Desativado', tone: 'warning' };
     case 'TEST_ADMIN_REACTIVATED':

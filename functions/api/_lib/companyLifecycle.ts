@@ -40,6 +40,8 @@ export interface CompanyDbRow {
   deleted_by: string | null;
   purge_after: string | null;
   purged_at: string | null;
+  is_test_data?: number | null;
+  test_batch_id?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -107,6 +109,9 @@ export function serializeCompanyDto(row: CompanyDbRow) {
     deletedBy: row.deleted_by || undefined,
     purgeAfter: row.purge_after || undefined,
     purgedAt: row.purged_at || undefined,
+    isTestData: Boolean(row.is_test_data),
+    testBatchId: row.test_batch_id || undefined,
+    testKind: row.is_test_data ? row.type : undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -251,6 +256,7 @@ export interface ActorAuthRow {
   email: string;
   name: string;
   role: DbUserRole;
+  is_test?: number | null;
   totp_enabled: number;
   totp_secret_enc: string | null;
   totp_last_step: number | null;
@@ -264,7 +270,8 @@ export async function loadActorAuthRow(
 ): Promise<ActorAuthRow | null> {
   return db
     .prepare(
-      `SELECT id, tenant_id, email, name, role, totp_enabled, totp_secret_enc, totp_last_step,
+      `SELECT id, tenant_id, email, name, role, COALESCE(is_test, 0) AS is_test,
+              totp_enabled, totp_secret_enc, totp_last_step,
               token_version, last_totp_verified_at
        FROM users WHERE id = ? LIMIT 1`
     )

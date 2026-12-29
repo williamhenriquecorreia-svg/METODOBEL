@@ -110,8 +110,12 @@ export function validateNewPassword(
   return errors;
 }
 
-export function validateCompanyForm(input: CompanyFormInput): ValidationErrors {
+export function validateCompanyForm(
+  input: CompanyFormInput,
+  options?: { skipExtendedFields?: boolean }
+): ValidationErrors {
   const errors: ValidationErrors = {};
+  const skipExtended = Boolean(options?.skipExtendedFields);
 
   if (input.type === 'PF') {
     if (input.fullName.trim().length < 3) {
@@ -133,22 +137,24 @@ export function validateCompanyForm(input: CompanyFormInput): ValidationErrors {
     if (!isValidCNPJ(input.cnpj)) {
       errors.cnpj = 'Informe um CNPJ válido com 14 dígitos.';
     }
-    if (!input.taxRegime) {
+    if (!skipExtended && !input.taxRegime) {
       errors.taxRegime = 'Selecione o regime tributário.';
     }
   }
 
-  const phoneDigits = onlyDigits(input.whatsapp);
-  if (phoneDigits.length < 10 || phoneDigits.length > 11) {
-    errors.whatsapp = 'Informe um WhatsApp válido com DDD.';
-  }
+  if (!skipExtended) {
+    const phoneDigits = onlyDigits(input.whatsapp);
+    if (phoneDigits.length < 10 || phoneDigits.length > 11) {
+      errors.whatsapp = 'Informe um WhatsApp válido com DDD.';
+    }
 
-  if (input.cityState.trim().length < 4 || !input.cityState.includes('/')) {
-    errors.cityState = 'Use o formato Cidade/UF (ex: São Paulo/SP).';
-  }
+    if (input.cityState.trim().length < 4 || !input.cityState.includes('/')) {
+      errors.cityState = 'Use o formato Cidade/UF (ex: São Paulo/SP).';
+    }
 
-  if (input.pixKey.trim().length < 5) {
-    errors.pixKey = 'Informe uma chave Pix padrão (CPF, CNPJ, e-mail, telefone ou aleatória).';
+    if (input.pixKey.trim().length < 5) {
+      errors.pixKey = 'Informe uma chave Pix padrão (CPF, CNPJ, e-mail, telefone ou aleatória).';
+    }
   }
 
   return errors;

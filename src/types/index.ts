@@ -312,6 +312,9 @@ export interface Company {
   deletedBy?: string;
   purgeAfter?: string;
   purgedAt?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
 }
@@ -368,10 +371,16 @@ export interface Client {
   id: string;
   companyId: string;
   name: string;
+  personType?: CompanyType;
+  legalName?: string;
   whatsapp: string;
   email: string;
   document?: string;
+  address?: string;
   notes?: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
 }
@@ -403,8 +412,105 @@ export interface EventItem {
   venue: string;
   estimatedValue: number;
   status: EventStatus;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
   updatedAt: string;
+}
+
+export type DataOriginFilter = 'REAL' | 'TEST_PF' | 'TEST_PJ' | 'ALL';
+
+export interface TestDataOperationCounts {
+  companyId: string | null;
+  companyName: string;
+  clients: number;
+  clientsPF: number;
+  clientsPJ: number;
+  events: number;
+  charges: number;
+  expenses: number;
+  contracts: number;
+  proposals: number;
+  inventoryItems: number;
+  freelancers: number;
+  total: number;
+}
+
+export interface TestDataOperationKpis {
+  eventsCount: number;
+  activeEventsCount: number;
+  estimatedEventsValue: number;
+  chargesGrossTotal: number;
+  chargesPaidTotal: number;
+  chargesPendingTotal: number;
+  chargesOverdueTotal: number;
+  expensesTotal: number;
+  proposalsTotalValue: number;
+  proposalsApprovedValue: number;
+}
+
+export interface TestDataStatusSummary {
+  exists: boolean;
+  batchId: string | null;
+  createdAt: string | null;
+  markedTables: string[];
+  byOperation: {
+    pf: TestDataOperationCounts;
+    pj: TestDataOperationCounts;
+  };
+  byModule: {
+    companies: number;
+    clients: number;
+    events: number;
+    charges: number;
+    expenses: number;
+    contracts: number;
+    proposals: number;
+    inventoryItems: number;
+    freelancers: number;
+  };
+  totalMarkedRecords: number;
+  kpis: {
+    pf: TestDataOperationKpis;
+    pj: TestDataOperationKpis;
+  };
+}
+
+export interface TestDataClientBundle {
+  batchId: string;
+  companies: Company[];
+  clients: Client[];
+  events: EventItem[];
+  charges: Array<Record<string, unknown>>;
+  expenses: Array<Record<string, unknown>>;
+  contracts: Array<Record<string, unknown>>;
+  leads: Array<Record<string, unknown>>;
+  proposals: Array<Record<string, unknown>>;
+  ingredients: Array<Record<string, unknown>>;
+  recipes: Array<Record<string, unknown>>;
+  freelancers: Array<Record<string, unknown>>;
+  assets: Array<Record<string, unknown>>;
+}
+
+export interface TestDataRemovedByTable {
+  companies: number;
+  clients: number;
+  events: number;
+  charges: number;
+  expenses: number;
+  contracts: number;
+  proposals: number;
+  inventory_items: number;
+  freelancers: number;
+}
+
+export interface TestDataDeletionResult {
+  ok: boolean;
+  deleted: boolean;
+  totalRemoved: number;
+  removedByTable: TestDataRemovedByTable;
+  status: TestDataStatusSummary;
 }
 
 export interface ModulePlannedTab {

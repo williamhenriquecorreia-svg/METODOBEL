@@ -8,6 +8,7 @@ import {
   Copy,
   Eye,
   FileText,
+  FlaskConical,
   KeyRound,
   Link2,
   MailWarning,
@@ -30,6 +31,7 @@ import { useWorkspace } from '../../contexts/WorkspaceContext';
 import { financeService } from '../../services/financeService';
 import { ADDON_MODULES, SEED_MENTORSHIP_MODULES, SEED_MENTORSHIP_PLAYBOOKS, SEED_ACTION_PLAN } from '../../services/seedData';
 import { storageService } from '../../services/storageService';
+import { canManageTestData } from '../../services/testDataService';
 import {
   isFounderRole,
   type ActionPlanItem,
@@ -48,9 +50,16 @@ import { ConfigDiagnosticsPanel } from './components/ConfigDiagnosticsPanel';
 import { EmpresasExcluidasTab } from './components/EmpresasExcluidasTab';
 import { GestorMentoriaTab } from './components/GestorMentoriaTab';
 import { SoberaniaFundadorTab } from './components/SoberaniaFundadorTab';
+import { TestDataGeneratorTab } from './components/TestDataGeneratorTab';
 import { type PlatformFinanceSnapshot, VisaoExecutivaTab } from './components/VisaoExecutivaTab';
 
-type MentorTabId = 'executiva' | 'assinantes' | 'conteudo' | 'excluidas' | 'soberania';
+type MentorTabId =
+  | 'executiva'
+  | 'assinantes'
+  | 'conteudo'
+  | 'excluidas'
+  | 'dados-teste'
+  | 'soberania';
 
 const ADDON_SHORT_LABELS: Record<AddonModuleId, string> = {
   financeiro: 'Fin',
@@ -77,8 +86,10 @@ export function TorreMentorModule() {
   const { showToast } = useToast();
   const { activeCompany } = useWorkspace();
   const isFounder = isFounderRole(user?.role, user?.email);
+  const canUseTestData = canManageTestData(user);
 
   const [activeTab, setActiveTab] = useState<MentorTabId>('executiva');
+  const [includeTestDataInKpis, setIncludeTestDataInKpis] = useState(false);
   const [clients, setClients] = useState<ClientAccount[]>([]);
   const [financeMetrics, setFinanceMetrics] = useState<PlatformFinanceSnapshot>(EMPTY_FINANCE);
   const [catalog, setCatalog] = useState<MentorshipCatalog>({
@@ -136,7 +147,9 @@ export function TorreMentorModule() {
     try {
       const [clientsStatus, finData, catData, diagData] = await Promise.all([
         storageService.getMentorClientsWithStatus(),
-        financeService.getPlatformFinanceMetrics(),
+        financeService.getPlatformFinanceMetrics({
+          includeTestData: canUseTestData && includeTestDataInKpis,
+        }),
         storageService.getMentorshipCatalog(),
         isFounder ? storageService.getConfigDiagnostics().catch(() => null) : Promise.resolve(null),
       ]);
@@ -148,7 +161,7 @@ export function TorreMentorModule() {
     } finally {
       setLoading(false);
     }
-  }, [isFounder]);
+  }, [isFounder, canUseTestData, includeTestDataInKpis]);
 
   useEffect(() => {
     loadAll();
@@ -451,6 +464,15 @@ export function TorreMentorModule() {
                 label: 'Operações Excluídas (30d)',
                 icon: RotateCcw,
               },
+              ...(canUseTestData
+                ? [
+                    {
+                      id: 'dados-teste' as const,
+                      label: 'Dados de teste PF/PJ',
+                      icon: FlaskConical,
+                    },
+                  ]
+                : []),
               ...(isFounder
                 ? [
                     {
@@ -491,6 +513,8 @@ export function TorreMentorModule() {
 
       {activeTab === 'soberania' && isFounder ? (
         <SoberaniaFundadorTab />
+      ) : activeTab === 'dados-teste' && canUseTestData ? (
+        <TestDataGeneratorTab onDataChanged={loadAll} />
       ) : activeTab === 'excluidas' ? (
         <EmpresasExcluidasTab />
       ) : loading ? (
@@ -504,6 +528,9 @@ export function TorreMentorModule() {
           <VisaoExecutivaTab
             clients={clients}
             financeMetrics={financeMetrics}
+            canToggleTestData={canUseTestData}
+            includeTestData={includeTestDataInKpis}
+            onToggleIncludeTestData={setIncludeTestDataInKpis}
             onInspectClient={setInspectClient}
             onToggleSuspension={handleToggleSuspension}
           />

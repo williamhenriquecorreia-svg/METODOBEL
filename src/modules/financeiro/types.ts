@@ -30,6 +30,8 @@ export interface FinancialCharge {
   companyId: string;
   clientId: string;
   clientName: string;
+  clientDocument?: string;
+  clientPersonType?: 'PF' | 'PJ';
   clientWhatsapp?: string;
   eventId?: string;
   eventTitle?: string;
@@ -47,6 +49,9 @@ export interface FinancialCharge {
   pixCopyPaste?: string;
   boletoBarcode?: string;
   paymentLink: string;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
 }
 
@@ -79,6 +84,9 @@ export interface FinancialExpense {
   paidAt?: string; // YYYY-MM-DD
   amount: number;
   status: ExpenseStatus;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   createdAt: string;
 }
 

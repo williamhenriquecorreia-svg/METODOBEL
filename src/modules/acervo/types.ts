@@ -16,6 +16,9 @@ export interface AssetItem {
   category: AssetCategory;
   totalQuantity: number;
   replacementCost: number;
+  isTestData?: boolean;
+  testBatchId?: string;
+  testKind?: 'PF' | 'PJ';
   updatedAt: string;
 }
 

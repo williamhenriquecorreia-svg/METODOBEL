@@ -3802,4 +3802,25 @@ export const storageService = {
     }
     return false;
   },
+
+  async verifyCurrentUserTotpStepUp(userId: string, code: string): Promise<boolean> {
+    const db = readDatabase();
+    const cred = db.credentials.find((c) => c.id === userId);
+    if (!cred || !cred.totpEnabled || !cred.totpSecret) {
+      return false;
+    }
+    const clean = code.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(clean)) return false;
+    const verification = await verifyTotpCodeClient(cred.totpSecret, clean);
+    if (!verification.valid || verification.matchedStep === null) return false;
+    if (
+      typeof cred.totpLastStep === 'number' &&
+      verification.matchedStep <= cred.totpLastStep
+    ) {
+      return false;
+    }
+    cred.totpLastStep = verification.matchedStep;
+    writeDatabase(db);
+    return true;
+  },
 };

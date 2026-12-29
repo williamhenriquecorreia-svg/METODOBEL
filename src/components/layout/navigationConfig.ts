@@ -39,7 +39,6 @@ export const CORE_NAV_ITEMS: NavItemConfig[] = [
     shortLabel: 'Mentoria',
     icon: GraduationCap,
   },
-  { id: 'empresas', label: 'Minhas Operações', shortLabel: 'Operações', icon: Building2 },
   { id: 'loja-modulos', label: 'Loja de Módulos', shortLabel: 'Módulos', icon: Store },
 ];
 

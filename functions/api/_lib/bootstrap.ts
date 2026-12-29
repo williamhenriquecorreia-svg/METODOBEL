@@ -127,6 +127,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     deleted_by TEXT,
     purge_after TEXT,
     purged_at TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE
@@ -136,17 +138,23 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_companies_owner_active ON companies (owner_id, active)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_deleted_at ON companies (deleted_at)`,
   `CREATE INDEX IF NOT EXISTS idx_companies_tenant_deleted ON companies (tenant_id, deleted_at)`,
+  `CREATE INDEX IF NOT EXISTS idx_companies_test_data ON companies (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS clients (
     id TEXT PRIMARY KEY,
     tenant_id TEXT NOT NULL,
     owner_id TEXT NOT NULL,
     company_id TEXT NOT NULL,
+    person_type TEXT DEFAULT 'PF',
     name TEXT NOT NULL,
+    legal_name TEXT,
     document TEXT,
     whatsapp TEXT NOT NULL,
     email TEXT,
+    address TEXT,
     notes TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -156,6 +164,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_clients_owner ON clients (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_clients_company ON clients (company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_clients_tenant_company ON clients (tenant_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_clients_test_data ON clients (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS events (
     id TEXT PRIMARY KEY,
@@ -172,6 +181,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     status TEXT NOT NULL DEFAULT 'ORCAMENTO' CHECK (status IN ('ORCAMENTO', 'CONFIRMADO', 'EM_PRODUCAO', 'CONCLUIDO', 'CANCELADO')),
     portal_token TEXT UNIQUE,
     guests_json TEXT NOT NULL DEFAULT '[]',
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -184,6 +195,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_events_tenant_company_date ON events (tenant_id, company_id, event_date)`,
   `CREATE INDEX IF NOT EXISTS idx_events_client ON events (client_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_events_portal_token ON events (portal_token) WHERE portal_token IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_events_test_data ON events (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS charges (
     id TEXT PRIMARY KEY,
@@ -204,6 +216,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     payment_link TEXT,
     pix_copy_paste TEXT,
     boleto_barcode TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -217,6 +231,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_charges_tenant_company_status ON charges (tenant_id, company_id, status)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_event ON charges (event_id)`,
   `CREATE INDEX IF NOT EXISTS idx_charges_due_date ON charges (company_id, due_date)`,
+  `CREATE INDEX IF NOT EXISTS idx_charges_test_data ON charges (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS contracts (
     id TEXT PRIMARY KEY,
@@ -235,6 +250,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     signer_cpf TEXT,
     signature_hash TEXT,
     signature_image_base64 TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -248,6 +265,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_contracts_tenant_company ON contracts (tenant_id, company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_contracts_event ON contracts (event_id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_contracts_sign_token ON contracts (sign_token) WHERE sign_token IS NOT NULL`,
+  `CREATE INDEX IF NOT EXISTS idx_contracts_test_data ON contracts (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS proposals (
     id TEXT PRIMARY KEY,
@@ -269,6 +287,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     public_token TEXT NOT NULL UNIQUE,
     approved_at TEXT,
     approved_event_id TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -280,6 +300,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_proposals_company ON proposals (company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_proposals_tenant_company_status ON proposals (tenant_id, company_id, status)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_proposals_public_token ON proposals (public_token)`,
+  `CREATE INDEX IF NOT EXISTS idx_proposals_test_data ON proposals (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS expenses (
     id TEXT PRIMARY KEY,
@@ -295,6 +316,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     due_date TEXT NOT NULL,
     paid_at TEXT,
     status TEXT NOT NULL DEFAULT 'PENDENTE' CHECK (status IN ('PENDENTE', 'PAGO')),
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -306,6 +329,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_expenses_company ON expenses (company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_tenant_company ON expenses (tenant_id, company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_expenses_event ON expenses (event_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_expenses_test_data ON expenses (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS inventory_items (
     id TEXT PRIMARY KEY,
@@ -319,6 +343,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     replacement_cost REAL NOT NULL DEFAULT 0 CHECK (replacement_cost >= 0),
     condition_status TEXT NOT NULL DEFAULT 'OTIMO',
     notes TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -328,6 +354,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_inventory_owner ON inventory_items (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_company ON inventory_items (company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_inventory_tenant_company ON inventory_items (tenant_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_inventory_test_data ON inventory_items (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS freelancers (
     id TEXT PRIMARY KEY,
@@ -342,6 +369,8 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
     rating REAL NOT NULL DEFAULT 5.0 CHECK (rating >= 0 AND rating <= 5),
     active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     notes TEXT,
+    is_test_data INTEGER NOT NULL DEFAULT 0 CHECK (is_test_data IN (0, 1)),
+    test_batch_id TEXT,
     created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
     FOREIGN KEY (owner_id) REFERENCES users (id) ON DELETE CASCADE,
@@ -351,6 +380,7 @@ export const D1_SCHEMA_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_freelancers_owner ON freelancers (owner_id)`,
   `CREATE INDEX IF NOT EXISTS idx_freelancers_company ON freelancers (company_id)`,
   `CREATE INDEX IF NOT EXISTS idx_freelancers_tenant_company ON freelancers (tenant_id, company_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_freelancers_test_data ON freelancers (is_test_data, test_batch_id)`,
 
   `CREATE TABLE IF NOT EXISTS mentorship_tasks (
     id TEXT PRIMARY KEY,
@@ -702,23 +732,84 @@ async function migrateLegacySchemaIfNeeded(db: D1Database): Promise<void> {
       err instanceof Error ? err.message : err
     );
   }
+
+  // 4. Idempotent test-data marking columns (`is_test_data`, `test_batch_id`) across all domain tables
+  //    plus PF/PJ distinction columns (`person_type`, `legal_name`, `address`) on `clients`
+  const testDataTables = [
+    'companies',
+    'clients',
+    'events',
+    'charges',
+    'contracts',
+    'proposals',
+    'expenses',
+    'inventory_items',
+    'freelancers',
+  ] as const;
+
+  for (const table of testDataTables) {
+    try {
+      const cols = await getTableColumns(db, table);
+      if (cols.size > 0 && !cols.has('is_test_data')) {
+        await db
+          .prepare(`ALTER TABLE ${table} ADD COLUMN is_test_data INTEGER NOT NULL DEFAULT 0`)
+          .run();
+      }
+      if (cols.size > 0 && !cols.has('test_batch_id')) {
+        await db.prepare(`ALTER TABLE ${table} ADD COLUMN test_batch_id TEXT`).run();
+      }
+      await db
+        .prepare(
+          `CREATE INDEX IF NOT EXISTS idx_${table}_test_data ON ${table} (is_test_data, test_batch_id)`
+        )
+        .run();
+    } catch (err) {
+      console.error(
+        `[BuffeTech D1 TestData Migration Warning:${table}]`,
+        err instanceof Error ? err.message : err
+      );
+    }
+  }
+
+  try {
+    const clientCols = await getTableColumns(db, 'clients');
+    const clientAlters: Array<[string, string]> = [
+      ['person_type', `TEXT DEFAULT 'PF'`],
+      ['legal_name', 'TEXT'],
+      ['address', 'TEXT'],
+    ];
+    for (const [col, def] of clientAlters) {
+      if (clientCols.size > 0 && !clientCols.has(col)) {
+        await db.prepare(`ALTER TABLE clients ADD COLUMN ${col} ${def}`).run();
+      }
+    }
+  } catch (err) {
+    console.error(
+      '[BuffeTech D1 Clients PF/PJ Migration Warning]',
+      err instanceof Error ? err.message : err
+    );
+  }
 }
 
 /**
  * Idempotently purges initial demo / placeholder records (`TESTE LTDA`, mock companies,
  * mock events, charges, contracts, leads) from D1 while strictly preserving
- * `willian.correia@buffetech.com.br` and any real production accounts.
+ * `willian.correia@buffetech.com.br`, real production accounts, and explicitly marked
+ * PF/PJ admin validation batches (`is_test_data = 1`).
  */
 async function cleanupLegacyDemoRecords(db: D1Database): Promise<void> {
   try {
     const demoCompanies = await db
       .prepare(
         `SELECT id FROM companies
-         WHERE UPPER(TRIM(COALESCE(legal_name, ''))) LIKE '%TESTE LTDA%'
-            OR UPPER(TRIM(COALESCE(trade_name, ''))) LIKE '%TESTE LTDA%'
-            OR id LIKE 'comp-mentor-%'
-            OR id LIKE 'comp-demo-%'
-            OR trade_name IN ('Casa Imperial Buffet (Modelo)', 'Linhares Private Dining (PF)')`
+         WHERE COALESCE(is_test_data, 0) = 0
+           AND (
+             UPPER(TRIM(COALESCE(legal_name, ''))) LIKE '%TESTE LTDA%'
+             OR UPPER(TRIM(COALESCE(trade_name, ''))) LIKE '%TESTE LTDA%'
+             OR id LIKE 'comp-mentor-%'
+             OR id LIKE 'comp-demo-%'
+             OR trade_name IN ('Casa Imperial Buffet (Modelo)', 'Linhares Private Dining (PF)')
+           )`
       )
       .all<{ id: string }>();
 
